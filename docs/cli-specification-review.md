@@ -1,5 +1,11 @@
 # CLI Coding Harness Specification Review
 
+**Historical review of revision 0.5.** The current specification is revision 0.6:
+the user subsequently selected both Linux and macOS as first-release runtime
+targets. Its [greenfield checkpoint](cli-coding-harness.md#greenfield-readiness-and-ordered-backlog)
+records current coverage and work order. Implementation statements below refer
+to the reviewed revision, not the latest diagnostic runtime.
+
 The current proposal is a CLI-first `harness` command backed by a persistent local runtime, a built-in agent, and one tested external adapter. Revision 0.4 introduced model-independent state and switching; revision 0.5 resolves the [supplied review findings](review-followup.md), including stage order, post-commit failure, summary freshness, instruction authority, and command gaps. Desktop and remote interfaces remain later scope. The [CLI specification](cli-coding-harness.md) is the current draft; the earlier workspace documents remain design history.
 
 ## Material changes in direction

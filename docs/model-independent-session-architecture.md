@@ -50,6 +50,58 @@ The model is stateless from the harness's perspective. Inference can be nondeter
 | Resource broker | Own live file, process, PTY, and external-session resources independently of inference calls. |
 | Execution loop | Admit proposals through policy, perform state transitions, and decide whether another inference call is allowed. |
 
+## Linux and macOS execution boundary
+
+The first release targets Linux and macOS. The user selected native macOS tools,
+including Xcode, with no required Docker or Linux VM on 8 October 2026. Native
+macOS execution is therefore part of the product contract. The following is a
+planning decision for the next diagnostic build, not an implemented backend or
+an assertion that either platform's full execution profile has been validated.
+
+Keep the existing Python/SQLite control and session core shared. Put OS-specific
+launch, process/PTY handles, termination, service integration, and execution
+restrictions behind platform implementations of the resource-broker boundary.
+The shared core owns task/run/session identity, operation admission, events,
+resource generations, cancellation intent, and result acceptance. Platform
+implementations return observed outcomes and effective capabilities; they cannot
+grant approvals, rewrite policy, or decide that a task is accepted.
+
+A broker-owned resource needs a stable resource/operation identity, an owner
+generation, a declared execution scope, and live control handles. Only durable
+descriptors and observed state enter snapshots. A stop request is distinct from
+confirmed scope termination; unavailable proof retains an explicit uncertain
+state and capacity reservation. Process groups, saved PIDs, and parent exit
+alone cannot establish arbitrary-descendant termination. Each supported native
+profile must establish its own evidence for the promised scope.
+
+Service integration must preserve the existing separation between dispatch and
+run ownership: stopping dispatch does not silently terminate or relaunch tasks.
+Restart can reconcile surviving owners and pending work; it cannot replay an
+unknown effect. Per-user service managers are candidates, with session/logout
+behavior to be specified and tested before installation support. Apple's
+[launchd guidance](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
+distinguishes per-user agents from system daemons and constrains daemonization;
+the existing detached supervisor cannot simply be assumed compatible with either.
+
+The next build binds one existing fixed counter process to this broker contract
+on both platforms. It uses the current trusted diagnostic boundary and adds no
+general command or model admission. Before broadening execution, select and
+test native filesystem/network restrictions, credential and control-state
+separation, descendant termination, and mandatory resource limits. Include a
+native Xcode build/check fixture in macOS qualification. Required unavailable
+controls reject the profile; passing direct-child tests cannot waive them.
+
+Mechanism feasibility remains implementation work. Linux's
+[cgroup v2 interface](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+provides process-subtree population reporting and termination controls to
+evaluate alongside the existing subreaper. Apple's
+[sandboxed helper guidance](https://developer.apple.com/documentation/xcode/embedding-a-helper-tool-in-a-sandboxed-app)
+describes signed helper inheritance; it does not establish arbitrary-tool or
+Xcode compatibility for this harness. Those are research inputs, not selected
+or proven enforcement backends. Supported OS versions, CPU architectures, and
+service/permission mechanisms must be pinned before their respective platform
+builds and release qualification; none can be inferred from a moving CI runner.
+
 ## Canonical state contract
 
 The envelope identifies `schema_version`, `session_id`, `task_id`, `run_id`, `state_version`, and `model_epoch`. Three separate sections carry the state:

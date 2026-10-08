@@ -4,7 +4,20 @@ Maxcode is a proposed local-first CLI coding harness. The runtime owns tasks and
 
 The [CLI specification](docs/cli-coding-harness.md) defines the product. The [session architecture](docs/model-independent-session-architecture.md) defines model-independent state, resource ownership, context distillation, and model switching.
 
+Linux and macOS are both first-release runtime targets. macOS must support native
+tools, including Xcode, without requiring Docker or a Linux VM. Current diagnostic
+tests are partial implementation evidence; OS versions, CPU architectures, and
+execution mechanisms still need qualification. In particular, macOS has no
+implemented whole-scope descendant-cleanup proof.
+
 ## Development loop
+
+Start with the [greenfield readiness and ordered backlog](docs/cli-coding-harness.md#greenfield-readiness-and-ordered-backlog).
+Keep product framing, acceptance criteria, architecture decisions, risks, the
+verification harness, and the next build's scope current. Resolve decisions that
+affect the next build before implementing it. Greenfield planning and the
+implementation milestone named Foundation have separate completion conditions;
+the Foundation gate still precedes built-in agent work.
 
 Use Level 7's solo loop for one bounded intent at a time:
 inspect → classify risk → implement → test → repair → self-review → local handoff.
@@ -148,7 +161,7 @@ This API accepts **trusted runtime snapshots**, never raw model responses or arb
 
 Tests exercise real temporary databases and separate processes: round trips, integrity failures, stale and concurrent writes, duplicate mutation requests, transactional fault injection, process exit before/after commit, historical reads, event replay, and durable operation-state constraints. These are foundation tests, not passing results for the complete product's release tests.
 
-The Foundation stage is incomplete. Implemented slices supply durable submissions, a CLI/control boundary, detached fixture ownership, conservative launch reconciliation, typed task-control/output replay, cancellation, retained Git worktrees, observational diffs, process records, preparation cancellation, opt-in Linux descendant draining, and a foreground queue service with transactional run-capacity admission. PTYs, a live resource broker, OS service installation, broader resource limits, safe workspace cleanup, and canonical run-session integration remain outstanding. Arbitrary agent execution still needs its own execution boundary and Linux evidence.
+The Foundation stage is incomplete. Implemented slices supply durable submissions, a CLI/control boundary, detached fixture ownership, conservative launch reconciliation, typed task-control/output replay, cancellation, retained Git worktrees, observational diffs, process records, preparation cancellation, opt-in Linux descendant draining, and a foreground queue service with transactional run-capacity admission. PTYs, a live resource broker, OS service installation, broader resource limits, safe workspace cleanup, and canonical run-session integration remain outstanding. Arbitrary agent execution still needs its own execution boundary and evidence on both Linux and macOS.
 
 Inference admission, provider projection, and the switch coordinator follow that gate. Switching depends on confirmed draining and cancellation order, an active run/session binding, and broker-held resources; storing a switch-shaped snapshot does not satisfy those dependencies. The [review response](docs/review-followup.md) records the current fixes and remaining evidence boundaries.
 

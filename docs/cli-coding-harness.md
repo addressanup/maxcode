@@ -4,7 +4,22 @@ The product is a local-first CLI coding harness. It combines a terminal interfac
 
 Tasks belong to the runtime, not to an open client. Continued execution requires an operational host and supervisor. Host shutdown, suspension, and loss of execution ownership are separate conditions.
 
-**Draft revision 0.5 · 7 October 2026.** This specification describes proposed behavior. It supersedes the release scope in the [earlier workspace specification](persistent-agent-workspace.md). A [session persistence foundation](../README.md) is implemented separately. This document does not claim an implemented task lifecycle, passing release tests, adapter feasibility, or formal verification.
+**Draft revision 0.6 · 8 October 2026.** This specification describes proposed behavior. Revision 0.6 makes Linux and macOS first-release runtime targets following the user's platform decision and adds the greenfield readiness checkpoint. It supersedes the release scope in the [earlier workspace specification](persistent-agent-workspace.md). A [session persistence foundation](../README.md) is implemented separately. This document does not claim an implemented task lifecycle, passing release tests, adapter feasibility, or formal verification.
+
+## Product problem and users
+
+The initial user is an independent developer or small engineering team working
+on existing Git projects. The product hypothesis is that moving among terminals,
+agents, repositories, and review tools makes users reconstruct what a task was
+doing, who owns its execution, and whether its result is ready to use. This
+framing carries forward the earlier product concept; demand remains unvalidated.
+
+Maxcode should let that user start a bounded coding task, leave the CLI, return
+to the same owned work and recorded decisions, review a checked candidate, and
+export the accepted result. The runtime owns continuity while the host remains
+operational. Built-in model replacement preserves the task's recorded state and
+resources under the architecture contract. The first-release journey below
+defines the product scope; a diagnostic counter is an engineering milestone.
 
 ## Language and requirement rules
 
@@ -22,7 +37,7 @@ The contracts below identify the requirements they elaborate. The linked session
 
 ## First release boundary
 
-The first release provides one complete task lifecycle on one supported runtime operating system:
+The first release provides one complete task lifecycle on both Linux and macOS:
 
 1. Install and diagnose the harness.
 2. Configure a Git project, agent, model connection, execution policy, and completion conditions.
@@ -36,7 +51,14 @@ The release includes the CLI, persistent local runtime, built-in agent, one test
 
 Desktop applications, remote and mobile clients, dependency scheduling, agent teams, public extension distribution, hosted execution, and commercial package tiers are later work. A versioned runtime interface supports future clients without requiring those clients to ship now.
 
-**Contract (H1, I1, Z1):** Linux remains the runtime target assumption. The supported OS, distribution/kernel range, isolation mechanism, and external adapter must be selected and tested before release. macOS development tests do not provide Linux process, filesystem, isolation, or durability evidence. Claude Code and Codex remain adapter candidates; the release commits to one tested adapter, not both.
+**Contract (H1, I1, Z1):** Linux and macOS are first-release runtime targets. The supported Linux distribution/kernel range, macOS versions, CPU architectures, execution/isolation mechanisms, and external adapter must be selected and tested before release. Each platform must satisfy the required task lifecycle with evidence for its declared profile. Platform implementations can differ, but declaring a required control unsupported does not satisfy the release contract. Linux process, filesystem, isolation, and durability evidence cannot substitute for macOS evidence, or vice versa. Claude Code and Codex remain adapter candidates; the release commits to one tested adapter on both platforms, not both agent products.
+
+**Contract (B2, H1, I1, Z1):** macOS execution must support installed native Mac
+developer tools, including Xcode, without requiring Docker or a Linux VM. A
+Linux guest on a Mac does not satisfy that native-tool requirement. The macOS
+profile must enforce its declared controls while running those tools; missing
+dependencies or mandatory controls must be diagnosed explicitly. Required Xcode
+and SDK versions are part of the tested profile, not bundled or assumed available.
 
 ## Defined terms
 
@@ -145,7 +167,7 @@ Git documents shared references and configuration across linked worktrees. Execu
 
 Host execution, containers, and virtual machines are candidate mechanisms.
 
-**Contract (I1, I2):** The first release needs one tested execution profile satisfying its claimed controls. An approved shell command's whole execution scope must be described; approval does not imply interception of every child command.
+**Contract (I1, I2):** The first release needs a tested execution profile on each runtime platform satisfying its claimed controls. An approved shell command's whole execution scope must be described; approval does not imply interception of every child command.
 
 ## J Jobs and scheduling
 
@@ -413,7 +435,7 @@ Logical task continuity is the required behavior. A bounded inference pause duri
 
 ## Release acceptance tests
 
-**Contract (all mapped requirement IDs, Z1):** The table defines mandatory release-test outcomes, not claims of results. The first twelve tests retain the supplied scenario sequence. Added tests cover the remaining required behavior. Each result records the exact product, OS, environment, model fixture or endpoint, adapter version, steps, observations, and evidence. macOS-only foundation unit tests are not Linux release evidence.
+**Contract (all mapped requirement IDs, Z1):** The table defines mandatory release-test outcomes, not claims of results. The first twelve tests retain the supplied scenario sequence. Added tests cover the remaining required behavior. Each result records the exact product, OS, environment, model fixture or endpoint, adapter version, steps, observations, and evidence. Applicable tests must pass on both Linux and macOS under their declared execution profiles. Foundation unit tests and skipped platform-specific cases do not establish passing release outcomes on either platform.
 
 | Test | Requirements | Required result |
 |---|---|---|
@@ -429,7 +451,7 @@ Logical task continuity is the required behavior. A bounded inference pause duri
 | AT-10 Cancellation | E2, H2, T3 | Queued, starting, active, and approval-blocked executions follow the declared stop policy, including descendants, timeout, and explicit uncertainty. |
 | AT-11 Budget exhaustion | U1, U2, U3 | Concurrent reservations cannot spend the same available allocation twice. Exhaustion blocks new model dispatch; retries, in-flight usage, estimates, and unsupported controls are reported correctly. |
 | AT-12 Export | L2, O1, O2, S1 | Local export contains structured results and artifact provenance; known secrets, including split output values, are filtered under the declared contract. Existing destination files are protected. |
-| AT-13 Installation and diagnostics | A3, B1, B2, B3, P1 | Local use requires no vendor account; existing files and shell configuration survive setup. Diagnostics identify unsupported systems, missing controls, and unavailable credentials. The test task leaves project files unchanged. |
+| AT-13 Installation and diagnostics | A3, B1, B2, B3, P1 | Local use requires no vendor account; existing files and shell configuration survive setup. Diagnostics identify unsupported systems, missing controls, and unavailable credentials. The diagnostic test task leaves project files unchanged. On macOS, a separate controlled fixture runs an installed native Xcode build/check without a Docker or Linux-VM dependency, recording toolchain versions and enforcement evidence. |
 | AT-14 CLI protocol | C1, C2, C3, V2 | Help and examples work; JSON stays parseable; every documented exit code has a defined path; non-interactive input never hangs. Timeout or detach does not imply cancellation. |
 | AT-15 Context and provider controls | K1, K2, M1, M2 | Input limits, source attribution, unresolved context, model compatibility, private endpoints, and fallback policy are exercised. An unadopted AGENTS.md stays untrusted; digest-bound user adoption retains user priority, and file changes invalidate adoption. |
 | AT-16 Authority protection | I3, N1, S1, S2 | Remote listening is off by default. Agent identities cannot administer the runtime, broaden policy, expose scoped credentials, or forge approvals/checks. Ordinary commits cannot remove, add, reorder, edit, or escalate protected instructions. Authenticated configuration changes are audited and invalidate projections. |
@@ -453,20 +475,114 @@ The built-in agent running under the release's enforced execution profile, with 
 
 | Stage | Work | Exit evidence |
 |---|---|---|
-| Foundation | CLI/control skeleton, durable task and run-session stores, supervisor, resource registry, Git workspaces and cleanup, task-control replay, queue, cancellation, and deterministic test process. | Linux evidence for persistence, reconnect, launch/commit crash windows, duplicate requests, owned resource lifetime, and descendant termination. |
+| Foundation | CLI/control skeleton, durable task and run-session stores, supervisor, resource registry, Git workspaces and cleanup, task-control replay, queue, cancellation, and deterministic test process. | Linux and macOS evidence for persistence, reconnect, launch/commit crash windows, duplicate requests, owned resource lifetime, and descendant termination under each declared profile. |
 | Built-in agent | Boundary adapters, profiles for two distinct base models, atomic switching, context distillation, managed tools, permissions, approvals/revocation, budgets, checks, acceptance, and export. | Complete controlled task lifecycle, including negative security, verification, model-switch, and summary-integrity cases; depends on Foundation exit evidence. |
-| External adapter | One agent version and execution mode with an effective capability report. | Applicable lifecycle and compatibility tests pass. |
-| Distribution | Installer, diagnostics, signed update path, migrations, retention defaults, and removal. | Distribution tests pass on the one declared platform. |
+| External adapter | One agent product with pinned version/mode and an effective capability report for each platform. | Applicable lifecycle and compatibility tests pass on Linux and macOS. |
+| Distribution | Installer, diagnostics, signed update path, migrations, retention defaults, and removal. | Distribution tests pass on both declared platforms and each supported package architecture. |
 | Pilot | Real repositories and observed repeat use. | Evidence that persistent tasks reduce workflow friction; failures and workarounds recorded. |
 
 The implementation contains run-session persistence, a [diagnostic supervised counter lifecycle](diagnostic-runtime.md), [retained Git workspace provisioning and diff inspection](git-workspaces.md), [owned process records with preparation cancellation](owned-processes.md), [opt-in Linux descendant draining](linux-descendant-scope.md), and a [foreground queue service with run-capacity admission](queue-service.md) through a limited JSON CLI. Its macOS and Linux-container tests do not complete Foundation. Safe workspace cleanup, PTYs, a live resource broker, OS service installation, broader resource limits, and canonical agent-session integration remain unbuilt. Arbitrary agent execution needs a separately tested execution boundary. Model projection and switching follow Foundation: draining requires process ownership, cancellation requires ordered control, and AT-26 requires broker-held live resources. Schema support for a switch state alone satisfies none of these gates.
 
-Before implementation reaches the affected boundary, select the runtime OS, execution isolation, service lifecycle, storage durability level, local identity mechanism, model profiles and counting methods, resource codecs, distillation validation thresholds, artifact capture format, adapter and version, signing and update mechanism, and numeric timeouts and retention limits. The specification does not choose a language or framework.
+Before implementation reaches the affected boundary, select the supported Linux/macOS versions and CPU architectures, execution isolation, service lifecycle, storage durability level, local identity mechanism, model profiles and counting methods, resource codecs, distillation validation thresholds, artifact capture format, adapter and version, signing and update mechanism, and numeric timeouts and retention limits. The current implementation uses Python, SQLite, system Git, and JSON Schema; those implementation choices do not establish the unbuilt execution or provider boundaries.
 
 Pilot sample size, comparison workflow, observation period, and pass threshold remain open. The earlier V-01, V-06, and V-07 validation questions remain relevant. Remote-value, handoff, coordination, and public-extension experiments follow their deferred product scope.
 
+## Greenfield readiness and ordered backlog
+
+This planning checkpoint was updated on 8 October 2026. It records coverage and
+remaining decisions under the dual-platform release scope. Requirement IDs and
+release-test IDs are retained; their platform coverage now includes Linux and macOS.
+`l7-greenfield` is complete when the product framing, acceptance criteria,
+constraints, architecture, stack, verification harness, risks, and first backlog
+are sufficient for the next scoped build. A later decision can remain open when
+its dependency and decision point are explicit. An unresolved decision affecting
+the next build keeps that work pending.
+
+The delivery stage named **Foundation** above is an implementation milestone.
+Completing greenfield planning does not complete Foundation or authorize model
+execution. The build loop implements each backlog item and supplies its evidence.
+Revisit greenfield when evidence changes the product or architecture assumptions.
+
+### Coverage
+
+| Area | Current coverage | Remaining work or completion condition |
+|---|---|---|
+| Problem and users | Initial developer/team, Git workflow, continuity problem, and product hypothesis are stated above. | Validate demand in the Pilot stage; do not present the hypothesis as an observed benefit. |
+| Scope and first useful journey | First release boundary defines setup through accepted export and cleanup, with explicit later scope. | Deliver that journey incrementally; the release still includes both built-in and external-agent obligations. |
+| Acceptance criteria | 73 numbered requirements and 29 release-test definitions cover the proposed product. Foundation has a separate exit gate. | Map each scoped build to relevant criteria and actual evidence. Test definitions alone are not passing results. |
+| Success measures | Engineering outcomes and pilot measurements are defined below. | Select the pilot cohort, comparison, duration, and numerical decision threshold before recruitment. |
+| Constraints and architecture | Local-first ownership, model-independent sessions, instruction authority, uncertainty handling, workspace separation, and the shared-core/native-platform broker boundary are specified. | Resolve the execution/identity and resource-recovery mechanisms before admitting arbitrary code or claiming recovery. |
+| Stack | Python package, SQLite WAL, system Git, JSON Schema validation, and unittest are implemented. | Keep the current stack for diagnostic work; select platform-dependent service and isolation mechanisms at their decision points. |
+| Verification harness | Local Git history, package installation, unit/integration tests, Docker reproduction, and Linux/macOS CI configuration exist. | Hosted CI has not run. Target-platform qualification and the Foundation exit evidence remain incomplete. |
+| Risks | Execution ownership, data preservation, authority separation, and product-value risks have explicit responses below. | Keep each response tied to the affected build's acceptance checks. |
+| First backlog | Remaining Foundation work is ordered below, followed by the existing delivery stages. | Refine only the next bounded item into its implementation brief; update status after verification. |
+| Product decisions | The user selected both Linux and macOS, with native Mac tools and no required VM, on 8 October 2026. F0 records the architectural consequence. | Pin supported versions/architectures and platform mechanisms before the affected implementation and qualification. Existing diagnostic support does not establish release readiness. |
+
+Greenfield planning now covers the next bounded diagnostic build: F1's first
+fixed-counter resource. The product scope, shared/native architecture boundary,
+existing stack/harness, risk responses, acceptance criteria, and ordered backlog
+are recorded. This is readiness to build that slice, not completion of the
+Foundation implementation or validation of native agent execution. Deferred
+decisions below are due before their affected work; reopen greenfield if a
+feasibility result requires a material product or architecture change.
+
+### Success measures and evidence
+
+- **Continuity:** the deterministic Foundation journey preserves task/run
+  identity and retained output across client exit and reconnect, avoids duplicate
+  dispatch on retried requests, and reports owner loss without inventing recovery.
+  Use relevant portions of AT-01–04, AT-09–10, and AT-14, recording the actual
+  tested environment and supported execution scope.
+- **Safe results:** the built-in coding journey produces a candidate tied to its
+  checks and acceptance, protects existing user edits, and exports the accepted
+  result. Failed, missing, stale, or unresolved checks never produce completion.
+  The applicable release tests remain mandatory, including their negative cases.
+- **Product value:** in the Pilot stage, record time needed to resume a task,
+  manual context-reconstruction steps, abandoned/restarted tasks after an
+  interruption, accepted outcomes, and voluntary repeat use. Compare matched
+  tasks with each participant's existing workflow. Record setup burden and
+  failures alongside benefits. These are planned measurements; no baseline,
+  improvement percentage, sample size, or pilot pass result exists yet.
+
+### Risks and decisions by dependency
+
+| Risk or decision | Current position | Resolve or verify before |
+|---|---|---|
+| Runtime platform and service lifecycle | Both Linux and native macOS are required, with a shared core and platform-specific broker implementations. The queue service is foreground-only. | Pin supported versions/architectures and service/session lifecycle before their platform-dependent builds in F3/F5 and before support claims. The next fixed-counter broker build uses the existing diagnostic environments. |
+| Execution isolation and local identity | The diagnostic runtime trusts the owning OS user and runs fixed fixtures. Worktrees and descendant cleanup do not isolate hostile code. | General shell/file tools, model-directed execution, or external agents. Select one enforceable execution profile and protect runtime/approval records from its identity. |
+| Ownership and recovery | Live handles authorize process control; stored PIDs do not. Unknown execution retains capacity and cannot be replayed automatically. | Broker and recovery implementation. Declare resource classes/codecs, owner-loss behavior, and evidence needed to release uncertain reservations. |
+| Data loss and cleanup | Retained workspaces, immutable blobs, transactional records, and conservative uncertainty protect current diagnostic work. | Cleanup apply, retention, migration/update, and backup operations. Bind deletion to a current plan and preserve referenced data and user changes. |
+| Durability and limits | Existing evidence covers process crashes in documented environments. Queue capacity and output caps do not establish host resource limits or power-loss durability. | Foundation qualification and any stronger claim. Choose supported filesystems, resource controls, overflow/retention settings, and fault tests. |
+| Model and candidate contracts | Provider independence and candidate-bound verification are specified; implementations remain absent. | Built-in agent work. Pin two distinct base models and counting methods, projection/admission rules, distillation validation, and candidate capture. |
+| Adapter and distribution | One external adapter is required; its product/version and release signing/update mechanism remain open. | External adapter and Distribution stages respectively. Compatibility and release claims require evidence for the selected versions/platform. |
+| Product value and scope | The proposed release is broader than the current deterministic runtime; workflow benefit is unvalidated. | Pilot recruitment. Select the comparison and decision threshold, and revisit scope if evidence does not support the product hypothesis. |
+
+### Remaining Foundation backlog
+
+The implemented baseline includes persistence, diagnostic supervision, retained
+Git workspaces and diffs, process records, opt-in Linux descendant draining,
+replay/cancellation, pagination, and queue admission. The following items cover
+the outstanding Foundation work. Each row can require several bounded builds;
+none is marked complete by this planning pass.
+
+| Order | Work | Acceptance and dependencies |
+|---|---|---|
+| F0 | Greenfield planning for the next diagnostic build — recorded. | Both runtime targets and native Mac tool support are selected. The [platform architecture boundary](model-independent-session-architecture.md#linux-and-macos-execution-boundary) defines shared authority, OS-specific ownership, stop evidence, service constraints, and feasibility checks. Mechanism/version decisions are scheduled before their affected builds; no enforcement backend is claimed complete. |
+| F1 | Broker ownership and explicit recovery for existing diagnostic resources. Begin with one fixed counter's live process resource. | Define the broker boundary and ownership generation; retain real control handles; reject stale owners; preserve uncertainty on owner loss; release reservations only with sufficient stop/fencing evidence. Map to D5, J2, R3, and the Foundation portions of AT-09/10/26. Do not add arbitrary command execution. |
+| F2 | Bind each diagnostic task/run to canonical session state and task-control events. | One active runtime-controlled writer; one run/session pair; consistent version/event references; duplicate and crash tests cannot create split identity or conflicting authoritative state. Depends on F1's ownership contract; covers A4, D4, J1, and the Foundation portions of AT-02/03/23. |
+| F3 | Supervised PTYs and bounded attach/input for a deterministic fixture. | Terminal identity and ownership survive client detach; input origin and output gaps are explicit; cancellation proves the declared scope stopped or reports uncertainty. Depends on broker ownership and run/session binding; covers T1–T3 and Foundation portions of AT-01/02/10/19. |
+| F4 | Workspace cleanup, starting with a read-only preview and then guarded apply. | Preview deletes nothing; stale plans, dirty/untracked work, retained references, and active/uncertain ownership block apply; repeated requests preserve one outcome. Apply depends on broker/resource evidence. Cover AT-29 and retain user checkout data. |
+| F5 | Linux and macOS service lifecycle and enforceable resource admission. | Specify service exit/restart/update behavior and effective limits for each platform; queued work stays durable, confirmed active owners survive the intended service restart, unknown owners are not replaced, and mandatory unsupported controls reject admission. Depends on F0 and relevant isolation/identity decisions; covers J1/J2, U3, and Foundation portions of AT-03/04/09/11. |
+| F6 | Run the complete deterministic Foundation scenario and fault matrix on both Linux and macOS. | Verify all Foundation exit obligations with exact candidate/environment evidence, including disconnect, replay, concurrent workspaces, launch/commit failures, duplicate requests, owner loss, descendant cancellation, and cleanup. Resolve failures on both platforms before starting the Built-in agent stage; passing fixture tests does not qualify arbitrary agent execution. |
+
+Use F1's first fixed-counter resource to define the next scoped build. A live-resource
+ownership change needs a Tier 3 brief, focused failure tests, compatibility and
+rollback analysis, and honest self-review. That implementation brief is created
+when the build begins; this readiness checkpoint adds no approval or independent
+review gate. Continue through the backlog under the existing release contract.
+
 ## Sources and provenance
 
-The product definition and A–Z feature areas come from the supplied CLI proposal. The first-release separation, command contract, requirement IDs, test mappings, and clarified limits are proposed refinements documented in the [CLI review](cli-specification-review.md).
+The product definition and A–Z feature areas come from the supplied CLI proposal. The first-release separation, command contract, requirement IDs, test mappings, and clarified limits are proposed refinements documented in the [CLI review](cli-specification-review.md). The user selected Linux and macOS together as first-release runtime targets, with native Mac tools and no required VM, on 8 October 2026; the [dual-platform greenfield brief](artifacts/changes/dual-platform-greenfield.md) records that scope change.
 
 The earlier [workspace specification](persistent-agent-workspace.md) and [review](specification-review.md) retain the design history. They are not competing current release specifications. External references are linked beside the technical constraints they support. The unresolved citation marker in the supplied proposal has been replaced by this explicit project-document provenance.
