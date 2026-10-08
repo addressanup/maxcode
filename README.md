@@ -4,6 +4,23 @@ Maxcode is a proposed local-first CLI coding harness. The runtime owns tasks and
 
 The [CLI specification](docs/cli-coding-harness.md) defines the product. The [session architecture](docs/model-independent-session-architecture.md) defines model-independent state, resource ownership, context distillation, and model switching.
 
+## Development loop
+
+Use Level 7's solo loop for one bounded intent at a time:
+inspect → classify risk → implement → test → repair → self-review → local handoff.
+Tier 1 changes need a concise task; Tier 2/3 changes need one brief with scope,
+acceptance criteria, risks, and rollback. Keep commits small, run focused checks
+before the full suite, and label self-review accurately. Publication, deployment,
+and protected-branch integration are separate authorized boundaries.
+
+The project now has a local Git baseline. Work on a change branch and review the
+diff against its starting commit. Earlier implementation handoffs describe the
+pre-Git workspace and retain their historical evidence. The
+[Foundation tests workflow](.github/workflows/tests.yml) installs the package,
+runs the full suite, and runs the persistence demo on Linux and macOS with Python
+3.11. Hosted CI results become available after the repository is published and
+the workflow runs; local verification is separate evidence.
+
 ## Run the foundation
 
 The foundation retains Python 3.9+ compatibility, including this Mac's default interpreter. Use a maintained Python 3.11+ interpreter for new environments; Python 3.9 is end-of-life upstream. [Python version status](https://devguide.python.org/versions/).
