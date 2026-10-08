@@ -1,0 +1,14 @@
+*
+!Dockerfile.tests
+!pyproject.toml
+!src/
+!src/**
+!tests/
+!tests/**
+!schemas/
+!schemas/**
+!examples/
+!examples/**
+**/__pycache__/
+**/*.pyc
+**/*.egg-info/

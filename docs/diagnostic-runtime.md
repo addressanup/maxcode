@@ -1,0 +1,138 @@
+# Diagnostic runtime Foundation slice
+
+This is an implementation boundary and local review handoff, not a completed product release. The proposed product remains the [CLI coding harness](cli-coding-harness.md). This slice tests process ownership before adding coding agents, model adapters, or model switching.
+
+The subsequent [Git workspace slice](git-workspaces.md) adds repository-backed preparation, inspection, and diffs; [owned process records](owned-processes.md) add per-child launch/exit evidence and cancellation during preparation. [Linux descendant scope](linux-descendant-scope.md) adds opt-in subreaper cleanup, and the [queue service](queue-service.md) adds automatic dispatch and run-capacity admission. The 62-test evidence below records the original diagnostic slice; later handoffs record expanded evidence.
+
+## Implemented behavior
+
+The `harness` entry point supports `run --fixture counter`, `tasks`, `status`, `attach`, `cancel`, `doctor`, `workspace inspect`, `diff`, and `service run/status`. Every subcommand has help and an example. Normal responses, including invalid requests, use the packaged [diagnostic CLI schema](../src/harness_runtime/diagnostic-cli.v1.schema.json). Help and version requests produce human-readable text. `service run` is long-lived and returns one JSON response when it stops or fails.
+
+A diagnostic task has one run and one durable launch ID. It is not a full D1 coding task: a repository workspace is optional, and there is no agent, model, completion contract, or canonical LLM session yet. No fabricated model configuration is inserted into the session-state schema. This fixture-only restriction is enforced by the command parser and configuration validator; the CLI accepts no shell command, plugin, or model response.
+
+The fixed counter emits `tick 0001` through the configured number of steps. Defaults are 10 steps, 100 milliseconds per step, and a 64 KiB output cap. Steps and interval each range from 1 to 1000; their product cannot exceed 60 seconds. The maximum output cap is 1 MiB. A run deadline allows five seconds beyond the configured counter duration before termination begins. These are diagnostic bounds, not CPU, memory, disk, or concurrency isolation.
+
+The supervisor and counter use fresh process sessions, closed inherited descriptors, disconnected client input/output, and a minimal child environment. The counter's working directory is the private runtime directory or its prepared Git worktree. It runs a fixed script with Python isolated mode, reads no project instructions, and creates no descendants or files. Explicitly adopting a general command runner will require a new execution boundary; changing the counter to accept arbitrary commands would bypass the limits of this slice.
+
+### Task-list pagination
+
+`harness tasks --limit 100` returns `result.tasks`, `result.cursor`, and
+`result.has_more`. Limits are 1–1,000. To continue, pass the returned cursor as
+JSON: `harness tasks --limit 100 --cursor '{"stream":"task_list","task_id":"task-0123456789abcdef0123456789abcdef"}'`
+(replace the example with the returned cursor). Cursors survive client exit and
+database reopen; they belong to the database containing the referenced task.
+Malformed cursors, other stream namespaces, and unknown task IDs return exit 2.
+
+Pages descend by the immutable `(created_at, task_id)` pair. Equal timestamps
+are ordered by task ID. Each page reads its boundary and up to one extra row in
+one database transaction, so `has_more` describes that read. A nonempty page
+returns its last task as the continuation boundary, including the final page.
+An empty initial listing returns a null cursor; an exhausted continuation
+preserves the supplied cursor and returns `has_more=false`.
+
+This is a live listing, not a frozen multi-page snapshot. New submissions ahead
+of the boundary do not shift subsequent pages or repeat earlier tasks. New
+submissions behind the boundary (including after a wall-clock rollback) may
+appear on later pages. Restart from the first page to refresh the newest tasks.
+Task states are reconciled individually as before, so states within a response
+need not reflect one instant. Listing never launches queued work.
+
+The existing `TaskStore.list_tasks(limit)` API still returns a first-page list;
+`list_tasks_page(limit, cursor)` adds continuation metadata. Historical CLI
+responses containing only `tasks` remain accepted by the draft schema. New
+responses add the two pagination fields together. No database-format change,
+execution admission, background scheduling, or retention policy is introduced.
+
+Pagination verification on 2026-10-08: the full suite passed 139 tests in the
+non-root Linux test container; macOS passed 113 tests with 26 Linux-only skips.
+All six pagination tests also passed on macOS Python 3.9. They cover 1,003 tasks,
+timestamp ties, database reopen, concurrent arrival between pages, state changes,
+clock rollback, invalid/foreign cursors, historical response compatibility, and
+CLI listing without execution. Solo self-review covered cursor validation,
+ordering, compatibility, and memory use. The directory remains outside Git;
+these are local checks, with no PR or release qualification.
+
+## Ownership and launch protocol
+
+1. Submission commits the diagnostic task, run/launch identity, first task event, and idempotency receipt in one SQLite transaction.
+2. The client asks a detached supervisor to start. A client crash between these steps leaves a durable queued task. `attach` or a repeated `run` submission can dispatch that same queued task.
+3. A supervisor acquires the run's exclusive nonblocking `flock`. Duplicate supervisors exit if another owner holds it. Lock files are retained permanently; unlinking/replacing an active lock file is unsupported.
+4. While holding the lock, the supervisor records `starting`, its generation token, and its PID before spawning the counter. Only a queued record can be claimed. This commit is the launch admission point.
+5. The supervisor records each child launch intent, starts the child, records its PID, and collects output. The subsequent process slice adds the per-child resource state machine described in its handoff. It retains the lock until it records a terminal outcome or exits.
+6. Control calls reconcile active records with that lock. If it is free, the run becomes `interrupted`, even when the child could still exist. Stored PIDs are diagnostic evidence, never sufficient authority to signal or restart a process.
+
+The lock protects cooperating runtime processes on a local filesystem. It does not isolate an untrusted same-user process. File locks are tied to open file descriptions, making descriptor closure part of the ownership boundary. [Linux `flock` documentation](https://man7.org/linux/man-pages/man2/flock.2.html). Python's `start_new_session` and `close_fds` establish the separate child lifetime used here. [Python subprocess documentation](https://docs.python.org/3.9/library/subprocess.html).
+
+| Observed condition | Result |
+|---|---|
+| Queued, no child admitted | A subsequent explicit `run` retry or `attach` can dispatch the pending start. |
+| Active record, owner lock held | Preserve the recorded run and process identity. A held lock is ownership evidence, not a responsiveness guarantee. |
+| `starting` after owner loss, including a crash after spawn but before PID recording | Mark interrupted. Never automatically retry the launch. |
+| `running` or `stopping` after owner loss | Mark interrupted. Do not assume the child stopped. |
+| Child exits 0 under its live supervisor | Record `finished`; task becomes `needs_verification`, with unchecked verification and unaccepted acceptance. |
+| Child exits unsuccessfully or launch definitively fails | Record failed with a stable reason. |
+| Owner cannot confirm termination | Record interrupted with explicit uncertainty. |
+
+There is no automatic supervisor restart, restart-on-boot installation, resume command, or recovery adoption from saved PIDs. The optional [foreground queue service](queue-service.md) dispatches pending starts while enforcing a durable concurrency limit; direct dispatch obeys the same admission check. Each run retains its own supervisor. A host shutdown stops execution. Updating/removing installed code, the state directory, or lock files while runtime processes are active is unsupported.
+
+## Cancellation and uncertainty
+
+Queued cancellation commits `cancelled` without starting a child. Once launch admission has committed, cancellation records `stopping`. The supervisor checks that state before spawn and throughout execution. Cancellation racing the OS spawn can still permit a short-lived child; recording the PID preserves `stopping` and the owner terminates that child. This is not a per-command approval implementation.
+
+The owner sends SIGTERM to its owned child's process group, waits 0.5 seconds, then escalates to SIGKILL if needed. It waits up to two further seconds for confirmation. It signals only through the unreaped `Popen` child it created, never through a PID loaded from storage. Process groups are an OS signal target, not containment for arbitrary descendants. [Linux signal-target semantics](https://man7.org/linux/man-pages/man2/kill.2.html).
+
+The supported fixture has no descendants. Tests also substitute a TERM-resistant child to exercise escalation; that test path is not exposed by the CLI. The subsequent process slice adds a limited direct-child registry. Opt-in Linux mode now drains adopted descendants, including double forks, under the limits in its handoff. PTYs, cgroups, recovery adoption, and the complete resource broker remain unimplemented. The full AT-10 guarantee is not claimed.
+
+A normal supervisor shutdown stops its known child and records an interruption rather than inventing a user cancellation. On storage failure it attempts emergency child termination and then records interruption if storage permits. A SIGKILL or host failure can leave an uncertain child and unrecorded output. Reconciliation never claims that missing output was retained or that an uncertain external effect is safe to repeat. Hung supervisor detection and escalation from another authenticated owner remain open.
+
+## Persistence and replay
+
+Diagnostic tables share the same logical SQLite database, transactions, WAL, and FULL synchronization setting as `SessionStore`. The `runtime_format` marker now identifies diagnostic schema version 5. Initialization applies additive migrations from versions 1–4, preserving existing canonical-session tables and mutation receipts; unknown versions are rejected. Format-1/2 runs retain an explicit legacy-untracked process marker; formats 1–3 migrate to untracked direct-child scope, while format-4 scope records are preserved. New queue configuration starts without a concurrency limit until explicitly configured by the service. These internal table interfaces are draft APIs. Consistent backup tooling and general migrations remain unimplemented.
+
+`run` and `cancel` keys are scoped to the trusted local runtime and bind the operation and complete request content. Repetition returns the original operation ID and receipt even after state advances. The CLI returns current state separately as `result.snapshot`. Changing a key's content produces exit 11. Keys and task events are retained indefinitely in this slice.
+
+Task-control cursors contain `stream=task_control`, `task_id`, and `sequence`. Events have stable IDs and consecutive per-task sequences starting at 1. Replay reads at most 100 events by default (API maximum 1000) and returns a continuation cursor and `has_more`. It rejects another task's cursor, another namespace, negative/noninteger positions, and positions ahead of history. Canonical session-store events remain a separate sequence space. Connecting actual LLM conversation records to task events is future work.
+
+Output uses `stream=fixture_output`, task ID, and a byte `offset`. It is not a PTY session. Replay returns up to 64 KiB of base64 bytes per page. The spool retains a prefix up to its cap and continues draining/discarding later bytes so overflow cannot block the child. The first overflow records `output.truncated`; responses retain a truncation flag and observed/retained byte counts. Output offsets refer only to retained bytes. Observed bytes can increase without retained offsets advancing. Unread bytes lost with a supervisor crash are unknown and are not included in observed counts.
+
+`attach` returns one JSON response after the requested wait, with separate control and output pages. It does not stream interactive output. Continue from `result.replay.control.cursor` and `result.replay.output.cursor` using `--cursor` and `--output-cursor` with quoted JSON. `--wait-seconds 0` queries immediately; other waits are bounded to at most 120 seconds, with five seconds as the attach default. A wait timeout or client interrupt does not request cancellation.
+
+State snapshots and replay pages are separate committed reads. They can observe successive versions during live execution. Clients should use each stream's returned cursor and fetch again; this is not an atomic combined snapshot/event barrier. Task event pruning, snapshot-required responses, output redaction, secret storage, and export remain future services. The fixed fixture receives no credentials, but raw arbitrary agent output must not be connected to this spool before those services exist.
+
+## CLI outcomes and limits
+
+| Exit | Implemented meaning |
+|---|---|
+| 0 | Durable submission, query, or non-waiting cancellation request succeeded. Inspect the returned state. |
+| 1 | Storage/OS/dispatch failure. A dispatch failure can include the already durable submission and pending task. |
+| 2 | Invalid arguments/configuration/cursor or unknown diagnostic task. |
+| 3 | A waited fixture finished; task still needs verification. |
+| 4 | A waited run failed. |
+| 5 | A waited run is cancelled. |
+| 7 | A waited run is interrupted, or a bounded Git operation has an unconfirmed outcome. |
+| 8 | Platform, stored version, Git dependency, requested workspace capability, or explicitly requested process mode is unsupported. |
+| 10 | A finite client wait expired or was interrupted; execution was not cancelled. |
+| 11 | Request-content, cursor-position, or workspace state/identity conflict. |
+
+The other product exit codes and commands are reserved for later implementation. `doctor` reports actual capabilities, interpreter/SQLite versions, private directory checks, and the declared absence of model/credential/isolation services. It performs no network or inference probe. It is not yet the complete B2 release diagnostic.
+
+State directories must be owned by the current OS user with mode 0700, and database/lock files use mode 0600. Local control trusts that OS user. There is no remote listener, separate authenticated IPC service, hostile-agent isolation, or authorization policy enforcement. The general product cannot admit untrusted agents under this control model.
+
+## Verification and next work
+
+The suite covers real process exit and reconnect, stable ownership, concurrent duplicate starts, original receipts after progress, queued/starting/active cancellation, lost submission acknowledgment, the spawn-to-PID-record crash window, owner-loss reconciliation, cursor validation, output overflow, and transactional event failure. The canonical store's existing integrity, authority, and recovery tests run alongside these tests. CLI responses are checked against the packaged JSON Schema.
+
+Linux reproduction uses [Dockerfile.tests](../Dockerfile.tests), a pinned Python image, container-local temporary databases, and UID 10001. Run with `--init` so the test container reaps orphaned fixtures. This validates process-crash behavior in that container, not power-loss durability, native Linux installation, every filesystem, or the entire release test set.
+
+Recorded on 2026-10-07:
+
+| Environment | Result |
+|---|---|
+| macOS, Python 3.11.15, SQLite 3.53.1, fresh editable install | All 62 tests passed; installed `harness` submission, attach, output, duplicate receipt, conflict, and status smoke passed. |
+| Linux 7.0.12-linuxkit/aarch64, Debian Bookworm container, Python 3.11.17, SQLite 3.40.1, UID 10001 | All 62 tests passed from the installed package. Base image digest is pinned in the Dockerfile. |
+| macOS default Python 3.9.6 | The final 22 runtime tests passed; the combined 60-test suite passed before the last two runtime cases were added. |
+| Specification integrity | All 73 numbered requirements still map to the 29 release-test definitions; local Markdown links and code fences check successfully. These definitions are not 29 executed release tests. |
+
+The 62-test suite comprises 40 canonical-state tests and 22 diagnostic-runtime tests. The source and documentation received solo self-review, including launch/cancel ordering, PID ownership, data compatibility, cursor scope, package installation, and limits of the execution profile. No independent reviewer, Git commit, PR, or publication is claimed. Review inputs are [control](../src/harness_runtime/control.py), [supervisor](../src/harness_runtime/supervisor.py), [task store](../src/harness_runtime/store.py), [CLI](../src/harness_runtime/cli.py), [runtime tests](../tests/test_runtime.py), and the existing session store/schema/tests.
+
+Retained Git workspace provisioning, process tracking, opt-in Linux descendant draining, and foreground queue scheduling with run admission are implemented in subsequent slices. Remaining Foundation work includes safe cleanup, PTYs and a live resource broker, OS service installation, broader resource limits, and canonical run-session integration. These precede provider projection, model switching, and context distillation. The Foundation acceptance gate remains incomplete.

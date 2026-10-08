@@ -1,0 +1,180 @@
+# Model Independent Session Architecture
+
+The runtime owns each run session, execution loop, tools, and durable state. Each LLM invocation receives an explicitly constructed request and returns proposed content or actions. Replacing the model changes the model profile and its adapters while preserving the task and its runtime-owned resources.
+
+This is the normative architecture contract for A4, D4, D5, E4, H4, K1, K3, K4, M3, M4, S2, and T4 under the language rules in the [CLI specification](cli-coding-harness.md). It specifies proposed behavior, not completed implementation. Examples, source explanations, and implementation-status statements are informative. The [snapshot schema](../src/harness_state/session-state.v1.schema.json) and [example](../schemas/examples/session-state.v1.json) define its serialization shape. A [local persistence foundation](../README.md) implements snapshot storage and a subset of validation. Provider adapters, the resource broker, context distillation, and the switch coordinator remain unimplemented.
+
+The example shows a committed switch from epoch 3 to epoch 4 while two earlier tool operations remain owned by their original workers. Its [content-blob fixture](../schemas/examples/session-state.v1.artifacts.json) supplies the exact referenced bytes for integrity checks. Its preparation manifest is explicitly not dispatch-ready: payload digest, final counting method, and usage reservation remain null while tool results are pending. Resource and provider identities are fictional; the example does not establish a live run session or a tested recovery codec.
+
+## Identity and sequencing
+
+A run session (`session_id`) contains canonical state for exactly one run (`run_id`) and task (`task_id`). This store uses a one-to-one run/session mapping; a task can have sequential runs. Model epochs are scoped to the run/session pair and can start again for a new run. A PTY session, API session, or external agent's native session is a separate resource or adapter identity, never an alternative meaning for `session_id`.
+
+A task-targeted switch request resolves and binds the expected active run ID, session ID, and epoch. Admission rejects a changed active run even if the new run happens to have the same numeric epoch. Only one active built-in run controls a task's workspace, and only one switch holds that run session's transition slot.
+
+Task-control events use a per-task sequence. `conversation.event_sequence`, `conversation.through_sequence`, and summary source ranges reference that sequence; they are a sparse view of task history. The current store's per-session event sequence is a separate mutation-receipt cursor. It is not a task-event cursor and cannot drive R1 replay or K4 context deltas. A future task-event service records the correspondence between a snapshot version and task-control events. Control events, store receipts, and PTY byte offsets have explicitly typed cursor namespaces at the runtime/client boundary.
+
+An operation is an identified requested action. A tool operation belongs to the execution ledger. A model switch is a control operation with a separate lifecycle; `swap` and `swap_id` are v1 wire names for that same model-switch concept. An unqualified profile in the switch protocol means a model profile, not an execution or permission profile.
+
+## Ownership and data flow
+
+```mermaid
+flowchart LR
+    CLI[CLI] --> Loop[Runtime execution loop]
+    Loop <--> State[Session state manager]
+    State <--> DB[(Local database and content-blob store)]
+    State --> Distill[Context distillation]
+    State --> Project[Authorized context projection]
+    Distill --> Project
+    Project --> Out[Outbound request adapter]
+    Out --> Model[Ephemeral LLM invocation]
+    Model --> In[Inbound response adapter]
+    In --> Loop
+    Loop --> Gate[Policy and approval gate]
+    Gate --> Broker[Tool executor and resource broker]
+    Broker --> State
+```
+
+Centralized means one authoritative state-management boundary per runtime host. It does not require a cloud database, global service, or distributed deployment. Transactional records and referenced immutable blobs can occupy separate physical stores, provided committed snapshots cannot silently reference missing data.
+
+The model is stateless from the harness's perspective. Inference can be nondeterministic and a provider may maintain caches internally; neither behavior gives the provider ownership of the task record. The next request must be constructible from authorized local state without relying on an unrecoverable remote conversation ID.
+
+| Component | Responsibility |
+|---|---|
+| Session state manager | Versioned snapshots, atomic mutations, ordered events, operation identity, and model epochs. |
+| Content-blob store | Immutable message bodies, tool arguments and results, checkpoint descriptors, and summary bodies with integrity digests. The v1 API calls these `Artifact` objects. |
+| Context projector | Select permitted material and construct a bounded model view; exclude control secrets and private structural metadata. |
+| Distillation middleware | Produce and validate a derived working summary with source coverage and exact required-fact references. |
+| Outbound adapter | Render the target model's request format, tool definitions, message roles, and token budget. |
+| Inbound adapter | Assemble and validate responses, correlate tool proposals, reject obsolete output, and report usage. |
+| Resource broker | Own live file, process, PTY, and external-session resources independently of inference calls. |
+| Execution loop | Admit proposals through policy, perform state transitions, and decide whether another inference call is allowed. |
+
+## Canonical state contract
+
+The envelope identifies `schema_version`, `session_id`, `task_id`, `run_id`, `state_version`, and `model_epoch`. Three separate sections carry the state:
+
+| Section | Contents | Authority |
+|---|---|---|
+| `instructions` | Ordered, versioned `system` and `developer` instruction references with their source and authority. | Protected runtime/application configuration; a dedicated authenticated configuration operation changes them. |
+| `conversation` | Ordered user, assistant, and tool records, source references, operation correlations, and an optional validated summary descriptor. | Evidence and conversational context; a record is not authorization. |
+| `metadata` | Workspace, policy, contract, budget and model-profile references; operation ledger; resource registry; invocation references; swap state. | Runtime control state. Model output cannot directly overwrite it. |
+
+The schema is the harness's internal standard, not a claim of an industry-wide interchange format. Model-specific formats exist only at boundary adapters and in explicitly scoped extension blobs. A canonical snapshot is an internal checkpoint; it is not the object blindly sent to an inference endpoint.
+
+Bodies use content-blob references: immutable ID, SHA-256 digest, media type, and byte length. The v1 names `Artifact`, `artifactRef`, and the `artifacts` table refer to this storage primitive. An O1 task artifact is a separate output manifest with producing task/run/operation, creation time, and blob references. Retention of task outputs cannot directly delete blobs still referenced by snapshots, summaries, or recovery records. Snapshot rows have their own integrity digest and lifecycle. Missing or corrupted referenced bytes produce an explicit error.
+
+The schema uses JSON Schema Draft 2020-12. The state manager validates more than JSON shape: record uniqueness, task and run ownership, sequence ordering, instruction provenance, source availability, operation-to-resource references, tool-call/result pairing, authorized transitions, and summary coverage. A shape-valid payload alone does not establish these cross-record or security properties. [JSON Schema specification](https://json-schema.org/draft/2020-12).
+
+Mutations compare the expected state version. A model response additionally binds its invocation ID and model epoch. The adapter labels a response with those runtime-assigned values; it never trusts a model-generated epoch or task ID. Unknown schema versions and fields are rejected rather than dropped during migration.
+
+Snapshot timestamps use a UTC wire format: `YYYY-MM-DDTHH:MM:SS[.fraction]Z`, with no fraction or 1–9 digits. This permits multiple textual representations of an instant; it does not claim one canonical timestamp spelling. Digests preserve the exact stored text. Calendar validation is independent of Python's ISO parser and checks date/time components without rounding fractional digits. Schema consumers must enable that validation as well as the lexical pattern; treating `format` only as an annotation is insufficient.
+
+Raw credentials, bearer tokens, OS descriptor numbers, and serialized executable objects do not belong in the envelope. Credential access uses protected references. Provider-native opaque data remains an integrity-protected blob scoped to its originating model profile; it cannot become a portable instruction or approval.
+
+## Instruction authority
+
+The `system` tier comes from protected operator/runtime configuration. The `developer` tier comes from protected application configuration. Neither tier is populated automatically from a workspace file. Ordinary snapshot commits cannot add, remove, reorder, edit, or change the authority of these records. The future configuration boundary authenticates the user, records old/new content digests and instruction versions, audits the change, and invalidates in-flight projections before further inference.
+
+Repository guidance, including an `AGENTS.md`, starts as untrusted source content. A user can explicitly adopt a particular file revision as task guidance through onboarding or instruction input. That action creates a provenance/authorization record binding the user's identity, task scope, path, and exact content digest. The selected text enters the conversation as `role=user, trust=user_instruction`, with that record as its source. It does not enter `instructions`, acquire system/developer priority, or grant execution permissions. Reading a file or approving a tool call is not authorization to adopt its contents as instructions. Changed file content needs a new adoption decision; otherwise it remains `untrusted_source`.
+
+Direct user instructions also enter the conversation. Unadopted repository text, tool output, and generated summaries retain their source classification in the outbound projection. Classification labels such as `tool_output` are provenance, not authority to change policy. The current store validates shapes and freezes protected instructions, but does not implement adoption, configuration authorization, or a provider's priority mapping.
+
+## Boundary adapters
+
+Outbound means runtime to provider. Inbound means provider to runtime. Both boundaries operate on every invocation, and the swap coordinator also invokes them to validate a handover.
+
+An outbound adapter consumes a canonical projection and a pinned model profile. Its profile records provider API and model versions, instruction-role mapping, prompt-template revision, tool argument and result mapping, supported content types, stop behavior, context and output limits, counting method, and any provider-scoped continuation requirements.
+
+The adapter cannot promote repository content, tool output, or generated summaries into system or developer instructions. Explicitly adopted project guidance remains at user priority. If the target cannot represent the required distinction, capability negotiation rejects that model profile. A compatibility mapping can use an explicitly tested encoding, but it cannot claim identical behavior merely because the target accepts the request.
+
+Message formatting is model-specific. Hugging Face documents different chat control tokens and templates even for related models. Claude's Messages API uses a separate top-level system field, rather than a system role inside its messages list. These are examples of the differences the adapters handle. [Hugging Face chat templates](https://huggingface.co/docs/transformers/chat_templating), [Claude Messages API](https://platform.claude.com/docs/en/api/messages/create).
+
+Prompt sensitivities are addressed through versioned templates and compatibility fixtures, not an assertion that every preference or behavioral difference is knowable. For local models, pin the tokenizer and template revisions. For hosted models, use an authoritative counting endpoint when available; otherwise declare the estimate and safety margin. Count the rendered request, tool schemas, wrappers, multimodal inputs, and reserved output. Reject or safely reduce optional context when the budget does not fit; never truncate policy or unresolved operations silently.
+
+The inbound adapter buffers partial tool arguments until the response unit is complete and schema-valid. It normalizes content and stop reasons, stores native tool-ID mappings scoped to the invocation, and proposes canonical operations. The runtime assigns operation identity and rechecks policy before dispatch. Incomplete, malformed, unauthorized, or obsolete model output cannot execute a tool.
+
+Some provider protocols require opaque or signed continuation blocks to be returned unchanged. Preserve such blocks for their declared native continuation path; do not translate or relabel them as another provider's reasoning. If an unfinished protocol turn cannot be represented safely for the target, finish it at the original boundary or block the switch. [Claude continuation block contract](https://platform.claude.com/docs/en/api/messages/create).
+
+## Tool state and live resources
+
+Lossless serialization applies to declared durable fields and referenced bytes: operation ID, tool and codec version, arguments, dispatch record, execution status, result or error, approval reference, owner generation, and resource references. It does not mean that a JSON document contains a running process, kernel open-file description, live socket, or remote transaction.
+
+A model swap normally leaves the resource broker and workers running. The incoming inference sees an authorized view of the same operation and resource IDs. It can inspect an existing operation rather than requesting that operation to start again.
+
+| Resource | During model replacement | After owner loss |
+|---|---|---|
+| Open file | Keep the live handle in its broker owner; preserve logical resource identity and descriptor. | Reopen only under a declared codec after validating object identity, content version, access mode, and offset. A replaced file is not silently treated as the old resource. |
+| Process or PTY | Keep the supervisor's process/terminal-session identity and ownership generation. | Reconcile the actual execution scope. A PID or transcript alone is insufficient. |
+| API session | Retain the runtime-owned client or service session; keep credential references out of prompts. | Reconnect or resume only if the protocol and remote state support it. Expired sessions and unknown requests require explicit handling. |
+| Database transaction or lock | Preserve it only while its actual owner remains live and policy permits. | Treat as nonportable unless the service provides a tested recovery protocol. Do not recreate a lock from its name alone. |
+
+On Linux, a file descriptor indexes a process's descriptor table and refers to an open-file description with its own offset and flags. The stored integer is therefore not a portable reconstruction of the live object. This motivates broker ownership and validated recovery descriptors. [Linux open documentation](https://man7.org/linux/man-pages/man2/open.2.html).
+
+Each resource declares one recovery class: `retained_by_owner`, `reopen_with_validation`, `protocol_resume`, or `not_recoverable`. Recovery codecs are versioned, bounded, and do not execute arbitrary deserialized code. Protected protocol-session details remain in the credential or resource store, not a model-visible summary.
+
+Existing tool completions are accepted using operation identity and worker ownership, even when their originating model epoch is old. They are different from late inference proposals, which are fenced. New proposals cannot acquire an already-owned conflicting resource or reuse an already consumed approval. Unknown external effects still require reconciliation. Stable IDs deduplicate a known operation; they do not solve semantic deduplication of every newly worded shell command.
+
+## Automatic context distillation
+
+Distillation triggers at a configured context threshold or during preparation for a smaller target window. It uses the same provider, data-exposure, deadline, and budget controls as any other inference operation. It is not allowed to bypass limits in order to summarize.
+
+A distillation output includes the task objective, applicable constraints, recorded decisions and supporting evidence, relevant artifacts and revisions, unresolved failures, pending work, and pointers to active operations. It summarizes observable records and explicitly recorded rationales; it does not reconstruct a model's hidden reasoning.
+
+The summary descriptor records its covered task-event range, exact message source references, distiller profile, validation record, and content digest. `summary.required_fact_refs` is the historical evidence used at summary creation, not a cache of current authorization. The summary record is immutable under its ID. New source coverage, prose, or evidence requires a new summary ID and a validation record bound to that new record. Updating current policy, contract, or approval versions alone does not rewrite the stored summary or its validation reference.
+
+Before inference, the projector reads one consistent current snapshot, resolves exact current policy/contract/approval records and operation/resource state, and includes the task-control delta after the summary's coverage through that snapshot's task cursor. The projection manifest records these current fact versions independently of the summary's historical references. Current protected facts override stale summary claims; if a contradiction cannot be safely represented, rebuild or omit the summary. Missing source/delta records or unavailable required facts block projection. Dispatch compares the projected state version and facts with current control state; relevant changes require rebuilding the projection. A prose summary never marks an operation complete or removes a pending approval.
+
+Summary validation checks its creation-time sources, coverage, fact references, trust labels, and configured quality fixtures. Projection validation separately checks present authority, full delta coverage, contradictions, and token limits. Neither proves perfect semantic fidelity. If validation fails, retry within budget or fall back to selected original records plus current facts. If neither fits the target, use `blocked` before switch commit or `failed_after_commit` after commit, with reason `context_not_representable`; ordinary inference failure after an already completed switch belongs to the run.
+
+Source history is retained according to the configured retention policy and pinned while required for a live recovery or summary validation. Distillation alone does not delete source records. Explicit deletion or privacy-driven retention removal invalidates any dependent summary or recovery claim as appropriate; a summary cannot be presented as recoverable evidence for deleted sources.
+
+Refresh from source records rather than repeatedly compressing only the previous prose summary. A dispatch-ready manifest records summary coverage, selected message IDs, deliberate source excerpts, task-event delta range, current exact fact references, target model profile, rendered-payload digest, counting method and outcome, and usage reservation. It prevents accidental double inclusion while permitting explicitly selected supporting excerpts. A preparation manifest can record an intentional tool/approval wait with null dispatch-only fields and `dispatchable=false`. It cannot authorize inference; rendering, counting, reservation, and revalidation are required before dispatch. The example is such a preparation manifest.
+
+## Model switch protocol
+
+A switch is an idempotent control operation carrying the task, expected active run/session, target model profile, expected model epoch, and bounded wait policy. Its states are `requested`, `draining`, `preparing`, `committed`, `completed`, `blocked`, `aborted`, and `failed_after_commit`. The slot is scoped to the run session. `requested`, `draining`, `preparing`, and `committed` hold it; the other four states are terminal and release it atomically with their status/event. Terminal means this switch attempt has ended, not that the task or model work succeeded.
+
+| From | Trigger and guard | To | Binding and slot |
+|---|---|---|---|
+| No active switch | Authorized request matches active run/session/epoch; compare-and-set claims the slot. | `requested` | Source binding; slot held. |
+| `requested` | Admission fence is durably installed. | `draining` | Source binding; slot held. |
+| `draining` | Admitted outgoing response is ingested or invalidated at a bounded boundary; undispatched proposals are fenced. | `preparing` | Source binding; slot held. |
+| `preparing` | Target capabilities, projection or explicit tool-wait preparation, policy, budget admission, and cancellation guard validate against current state. | `committed` | Atomically target binding and epoch +1; slot held. |
+| `requested`, `draining`, `preparing` | Capability/context/recovery precondition fails, or a phase deadline expires. | `blocked` | Source binding unchanged; slot released; inference fence remains until a recorded recovery decision. |
+| `requested`, `draining`, `preparing` | Authorized abort or task cancellation wins. | `aborted` | Source binding unchanged; slot released; cancellation/fence remains. |
+| `committed` | Revalidation and runtime re-entry succeed, including entry into a recorded tool/approval wait. | `completed` | Target binding retained; slot released; normal run gates apply. |
+| `committed` | Re-entry or projection refresh fails, a bounded deadline expires, or cancellation wins before re-entry. | `failed_after_commit` | Target binding retained; slot released; no new inference until a recorded recovery decision. |
+| Any terminal state | A further attempt is authorized. | New `requested` record | New switch ID, current expected run/session/epoch; never reopen the old record. |
+
+Every failure records a reason and next actions. Before commit, `blocked`/`aborted` bind the source epoch/profile; `failed_after_commit` binds the target epoch/profile and retains the committed projection reference. It never means rollback. `completed`, `blocked`, `aborted`, and `failed_after_commit` cannot transition within the same switch ID. A switch-back therefore creates a new operation using the current target binding as its source. A failed switch's inference fence does not prohibit claiming a new switch slot; task cancellation or unresolved execution ownership still prohibits inference and can block another switch.
+
+Slot ownership, phase deadlines, and terminal release are durable control facts of the future coordinator. Restart either resumes a known safe phase or ends it in the appropriate pre/post-commit failure state; it cannot leave an expired owner holding the slot indefinitely. Unknown commit outcome is resolved from the authoritative database before classifying failure. The current store can validate these snapshot states but cannot execute transitions or acquire/release slots.
+
+1. **Validate admission.** Check identity, expected active run/session/epoch, target capability and data-exposure policy, budget, and unresolved recovery conditions. Persist the request and slot ownership atomically.
+2. **Fence new outgoing work.** Stop admitting new inference and tool proposals from the outgoing model. Finish and ingest an already admitted response at the declared boundary, or invalidate its invocation after a bounded drain. Tool suggestions that had not been admitted before the barrier are marked `superseded` and preserved as history; they do not become new executable operations. Never dispatch a partially streamed tool call.
+3. **Capture authoritative state.** Normalize any complete departing response through the inbound adapter and snapshot the state manager's records. Correctness does not depend on asking the departing model to serialize itself or produce a final summary. Persist active operation and resource descriptors without terminating their owners merely for a model switch.
+4. **Prepare the target.** Build or reuse validated distilled context, include the uncovered task-event delta and exact current facts, and preserve tool-call/result protocol requirements. Render/count a ready request, or explicitly prepare a non-dispatchable wait for admitted tools/approvals under a compatible target profile. Revalidate when relevant state changes. An open tool turn can delay inference; it cannot be fabricated as completed. Undispatched suggestions remain not executed.
+5. **Commit atomically.** Compare the expected epoch and relevant state versions, recheck cancellation and policy, and commit the target profile, incremented model epoch, checkpoint/projection references, and `model.changed` event together. The old profile is no longer eligible to propose actions.
+6. **Re-enter the loop.** Revalidate the prepared state, refresh changed context, and register the target's next inference or explicit wait. Complete the switch and release its slot atomically with that decision. A fresh target invocation still needs the normal version, policy, cancellation, prompt, and reservation gates before dispatch. If re-entry cannot be established, record `failed_after_commit` and release the slot without admitting inference.
+
+`committed` means the model binding changed. `completed` means handover preparation and runtime re-entry succeeded; it does not mean the coding task completed or that the target answered successfully. The first target invocation can separately fail, and that failure is recorded without pretending the switch never committed.
+
+Before commit, a failed preparation leaves the source profile binding intact and reports the barrier state. Resuming source inference requires an authorized, recorded `resume` decision; it does not replay a cancelled request. After commit, `resume` revalidates the target, and changing back is a new recorded switch. Recovery reads durable state rather than guessing whether a provider accepted a request.
+
+Cancellation and switch commit serialize on the task's control state. If cancellation wins, no target work is admitted. If the switch wins first, cancellation still prevents later dispatch and stops owned execution under the normal policy. Late outgoing inference output can contribute usage/audit evidence but cannot mutate active conversation or dispatch tools.
+
+## Guarantees and release evidence
+
+| Required guarantee | Explicit limit |
+|---|---|
+| Stable task, run-session, and live built-in run identity across model replacement. | A bounded planning pause or an unresolved tool wait can occur. |
+| Exact preservation of declared durable records and integrity-checked referenced bytes. | Live resources need retained owners or tested recovery protocols. |
+| Reconstructible context with protected facts and source-linked summaries. | Compression is semantically lossy; different models can make different decisions. |
+| One active model epoch per run session whose proposals can be admitted. | A remote obsolete request can continue computing or accrue usage after local cancellation. |
+| No automatic replay of known uncertain operations. | No universal exactly-once guarantee for arbitrary external effects. |
+| Measured reductions in unnecessary prompt duplication. | Incoming models can require fresh context and new tokens; cross-provider caches are not assumed portable. |
+
+AT-23 through AT-28 in the CLI specification cover these contracts. Evidence includes schema and codec round trips, invalid payloads, authority preservation, prompt fixtures for two model profiles, lost and late responses, crash points around swap commit, active resource continuity, expired sessions, summary corruption, smaller context windows, and budget exhaustion.
+
+Model swapping inside the built-in execution loop is part of the first release. An opaque external-agent session is not automatically an implementation of this contract. External session transfer requires explicit canonical import/export or an equivalent tested boundary; without it, the operation is reported unsupported. The normal external-agent run can still use its declared native capabilities without claiming portable internal state.

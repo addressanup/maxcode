@@ -1,0 +1,246 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:schema:session-state:1",
+  "title": "Harness canonical session snapshot version 1",
+  "description": "Internal state contract. Shape validation does not authorize a mutation, prove artifact availability, or reconstruct a live resource.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "session_id", "task_id", "run_id", "state_version", "model_epoch", "instructions", "conversation", "metadata"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "session_id": { "$ref": "#/$defs/id" },
+    "task_id": { "$ref": "#/$defs/id" },
+    "run_id": { "$ref": "#/$defs/id" },
+    "state_version": { "$ref": "#/$defs/counter" },
+    "model_epoch": { "$ref": "#/$defs/counter" },
+    "instructions": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/instruction" }
+    },
+    "conversation": { "$ref": "#/$defs/conversation" },
+    "metadata": { "$ref": "#/$defs/metadata" }
+  },
+  "$defs": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$"
+    },
+    "counter": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](\\.[0-9]{1,9})?Z$"
+    },
+    "nullableId": {
+      "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }]
+    },
+    "recordRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "version": { "$ref": "#/$defs/counter" }
+      }
+    },
+    "artifactRef": {
+      "description": "Immutable content-blob reference; not an O1 task-output artifact manifest.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "sha256", "media_type", "byte_length"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "media_type": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "byte_length": { "$ref": "#/$defs/counter" }
+      }
+    },
+    "nullableArtifactRef": {
+      "oneOf": [{ "$ref": "#/$defs/artifactRef" }, { "type": "null" }]
+    },
+    "instruction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instruction_id", "version", "authority", "source_ref", "content_ref"],
+      "properties": {
+        "instruction_id": { "$ref": "#/$defs/id" },
+        "version": { "$ref": "#/$defs/counter" },
+        "authority": { "enum": ["system", "developer"] },
+        "source_ref": { "$ref": "#/$defs/recordRef" },
+        "content_ref": { "$ref": "#/$defs/artifactRef" }
+      }
+    },
+    "message": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["message_id", "event_sequence", "role", "trust", "source_ref", "content_ref", "operation_ids"],
+      "properties": {
+        "message_id": { "$ref": "#/$defs/id" },
+        "event_sequence": { "$ref": "#/$defs/counter" },
+        "role": { "enum": ["user", "assistant", "tool"] },
+        "trust": { "enum": ["user_instruction", "model_output", "tool_output", "untrusted_source"] },
+        "source_ref": { "$ref": "#/$defs/recordRef" },
+        "content_ref": { "$ref": "#/$defs/artifactRef" },
+        "operation_ids": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "role": { "const": "assistant" } } },
+          "then": { "properties": { "trust": { "const": "model_output" } } }
+        },
+        {
+          "if": { "properties": { "role": { "const": "tool" } } },
+          "then": { "properties": { "trust": { "const": "tool_output" }, "operation_ids": { "minItems": 1 } } }
+        },
+        {
+          "if": { "properties": { "role": { "const": "user" } } },
+          "then": { "properties": { "trust": { "enum": ["user_instruction", "untrusted_source"] } } }
+        }
+      ]
+    },
+    "summary": {
+      "description": "Historical derived evidence. required_fact_refs belongs to summary creation; current authoritative facts are resolved by the projector.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["summary_id", "source_from_sequence", "source_through_sequence", "source_refs", "required_fact_refs", "content_ref", "distiller_profile_ref", "validation_ref", "created_at"],
+      "properties": {
+        "summary_id": { "$ref": "#/$defs/id" },
+        "source_from_sequence": { "$ref": "#/$defs/counter" },
+        "source_through_sequence": { "$ref": "#/$defs/counter" },
+        "source_refs": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/recordRef" } },
+        "required_fact_refs": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/recordRef" } },
+        "content_ref": { "$ref": "#/$defs/artifactRef" },
+        "distiller_profile_ref": { "$ref": "#/$defs/recordRef" },
+        "validation_ref": { "$ref": "#/$defs/recordRef" },
+        "created_at": { "$ref": "#/$defs/timestamp" }
+      }
+    },
+    "conversation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["through_sequence", "messages", "summary"],
+      "properties": {
+        "through_sequence": { "$ref": "#/$defs/counter" },
+        "messages": { "type": "array", "items": { "$ref": "#/$defs/message" } },
+        "summary": { "oneOf": [{ "$ref": "#/$defs/summary" }, { "type": "null" }] }
+      }
+    },
+    "operation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "tool_name", "codec_version", "state", "arguments_ref", "result_ref", "origin_model_epoch", "owner_ref", "owner_generation", "approval_ref", "dispatch_record_ref", "resource_ids"],
+      "properties": {
+        "operation_id": { "$ref": "#/$defs/id" },
+        "tool_name": { "$ref": "#/$defs/id" },
+        "codec_version": { "type": "integer", "minimum": 1 },
+        "state": { "enum": ["proposed", "awaiting_approval", "authorized", "dispatched", "running", "succeeded", "failed", "cancelled", "unknown", "superseded"] },
+        "arguments_ref": { "$ref": "#/$defs/artifactRef" },
+        "result_ref": { "$ref": "#/$defs/nullableArtifactRef" },
+        "origin_model_epoch": { "$ref": "#/$defs/counter" },
+        "owner_ref": { "$ref": "#/$defs/id" },
+        "owner_generation": { "$ref": "#/$defs/counter" },
+        "approval_ref": { "$ref": "#/$defs/nullableId" },
+        "dispatch_record_ref": { "$ref": "#/$defs/nullableId" },
+        "resource_ids": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/id" } }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "state": { "enum": ["dispatched", "running", "succeeded", "unknown"] } } },
+          "then": { "properties": { "dispatch_record_ref": { "$ref": "#/$defs/id" } } }
+        },
+        {
+          "if": { "properties": { "state": { "enum": ["succeeded", "failed"] } } },
+          "then": { "properties": { "result_ref": { "$ref": "#/$defs/artifactRef" } } }
+        },
+        {
+          "if": { "properties": { "state": { "const": "awaiting_approval" } } },
+          "then": { "properties": { "approval_ref": { "$ref": "#/$defs/id" } } }
+        },
+        {
+          "if": { "properties": { "state": { "const": "superseded" } } },
+          "then": { "properties": { "dispatch_record_ref": { "type": "null" } } }
+        }
+      ]
+    },
+    "resource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["resource_id", "kind", "owner_ref", "owner_generation", "state", "recovery_class", "codec_version", "descriptor_ref", "checkpoint_ref", "credential_ref"],
+      "properties": {
+        "resource_id": { "$ref": "#/$defs/id" },
+        "kind": { "enum": ["file", "process", "pty", "api_session", "database_transaction", "opaque"] },
+        "owner_ref": { "$ref": "#/$defs/id" },
+        "owner_generation": { "$ref": "#/$defs/counter" },
+        "state": { "enum": ["live", "closed", "unavailable", "unknown"] },
+        "recovery_class": { "enum": ["retained_by_owner", "reopen_with_validation", "protocol_resume", "not_recoverable"] },
+        "codec_version": { "type": "integer", "minimum": 1 },
+        "descriptor_ref": { "$ref": "#/$defs/artifactRef" },
+        "checkpoint_ref": { "$ref": "#/$defs/nullableArtifactRef" },
+        "credential_ref": { "$ref": "#/$defs/nullableId" }
+      }
+    },
+    "providerExtension": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source_profile_ref", "kind", "portability", "content_ref"],
+      "properties": {
+        "source_profile_ref": { "$ref": "#/$defs/recordRef" },
+        "kind": { "enum": ["cache_hint", "opaque_continuation"] },
+        "portability": { "const": "source_profile_only" },
+        "content_ref": { "$ref": "#/$defs/artifactRef" }
+      }
+    },
+    "swap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["swap_id", "from_profile_ref", "to_profile_ref", "from_epoch", "to_epoch", "base_state_version", "status", "projection_ref", "reason_code"],
+      "properties": {
+        "swap_id": { "$ref": "#/$defs/id" },
+        "from_profile_ref": { "$ref": "#/$defs/recordRef" },
+        "to_profile_ref": { "$ref": "#/$defs/recordRef" },
+        "from_epoch": { "$ref": "#/$defs/counter" },
+        "to_epoch": { "$ref": "#/$defs/counter" },
+        "base_state_version": { "$ref": "#/$defs/counter" },
+        "status": { "enum": ["requested", "draining", "preparing", "committed", "completed", "blocked", "aborted", "failed_after_commit"] },
+        "projection_ref": { "$ref": "#/$defs/nullableArtifactRef" },
+        "reason_code": { "$ref": "#/$defs/nullableId" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "status": { "enum": ["committed", "completed", "failed_after_commit"] } } },
+          "then": { "properties": { "projection_ref": { "$ref": "#/$defs/artifactRef" } } }
+        },
+        {
+          "if": { "properties": { "status": { "enum": ["blocked", "aborted", "failed_after_commit"] } } },
+          "then": { "properties": { "reason_code": { "$ref": "#/$defs/id" } } }
+        }
+      ]
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["workspace_ref", "policy_ref", "completion_contract_ref", "tool_registry_ref", "model_profile_ref", "budget_ref", "approval_refs", "invocation_refs", "operations", "resources", "provider_extensions", "swap"],
+      "properties": {
+        "workspace_ref": { "$ref": "#/$defs/recordRef" },
+        "policy_ref": { "$ref": "#/$defs/recordRef" },
+        "completion_contract_ref": { "$ref": "#/$defs/recordRef" },
+        "tool_registry_ref": { "$ref": "#/$defs/recordRef" },
+        "model_profile_ref": { "$ref": "#/$defs/recordRef" },
+        "budget_ref": { "$ref": "#/$defs/recordRef" },
+        "approval_refs": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/recordRef" } },
+        "invocation_refs": { "type": "array", "uniqueItems": true, "items": { "$ref": "#/$defs/recordRef" } },
+        "operations": { "type": "array", "items": { "$ref": "#/$defs/operation" } },
+        "resources": { "type": "array", "items": { "$ref": "#/$defs/resource" } },
+        "provider_extensions": { "type": "array", "items": { "$ref": "#/$defs/providerExtension" } },
+        "swap": { "oneOf": [{ "$ref": "#/$defs/swap" }, { "type": "null" }] }
+      }
+    }
+  }
+}

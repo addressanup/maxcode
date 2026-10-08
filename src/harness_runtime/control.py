@@ -1,0 +1,121 @@
+"""Trusted local control. No remote listener, arbitrary commands, or agent input."""
+
+import os
+import stat
+import subprocess
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from harness_state import IncompatibleStore, StorageError
+from .store import ACTIVE, TaskStore
+
+
+def require_platform():
+    if sys.platform not in ("linux", "darwin"):
+        raise IncompatibleStore("Diagnostic supervision requires Linux or macOS")
+
+
+def private_file(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise StorageError("Runtime files must be regular, owned by this user, and mode 0600")
+
+
+def state_directory(path):
+    require_platform()
+    directory = Path(path).expanduser().absolute()
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = directory.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise StorageError("State directory must be a private directory owned by this user (mode 0700)")
+    directory = directory.resolve()
+    for name in ("state.sqlite3", "state.sqlite3-wal", "state.sqlite3-shm"):
+        path = directory / name
+        if path.exists() or path.is_symlink():
+            try:
+                private_file(path)
+            except FileNotFoundError:
+                # SQLite can remove a sidecar when another connection closes.
+                if name == "state.sqlite3":
+                    raise
+    return directory
+
+
+@contextmanager
+def owner_lock(directory, run_id):
+    # IDs come from the database, but validate before constructing a filename.
+    if not run_id.startswith("run-") or len(run_id) != 36 or any(c not in "0123456789abcdef" for c in run_id[4:]):
+        raise StorageError("Invalid run identity for supervisor lock")
+    with _file_lock(directory / (run_id + ".lock")) as acquired:
+        yield acquired
+
+
+@contextmanager
+def service_lock(directory, *, wait_seconds=0):
+    with _file_lock(directory / "queue-service.lock", wait_seconds=wait_seconds) as acquired:
+        yield acquired
+
+
+@contextmanager
+def _file_lock(path, *, wait_seconds=0):
+    import fcntl
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        private_file(path)
+        deadline = time.monotonic() + wait_seconds
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    yield False
+                    return
+                time.sleep(min(0.01, max(0, deadline - time.monotonic())))
+        try:
+            yield True
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+    # Never unlink a lock file: replacing its inode would allow two owners.
+
+
+def child_environment():
+    # The fixed fixture needs no provider credentials or project environment.
+    return {"PATH": os.defpath, "LANG": "C.UTF-8", "PYTHONUNBUFFERED": "1",
+            "PYTHONPATH": str(Path(__file__).resolve().parent.parent)}
+
+
+class Runtime:
+    def __init__(self, directory):
+        self.directory = state_directory(directory)
+        self.store = TaskStore(self.directory / "state.sqlite3")
+
+    def status(self, task_id):
+        snapshot = self.store.get(task_id)
+        if snapshot["run_state"] in ACTIVE:
+            with owner_lock(self.directory, snapshot["run_id"]) as acquired:
+                if acquired:
+                    snapshot = self.store.interrupt(task_id)
+                else:
+                    snapshot = self.store.get(task_id)
+        return snapshot
+
+    def launch(self, task_id):
+        snapshot = self.status(task_id)
+        if snapshot["run_state"] != "queued":
+            return None
+        # Losing the client before this call leaves a queued task. A later attach
+        # may dispatch it. Losing the owner after claim never repeats execution.
+        return subprocess.Popen(
+            [sys.executable, "-m", "harness_runtime.supervisor", "--state-dir", str(self.directory),
+             "--task-id", task_id], cwd=str(self.directory), env=child_environment(),
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True, close_fds=True)
+
+    def reconcile_active(self):
+        for task_id in self.store.active_task_ids():
+            self.status(task_id)

@@ -1,0 +1,1365 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://maxcode.invalid/schemas/diagnostic-cli.v1.schema.json",
+  "title": "Maxcode diagnostic CLI v1 (unreleased draft)",
+  "type": "object",
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "command": {
+      "enum": [
+        "run",
+        "tasks",
+        "status",
+        "attach",
+        "cancel",
+        "doctor",
+        null,
+        "diff",
+        "workspace",
+        "service"
+      ]
+    },
+    "operation_id": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "result": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/result"
+        }
+      ]
+    },
+    "error": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "code",
+            "message"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "command",
+    "operation_id",
+    "result",
+    "error"
+  ],
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/result"
+        },
+        "error": {
+          "type": "null"
+        }
+      }
+    },
+    {
+      "properties": {
+        "result": {
+          "type": "null"
+        },
+        "error": {
+          "type": "object"
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "controlCursor": {
+      "type": "object",
+      "properties": {
+        "stream": {
+          "const": "task_control"
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[a-z]+-[0-9a-f]{32}$"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "stream",
+        "task_id",
+        "sequence"
+      ],
+      "additionalProperties": false
+    },
+    "outputCursor": {
+      "type": "object",
+      "properties": {
+        "stream": {
+          "const": "fixture_output"
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[a-z]+-[0-9a-f]{32}$"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "stream",
+        "task_id",
+        "offset"
+      ],
+      "additionalProperties": false
+    },
+    "snapshot": {
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "pattern": "^[a-z]+-[0-9a-f]{32}$"
+        },
+        "run_id": {
+          "type": "string",
+          "pattern": "^[a-z]+-[0-9a-f]{32}$"
+        },
+        "launch_id": {
+          "type": "string",
+          "pattern": "^[a-z]+-[0-9a-f]{32}$"
+        },
+        "kind": {
+          "const": "diagnostic"
+        },
+        "execution_profile": {
+          "const": "trusted_counter_fixture"
+        },
+        "task_state": {
+          "enum": [
+            "queued",
+            "running",
+            "needs_verification",
+            "failed",
+            "cancelled",
+            "recovering"
+          ]
+        },
+        "run_state": {
+          "enum": [
+            "queued",
+            "starting",
+            "running",
+            "stopping",
+            "finished",
+            "failed",
+            "cancelled",
+            "interrupted"
+          ]
+        },
+        "verification_state": {
+          "const": "unchecked"
+        },
+        "acceptance_state": {
+          "const": "unaccepted"
+        },
+        "state_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "config": {
+          "type": "object",
+          "properties": {
+            "fixture": {
+              "const": "counter"
+            },
+            "steps": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "interval_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "output_limit": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1048576
+            }
+          },
+          "required": [
+            "fixture",
+            "steps",
+            "interval_ms",
+            "output_limit"
+          ],
+          "additionalProperties": false
+        },
+        "owner_token": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "supervisor_pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "process_pid": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason_code": {
+          "type": "string"
+        },
+        "next_actions": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "status",
+              "attach",
+              "cancel"
+            ]
+          }
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "cursor": {
+          "$ref": "#/$defs/controlCursor"
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "retained_bytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "observed_bytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "retained_bytes",
+            "observed_bytes",
+            "truncated"
+          ],
+          "additionalProperties": false
+        },
+        "workspace": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/workspace"
+            }
+          ]
+        },
+        "owner_generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "process_tracking": {
+          "enum": [
+            "direct_children",
+            "legacy_untracked",
+            "linux_subreaper"
+          ]
+        },
+        "process_resources": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/processResource"
+          }
+        },
+        "execution_scope": {
+          "$ref": "#/$defs/executionScope"
+        }
+      },
+      "required": [
+        "task_id",
+        "run_id",
+        "launch_id",
+        "kind",
+        "execution_profile",
+        "task_state",
+        "run_state",
+        "verification_state",
+        "acceptance_state",
+        "state_version",
+        "config",
+        "owner_token",
+        "supervisor_pid",
+        "process_pid",
+        "exit_code",
+        "reason_code",
+        "next_actions",
+        "created_at",
+        "updated_at",
+        "cursor",
+        "output"
+      ],
+      "additionalProperties": false
+    },
+    "event": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "stream": {
+          "const": "task_control"
+        },
+        "event_id": {
+          "type": "string",
+          "pattern": "^[a-z]+-[0-9a-f]{32}$"
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[a-z]+-[0-9a-f]{32}$"
+        },
+        "run_id": {
+          "type": "string",
+          "pattern": "^[a-z]+-[0-9a-f]{32}$"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "type": {
+          "type": "string"
+        },
+        "payload": {
+          "type": "object",
+          "properties": {
+            "state_version": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "run_state": {
+              "enum": [
+                "queued",
+                "starting",
+                "running",
+                "stopping",
+                "finished",
+                "failed",
+                "cancelled",
+                "interrupted"
+              ]
+            },
+            "reason_code": {
+              "type": "string"
+            },
+            "resource_id": {
+              "type": "string",
+              "pattern": "^[a-z]+-[0-9a-f]{32}$"
+            }
+          },
+          "required": [
+            "state_version",
+            "run_state",
+            "reason_code"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schema_version",
+        "stream",
+        "event_id",
+        "task_id",
+        "run_id",
+        "sequence",
+        "timestamp",
+        "type",
+        "payload"
+      ],
+      "additionalProperties": false
+    },
+    "replay": {
+      "type": "object",
+      "properties": {
+        "control": {
+          "type": "object",
+          "properties": {
+            "events": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/event"
+              }
+            },
+            "cursor": {
+              "$ref": "#/$defs/controlCursor"
+            },
+            "has_more": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "events",
+            "cursor",
+            "has_more"
+          ],
+          "additionalProperties": false
+        },
+        "output": {
+          "type": "object",
+          "properties": {
+            "encoding": {
+              "const": "base64"
+            },
+            "data": {
+              "type": "string",
+              "contentEncoding": "base64"
+            },
+            "cursor": {
+              "$ref": "#/$defs/outputCursor"
+            },
+            "has_more": {
+              "type": "boolean"
+            },
+            "retained_bytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "observed_bytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "encoding",
+            "data",
+            "cursor",
+            "has_more",
+            "retained_bytes",
+            "observed_bytes",
+            "truncated"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "control",
+        "output"
+      ],
+      "additionalProperties": false
+    },
+    "receipt": {
+      "type": "object",
+      "properties": {
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[a-z]+-[0-9a-f]{32}$"
+        },
+        "snapshot": {
+          "$ref": "#/$defs/snapshot"
+        }
+      },
+      "required": [
+        "operation_id",
+        "snapshot"
+      ],
+      "additionalProperties": false
+    },
+    "result": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "snapshot": {
+              "$ref": "#/$defs/snapshot"
+            },
+            "receipt": {
+              "$ref": "#/$defs/receipt"
+            },
+            "replay": {
+              "$ref": "#/$defs/replay"
+            },
+            "dispatch_error": {
+              "const": "supervisor_launch_failed"
+            }
+          },
+          "required": [
+            "snapshot"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "tasks": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/snapshot"
+              }
+            },
+            "cursor": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/taskListCursor"
+                }
+              ]
+            },
+            "has_more": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "tasks"
+          ],
+          "additionalProperties": false,
+          "dependentRequired": {
+            "cursor": [
+              "has_more"
+            ],
+            "has_more": [
+              "cursor"
+            ]
+          }
+        },
+        {
+          "type": "object",
+          "properties": {
+            "version": {
+              "type": "string"
+            },
+            "platform": {
+              "type": "string"
+            },
+            "python": {
+              "type": "string"
+            },
+            "sqlite": {
+              "type": "string"
+            },
+            "database_format": {
+              "const": 1
+            },
+            "diagnostic_runtime_format": {
+              "const": 5
+            },
+            "state_directory": {
+              "type": "string"
+            },
+            "remote_listener": {
+              "const": false
+            },
+            "capabilities": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "boolean"
+              }
+            },
+            "git": {
+              "type": "object",
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error_code": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "available",
+                "version",
+                "error_code"
+              ],
+              "additionalProperties": false
+            },
+            "linux_subreaper": {
+              "type": "object",
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "reason_code": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "available",
+                "reason_code",
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "version",
+            "platform",
+            "python",
+            "sqlite",
+            "database_format",
+            "diagnostic_runtime_format",
+            "state_directory",
+            "remote_listener",
+            "capabilities",
+            "git",
+            "linux_subreaper"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "workspace": {
+              "$ref": "#/$defs/workspace"
+            },
+            "head_revision": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+            },
+            "status_base64": {
+              "type": "string"
+            },
+            "retained": {
+              "const": true
+            },
+            "diff": {
+              "type": "object",
+              "properties": {
+                "encoding": {
+                  "const": "base64"
+                },
+                "data": {
+                  "type": "string",
+                  "contentEncoding": "base64"
+                },
+                "base_revision": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                },
+                "untracked_paths_base64": {
+                  "type": "string"
+                },
+                "untracked_content_included": {
+                  "const": false
+                },
+                "immutable_snapshot": {
+                  "const": false
+                }
+              },
+              "required": [
+                "encoding",
+                "data",
+                "base_revision",
+                "untracked_paths_base64",
+                "untracked_content_included",
+                "immutable_snapshot"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "workspace",
+            "head_revision",
+            "status_base64",
+            "retained"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "service": {
+              "type": "object",
+              "properties": {
+                "lock_held": {
+                  "type": "boolean"
+                },
+                "queue": {
+                  "$ref": "#/$defs/queueStatus"
+                },
+                "reason_code": {
+                  "const": "service_stop_requested"
+                }
+              },
+              "required": [
+                "lock_held",
+                "queue"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "service"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "workspace": {
+      "type": "object",
+      "properties": {
+        "workspace_id": {
+          "type": "string",
+          "pattern": "^workspace-[0-9a-f]{32}$"
+        },
+        "state": {
+          "enum": [
+            "requested",
+            "preparing",
+            "ready",
+            "failed",
+            "interrupted"
+          ]
+        },
+        "request": {
+          "type": "object",
+          "properties": {
+            "repository": {
+              "type": "string"
+            },
+            "base_revision": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                }
+              ]
+            }
+          },
+          "required": [
+            "repository",
+            "base_revision"
+          ],
+          "additionalProperties": false
+        },
+        "plan": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "repository": {
+                  "type": "string"
+                },
+                "repository_identity": {
+                  "type": "object",
+                  "properties": {
+                    "device": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "inode": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    }
+                  },
+                  "required": [
+                    "device",
+                    "inode"
+                  ],
+                  "additionalProperties": false
+                },
+                "common_dir": {
+                  "type": "string"
+                },
+                "common_identity": {
+                  "type": "object",
+                  "properties": {
+                    "device": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "inode": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    }
+                  },
+                  "required": [
+                    "device",
+                    "inode"
+                  ],
+                  "additionalProperties": false
+                },
+                "base_revision": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                },
+                "source_head_revision": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                },
+                "source_status_base64": {
+                  "type": "string"
+                },
+                "branch": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "parent_identity": {
+                  "type": "object",
+                  "properties": {
+                    "device": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "inode": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    }
+                  },
+                  "required": [
+                    "device",
+                    "inode"
+                  ],
+                  "additionalProperties": false
+                },
+                "git_version": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "repository",
+                "repository_identity",
+                "common_dir",
+                "common_identity",
+                "base_revision",
+                "source_head_revision",
+                "source_status_base64",
+                "branch",
+                "path",
+                "parent_identity",
+                "git_version"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "identity": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "directory": {
+                  "type": "object",
+                  "properties": {
+                    "device": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "inode": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    }
+                  },
+                  "required": [
+                    "device",
+                    "inode"
+                  ],
+                  "additionalProperties": false
+                },
+                "git_dir": {
+                  "type": "string"
+                },
+                "git_dir_identity": {
+                  "type": "object",
+                  "properties": {
+                    "device": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    },
+                    "inode": {
+                      "type": "string",
+                      "pattern": "^[0-9]+$"
+                    }
+                  },
+                  "required": [
+                    "device",
+                    "inode"
+                  ],
+                  "additionalProperties": false
+                },
+                "git_link_base64": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "directory",
+                "git_dir",
+                "git_dir_identity",
+                "git_link_base64"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "error_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "workspace_id",
+        "state",
+        "request",
+        "plan",
+        "identity",
+        "error_code",
+        "error_message"
+      ],
+      "additionalProperties": false
+    },
+    "processResource": {
+      "type": "object",
+      "properties": {
+        "resource_id": {
+          "type": "string",
+          "pattern": "^[a-z]+-[0-9a-f]{32}$"
+        },
+        "kind": {
+          "const": "process"
+        },
+        "scope": {
+          "enum": [
+            "direct_child",
+            "adopted_child"
+          ]
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[a-z]+-[0-9a-f]{32}$"
+        },
+        "run_id": {
+          "type": "string",
+          "pattern": "^[a-z]+-[0-9a-f]{32}$"
+        },
+        "owner_token": {
+          "type": "string",
+          "pattern": "^[a-z]+-[0-9a-f]{32}$"
+        },
+        "owner_generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "purpose": {
+          "enum": [
+            "fixture",
+            "workspace_git",
+            "descendant"
+          ]
+        },
+        "command_digest": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "state": {
+          "enum": [
+            "launching",
+            "running",
+            "stopping",
+            "exited",
+            "not_started",
+            "unknown"
+          ]
+        },
+        "pid": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reason_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "origin_resource_id": {
+          "type": "string",
+          "pattern": "^resource-[0-9a-f]{32}$"
+        }
+      },
+      "required": [
+        "resource_id",
+        "kind",
+        "scope",
+        "task_id",
+        "run_id",
+        "owner_token",
+        "owner_generation",
+        "purpose",
+        "command_digest",
+        "state",
+        "pid",
+        "exit_code",
+        "reason_code",
+        "created_at",
+        "updated_at"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "const": "exited"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "pid": {
+                "type": "integer"
+              },
+              "exit_code": {
+                "type": "integer"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "exit_code": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "launching",
+                  "not_started"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "pid": {
+                "type": "null"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "running",
+                  "stopping"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "pid": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "scope": {
+                "const": "adopted_child"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "origin_resource_id"
+            ],
+            "properties": {
+              "purpose": {
+                "const": "descendant"
+              },
+              "command_digest": {
+                "type": "null"
+              },
+              "pid": {
+                "type": "integer"
+              },
+              "state": {
+                "enum": [
+                  "running",
+                  "stopping",
+                  "exited",
+                  "unknown"
+                ]
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "purpose": {
+                "enum": [
+                  "fixture",
+                  "workspace_git"
+                ]
+              },
+              "command_digest": {
+                "type": "string"
+              }
+            },
+            "not": {
+              "required": [
+                "origin_resource_id"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "executionScope": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "direct_child",
+            "linux_subreaper"
+          ]
+        },
+        "state": {
+          "enum": [
+            "untracked",
+            "pending",
+            "active",
+            "empty",
+            "unknown",
+            "unsupported"
+          ]
+        },
+        "reason_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "mode",
+        "state",
+        "reason_code"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "direct_child"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "state": {
+                "const": "untracked"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "state": {
+                "enum": [
+                  "pending",
+                  "active",
+                  "empty",
+                  "unknown",
+                  "unsupported"
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "taskListCursor": {
+      "type": "object",
+      "properties": {
+        "stream": {
+          "const": "task_list"
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^task-[0-9a-f]{32}$"
+        }
+      },
+      "required": [
+        "stream",
+        "task_id"
+      ],
+      "additionalProperties": false
+    },
+    "queueStatus": {
+      "type": "object",
+      "properties": {
+        "max_active": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 32
+            }
+          ]
+        },
+        "config_version": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "active": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "interrupted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "occupied": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "queued": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "available": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 32
+            }
+          ]
+        }
+      },
+      "required": [
+        "max_active",
+        "config_version",
+        "active",
+        "interrupted",
+        "occupied",
+        "queued",
+        "available"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

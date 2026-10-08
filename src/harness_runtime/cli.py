@@ -1,0 +1,218 @@
+"""One-shot JSON CLI for the diagnostic Foundation slice."""
+
+import argparse
+import json
+import os
+import platform
+import sqlite3
+import sys
+import time
+from pathlib import Path
+
+from harness_state import (Conflict, IncompatibleStore, InvalidSnapshot,
+                           NotFound, StateError)
+from . import VERSION
+from .control import Runtime, state_directory
+from .git_workspace import GitInterrupted, Git, Workspaces, WorkspaceError, WorkspaceUnsupported, workspace_request
+from .linux_scope import ScopeUnavailable, capability as linux_scope_capability, require_available
+from .service import run_service, service_status
+from .store import RUNTIME_FORMAT, TERMINAL, fixture_config, validate_max_active
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise InvalidSnapshot(message)
+
+
+def parser():
+    root = Parser(description="Diagnostic task runtime; no coding agents or model calls yet.",
+                  epilog="Example: harness run --fixture counter --idempotency-key demo-1")
+    root.add_argument("--version", action="version", version="harness " + VERSION)
+    root.add_argument("--state-dir", default=str(Path(os.environ.get("XDG_STATE_HOME", "~/.local/state")) / "maxcode"),
+                      help="Private runtime directory (default: XDG_STATE_HOME/maxcode)")
+    sub = root.add_subparsers(dest="command", required=True, parser_class=Parser)
+    run = sub.add_parser("run", help="Submit a fixed diagnostic process",
+                         epilog="Example: harness run --fixture counter --steps 50 --idempotency-key demo-2")
+    run.add_argument("--fixture", choices=["counter"], required=True)
+    run.add_argument("--steps", type=int, default=10)
+    run.add_argument("--interval-ms", type=int, default=100)
+    run.add_argument("--output-limit", type=int, default=65536, help="Retain the first N output bytes")
+    run.add_argument("--idempotency-key", required=True)
+    run.add_argument("--enqueue", action="store_true", help="Submit without client dispatch; a running service may start it")
+    run.add_argument("--wait-seconds", type=int, default=0, help="Wait 0–120 seconds; timeout never cancels")
+    run.add_argument("--repository", help="Local repository for a retained, task-specific Git worktree")
+    run.add_argument("--base-revision", help="Full commit ID (default: HEAD observed during preparation)")
+    run.add_argument("--process-scope", choices=["direct-child", "linux-subreaper"], default="direct-child",
+                     help="Linux subreaper mode drains descendants after each command; it is not isolation")
+    tasks = sub.add_parser("tasks", help="Page through diagnostic tasks, newest first", epilog="Example: harness tasks --limit 20")
+    tasks.add_argument("--limit", type=int, default=100)
+    tasks.add_argument("--cursor", type=json.loads, help="JSON task_list cursor returned by an earlier tasks call")
+    status = sub.add_parser("status", help="Inspect and reconcile one task", epilog="Example: harness status TASK_ID")
+    status.add_argument("task_id")
+    attach = sub.add_parser("attach", help="Reconnect and read retained events/output",
+                            epilog="Example: harness attach TASK_ID --wait-seconds 5")
+    attach.add_argument("task_id")
+    attach.add_argument("--wait-seconds", type=int, default=5, help="Finite wait, 0–120 seconds (default: 5)")
+    attach.add_argument("--cursor", type=json.loads, help="JSON task_control cursor returned by an earlier attach")
+    attach.add_argument("--output-cursor", type=json.loads, help="JSON fixture_output cursor from an earlier attach")
+    cancel = sub.add_parser("cancel", help="Request termination of an owned diagnostic process",
+                            epilog="Example: harness cancel TASK_ID --idempotency-key stop-1 --wait-seconds 5")
+    cancel.add_argument("task_id")
+    cancel.add_argument("--idempotency-key", required=True)
+    cancel.add_argument("--wait-seconds", type=int, default=0)
+    diff = sub.add_parser("diff", help="Inspect tracked changes against the recorded workspace base",
+                          epilog="Example: harness diff TASK_ID")
+    diff.add_argument("task_id")
+    workspace = sub.add_parser("workspace", help="Inspect a retained Git workspace",
+                               epilog="Example: harness workspace inspect TASK_ID")
+    workspace_sub = workspace.add_subparsers(dest="workspace_command", required=True, parser_class=Parser)
+    inspect = workspace_sub.add_parser("inspect", help="Validate workspace identity and read Git status",
+                                       epilog="Example: harness workspace inspect TASK_ID")
+    inspect.add_argument("task_id")
+    service = sub.add_parser("service", help="Run or inspect the local queue service",
+                             epilog="Example: harness service run --max-active 2")
+    service_sub = service.add_subparsers(dest="service_command", required=True, parser_class=Parser)
+    serve = service_sub.add_parser("run", help="Dispatch queued work until SIGINT or SIGTERM; keep supervisors alive",
+                                   epilog="Example: harness service run --max-active 2")
+    serve.add_argument("--max-active", type=int, required=True, help="Persist a concurrency limit of 1–32 runs")
+    service_sub.add_parser("status", help="Show service lock and durable capacity reservations",
+                           epilog="Example: harness service status")
+    sub.add_parser("doctor", help="Report this slice's actual capabilities",
+                   epilog="Example: harness doctor")
+    return root
+
+
+def _wait(runtime, task_id, seconds):
+    deadline = time.monotonic() + seconds
+    while True:
+        snapshot = runtime.status(task_id)
+        if snapshot["run_state"] in TERMINAL:
+            return snapshot, {"finished": 3, "failed": 4, "cancelled": 5, "interrupted": 7}[snapshot["run_state"]]
+        if time.monotonic() >= deadline:
+            return snapshot, 10
+        time.sleep(min(0.05, max(0, deadline - time.monotonic())))
+
+
+def _replay(runtime, task_id, cursor=None, output_cursor=None):
+    return {
+        "control": runtime.store.events_after(task_id, cursor if cursor is not None else {
+            "stream": "task_control", "task_id": task_id, "sequence": 0}),
+        "output": runtime.store.output_after(task_id, output_cursor if output_cursor is not None else {
+            "stream": "fixture_output", "task_id": task_id, "offset": 0}),
+    }
+
+
+def dispatch(args):
+    seconds = getattr(args, "wait_seconds", 0)
+    if not 0 <= seconds <= 120:
+        raise InvalidSnapshot("Wait seconds must be from 0 to 120")
+    command = args.command
+    if command == "doctor":
+        linux_scope = linux_scope_capability()
+        try:
+            git = {"available": True, "version": Git().version,
+                   "error_code": None}
+        except (WorkspaceError, OSError) as exc:
+            git = {"available": False, "version": None, "error_code": getattr(exc, "code", "git_unavailable")}
+        return None, {
+            "version": VERSION, "platform": platform.system(), "python": platform.python_version(),
+            "sqlite": sqlite3.sqlite_version, "database_format": 1, "diagnostic_runtime_format": RUNTIME_FORMAT,
+            "state_directory": str(state_directory(args.state_dir)), "remote_listener": False,
+            "git": git, "linux_subreaper": linux_scope,
+            "capabilities": {"counter_fixture": True, "durable_submission": True,
+                             "task_control_replay": True, "bounded_output_replay": True,
+                             "owned_fixture_cancellation": True, "supervisor_loss_detection": True,
+                             "coding_agents": False, "model_calls": False, "pty": False,
+                             "security_isolation": False, "credential_store": False,
+                             "approval_enforcement": False, "git_workspaces": git["available"],
+                             "workspace_diff": git["available"], "workspace_cleanup": False,
+                             "owned_process_records": True, "workspace_preparation_cancellation": git["available"],
+                             "linux_descendant_cleanup": linux_scope["available"],
+                             "resource_broker": False, "automatic_queue_scheduling": True,
+                             "foreground_queue_service": True, "run_concurrency_limit": True,
+                             "resource_limits": False, "verification": False},
+        }, 0
+    # Capability rejection must precede opening (and migrating) durable state.
+    if command == "run" and args.process_scope == "linux-subreaper":
+        require_available()
+    if command == "service" and args.service_command == "run":
+        validate_max_active(args.max_active)
+    runtime = Runtime(args.state_dir)
+    if command == "service":
+        result = run_service(runtime, args.max_active) if args.service_command == "run" else service_status(runtime)
+        return None, {"service": result}, 0
+    if command == "tasks":
+        page = runtime.store.list_tasks_page(args.limit, args.cursor)
+        page["tasks"] = [runtime.status(item["task_id"]) for item in page["tasks"]]
+        return None, page, 0
+    if command == "status":
+        return None, {"snapshot": runtime.status(args.task_id)}, 0
+    if command in ("diff", "workspace"):
+        manager = Workspaces(runtime)
+        return None, manager.diff(args.task_id) if command == "diff" else manager.inspect(args.task_id), 0
+    receipt = None
+    if command == "run":
+        config = fixture_config(args.steps, args.interval_ms, args.output_limit)
+        if args.base_revision and not args.repository:
+            raise InvalidSnapshot("--base-revision requires --repository")
+        request = workspace_request(args.repository, args.base_revision) if args.repository else None
+        receipt = runtime.store.submit(config, idempotency_key=args.idempotency_key, workspace_request=request,
+                                       process_scope=args.process_scope.replace("-", "_"))
+        task_id = receipt["snapshot"]["task_id"]
+    else:
+        task_id = args.task_id
+    # Validate replay cursors before starting a queued task or entering a wait.
+    if command == "attach":
+        _replay(runtime, task_id, args.cursor, args.output_cursor)
+    if command == "cancel":
+        runtime.status(task_id)
+        receipt = runtime.store.cancel(task_id, idempotency_key=args.idempotency_key)
+    result = {}
+    if receipt:
+        result["receipt"] = receipt
+    if command == "attach" or (command == "run" and not args.enqueue):
+        try:
+            runtime.launch(task_id)
+        except OSError:
+            result.update(snapshot=runtime.status(task_id), dispatch_error="supervisor_launch_failed")
+            return receipt["operation_id"] if receipt else None, result, 1
+    if seconds:
+        snapshot, code = _wait(runtime, task_id, seconds)
+    else:
+        snapshot, code = runtime.status(task_id), 0
+    result["snapshot"] = snapshot
+    if command == "attach":
+        result["replay"] = _replay(runtime, task_id, args.cursor, args.output_cursor)
+    return receipt["operation_id"] if receipt else None, result, code
+
+
+def main(argv=None):
+    command = None
+    try:
+        args = parser().parse_args(argv)
+        command = args.command
+        operation_id, result, code = dispatch(args)
+        response = {"schema_version": 1, "command": command, "operation_id": operation_id,
+                    "result": result, "error": None}
+    except (StateError, OSError, KeyboardInterrupt) as exc:
+        if isinstance(exc, (IncompatibleStore, WorkspaceUnsupported, ScopeUnavailable)):
+            code = 8
+        elif isinstance(exc, GitInterrupted):
+            code = 7
+        elif isinstance(exc, Conflict):
+            code = 11
+        elif isinstance(exc, (InvalidSnapshot, NotFound)):
+            code = 2
+        elif isinstance(exc, KeyboardInterrupt):
+            code = 10
+        else:
+            code = 1
+        response = {"schema_version": 1, "command": command, "operation_id": None, "result": None,
+                    "error": {"code": getattr(exc, "code", "client_wait_interrupted" if code == 10 else "runtime_error"),
+                              "message": str(exc) or "Client wait interrupted; no cancellation was requested"}}
+    print(json.dumps(response, sort_keys=True, ensure_ascii=True))
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,612 @@
+"""Durable diagnostic runs and task-control events in the session database.
+
+The fixture slice permits one run per task. An optional service dispatches its
+durable queue; supervisor claims enforce configured run capacity atomically.
+Only the supervisor holding the corresponding OS lock may use owner methods.
+"""
+
+import base64
+import hashlib
+import json
+import re
+import uuid
+from datetime import datetime, timezone
+
+from harness_state import (Conflict, IdempotencyConflict, IncompatibleStore,
+                           InvalidSnapshot, NotFound, SessionStore)
+from harness_state.validation import canonical_json
+from .git_workspace import workspace_request as normalize_workspace_request
+
+ACTIVE = frozenset(("starting", "running", "stopping"))
+TERMINAL = frozenset(("finished", "failed", "cancelled", "interrupted"))
+PROCESS_FINAL = frozenset(("exited", "not_started", "unknown"))
+RUNTIME_FORMAT = 5
+QUEUE_DDL = (
+    """CREATE TABLE runtime_queue (
+        singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+        max_active INTEGER CHECK (max_active BETWEEN 1 AND 32),
+        config_version INTEGER NOT NULL
+    )""",
+    "INSERT INTO runtime_queue VALUES (1, NULL, 0)",
+    "CREATE INDEX runtime_queue_order ON runtime_tasks (state, created_at, task_id)",
+)
+DDL = (
+    "CREATE TABLE runtime_format (version INTEGER NOT NULL)",
+    "INSERT INTO runtime_format VALUES (5)",
+    """CREATE TABLE runtime_tasks (
+        task_id TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE,
+        launch_id TEXT NOT NULL UNIQUE, config TEXT NOT NULL,
+        state TEXT NOT NULL, version INTEGER NOT NULL, sequence INTEGER NOT NULL,
+        owner TEXT, supervisor_pid INTEGER, process_pid INTEGER, exit_code INTEGER,
+        reason TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+        output BLOB NOT NULL DEFAULT X'', output_total INTEGER NOT NULL DEFAULT 0,
+        workspace TEXT, owner_generation INTEGER NOT NULL DEFAULT 0,
+        process_tracking TEXT NOT NULL DEFAULT 'direct_children',
+        process_resources TEXT NOT NULL DEFAULT '[]',
+        execution_scope TEXT NOT NULL DEFAULT '{"mode":"direct_child","state":"untracked","reason_code":null}'
+    )""",
+    """CREATE TABLE runtime_events (
+        task_id TEXT NOT NULL REFERENCES runtime_tasks(task_id),
+        sequence INTEGER NOT NULL, body TEXT NOT NULL,
+        PRIMARY KEY (task_id, sequence)
+    )""",
+    """CREATE TABLE runtime_requests (
+        key TEXT PRIMARY KEY, digest TEXT NOT NULL, receipt TEXT NOT NULL
+    )""",
+) + QUEUE_DDL
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _id(prefix):
+    return prefix + "-" + uuid.uuid4().hex
+
+
+def _integer(value, low, high, label):
+    if type(value) is not int or not low <= value <= high:
+        raise InvalidSnapshot("%s must be an integer from %s to %s" % (label, low, high))
+
+
+def fixture_config(steps=10, interval_ms=100, output_limit=65536):
+    _integer(steps, 1, 1000, "Steps")
+    _integer(interval_ms, 1, 1000, "Interval milliseconds")
+    _integer(output_limit, 1, 1048576, "Output limit bytes")
+    if steps * interval_ms > 60000:
+        raise InvalidSnapshot("The diagnostic fixture is limited to 60 seconds")
+    return {"fixture": "counter", "steps": steps, "interval_ms": interval_ms,
+            "output_limit": output_limit}
+
+
+def validate_max_active(value):
+    _integer(value, 1, 32, "Maximum active runs")
+
+
+class TaskStore:
+    def __init__(self, path):
+        # Same logical database and transaction implementation as canonical state.
+        self.database = SessionStore(path)
+        with self.database._transaction(write=True) as db:
+            names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "runtime_format" not in names:
+                if any(name.startswith("runtime_") for name in names):
+                    raise IncompatibleStore("Incomplete runtime schema; no migration attempted")
+                for statement in DDL:
+                    db.execute(statement)
+            else:
+                versions = [r[0] for r in db.execute("SELECT version FROM runtime_format")]
+                if versions == [1]:
+                    # Additive migration, serialized with all other runtime writes.
+                    db.execute("ALTER TABLE runtime_tasks ADD COLUMN workspace TEXT")
+                    versions = [2]
+                if versions == [2]:
+                    db.execute("ALTER TABLE runtime_tasks ADD COLUMN owner_generation INTEGER NOT NULL DEFAULT 0")
+                    db.execute("UPDATE runtime_tasks SET owner_generation = 1 WHERE owner IS NOT NULL")
+                    db.execute("ALTER TABLE runtime_tasks ADD COLUMN process_tracking TEXT NOT NULL DEFAULT 'legacy_untracked'")
+                    db.execute("ALTER TABLE runtime_tasks ADD COLUMN process_resources TEXT NOT NULL DEFAULT '[]'")
+                    versions = [3]
+                if versions == [3]:
+                    db.execute("""ALTER TABLE runtime_tasks ADD COLUMN execution_scope TEXT NOT NULL
+                        DEFAULT '{"mode":"direct_child","state":"untracked","reason_code":null}'""")
+                    versions = [4]
+                if versions == [4]:
+                    for statement in QUEUE_DDL:
+                        db.execute(statement)
+                    db.execute("UPDATE runtime_format SET version = 5")
+                elif versions != [RUNTIME_FORMAT]:
+                    raise IncompatibleStore("Unsupported diagnostic runtime format")
+
+    @staticmethod
+    def _row(db, task_id):
+        row = db.execute("SELECT * FROM runtime_tasks WHERE task_id = ?", (task_id,)).fetchone()
+        if row is None:
+            raise NotFound("Unknown diagnostic task")
+        return row
+
+    @staticmethod
+    def _snapshot(row):
+        state = row["state"]
+        task_state = {"starting": "running", "stopping": "running",
+                      "finished": "needs_verification", "interrupted": "recovering"}.get(state, state)
+        actions = ["status", "attach"]
+        if state in ACTIVE or state == "queued":
+            actions.append("cancel")
+        return {
+            "task_id": row["task_id"], "run_id": row["run_id"], "launch_id": row["launch_id"],
+            "kind": "diagnostic", "execution_profile": "trusted_counter_fixture",
+            "task_state": task_state, "run_state": state,
+            "verification_state": "unchecked", "acceptance_state": "unaccepted",
+            "state_version": row["version"], "config": json.loads(row["config"]),
+            "workspace": json.loads(row["workspace"]) if row["workspace"] else None,
+            "owner_token": row["owner"], "supervisor_pid": row["supervisor_pid"],
+            "owner_generation": row["owner_generation"], "process_tracking": row["process_tracking"],
+            "process_resources": json.loads(row["process_resources"]),
+            "execution_scope": json.loads(row["execution_scope"]),
+            "process_pid": row["process_pid"], "exit_code": row["exit_code"],
+            "reason_code": row["reason"], "next_actions": actions,
+            "created_at": row["created_at"], "updated_at": row["updated_at"],
+            "cursor": {"stream": "task_control", "task_id": row["task_id"],
+                       "sequence": row["sequence"]},
+            "output": {"retained_bytes": len(row["output"]), "observed_bytes": row["output_total"],
+                       "truncated": row["output_total"] > len(row["output"])},
+        }
+
+    def _event(self, db, task_id, kind, resource_id=None):
+        row = self._row(db, task_id)
+        sequence = row["sequence"] + 1
+        timestamp = _now()
+        db.execute("UPDATE runtime_tasks SET sequence = ?, updated_at = ? WHERE task_id = ?",
+                   (sequence, timestamp, task_id))
+        event = {"schema_version": 1, "stream": "task_control", "event_id": _id("event"),
+                 "task_id": task_id, "run_id": row["run_id"], "sequence": sequence,
+                 "timestamp": timestamp, "type": kind,
+                 "payload": {"state_version": row["version"], "run_state": row["state"],
+                             "reason_code": row["reason"]}}
+        if resource_id is not None:
+            event["payload"]["resource_id"] = resource_id
+        db.execute("INSERT INTO runtime_events VALUES (?, ?, ?)",
+                   (task_id, sequence, canonical_json(event)))
+
+    def _transition(self, db, task_id, state, reason, kind, **fields):
+        # Column names originate only from this module, never a request.
+        fields.update(state=state, reason=reason)
+        db.execute("UPDATE runtime_tasks SET version = version + 1, " +
+                   ", ".join(name + " = ?" for name in fields) + " WHERE task_id = ?",
+                   tuple(fields.values()) + (task_id,))
+        self._event(db, task_id, kind)
+        return self._snapshot(self._row(db, task_id))
+
+    @staticmethod
+    def _request(db, key, request):
+        if type(key) is not str or not 1 <= len(key) <= 256:
+            raise InvalidSnapshot("An idempotency key of 1–256 characters is required")
+        digest = hashlib.sha256(canonical_json(request).encode("utf-8")).hexdigest()
+        old = db.execute("SELECT * FROM runtime_requests WHERE key = ?", (key,)).fetchone()
+        if old is not None and old["digest"] != digest:
+            raise IdempotencyConflict("Idempotency key was used for another request")
+        return digest, json.loads(old["receipt"]) if old else None
+
+    @staticmethod
+    def _receipt(db, key, digest, snapshot):
+        receipt = {"operation_id": _id("control"), "snapshot": snapshot}
+        db.execute("INSERT INTO runtime_requests VALUES (?, ?, ?)",
+                   (key, digest, canonical_json(receipt)))
+        return receipt
+
+    def submit(self, config, *, idempotency_key, workspace_request=None, process_scope="direct_child"):
+        if type(config) is not dict or set(config) != {"fixture", "steps", "interval_ms", "output_limit"}:
+            raise InvalidSnapshot("Expected a counter fixture configuration")
+        validated = fixture_config(config["steps"], config["interval_ms"], config["output_limit"])
+        if config != validated:
+            raise InvalidSnapshot("Unsupported diagnostic fixture")
+        request = {"operation": "submit", "config": config}
+        if process_scope not in ("direct_child", "linux_subreaper"):
+            raise InvalidSnapshot("Unsupported process scope")
+        # Keep the historical default request fingerprint for original receipts.
+        if process_scope != "direct_child":
+            request["process_scope"] = process_scope
+        if workspace_request is not None:
+            if type(workspace_request) is not dict or set(workspace_request) != {"repository", "base_revision"}:
+                raise InvalidSnapshot("Invalid workspace request")
+            workspace_request = normalize_workspace_request(**workspace_request)
+            request["workspace_request"] = workspace_request
+        with self.database._transaction(write=True) as db:
+            digest, receipt = self._request(db, idempotency_key, request)
+            if receipt is not None:
+                return receipt
+            task_id, run_id, launch_id = _id("task"), _id("run"), _id("launch")
+            now = _now()
+            workspace = None if workspace_request is None else canonical_json({
+                "workspace_id": _id("workspace"), "state": "requested", "request": workspace_request,
+                "plan": None, "identity": None, "error_code": None, "error_message": None})
+            db.execute("""INSERT INTO runtime_tasks
+                (task_id, run_id, launch_id, config, state, version, sequence, reason, created_at, updated_at,
+                 workspace, process_tracking, execution_scope)
+                VALUES (?, ?, ?, ?, 'queued', 1, 0, 'pending_fixture_start', ?, ?, ?, ?, ?)""",
+                       (task_id, run_id, launch_id, canonical_json(config), now, now, workspace,
+                        "linux_subreaper" if process_scope == "linux_subreaper" else "direct_children",
+                        canonical_json({"mode": process_scope,
+                                        "state": "pending" if process_scope == "linux_subreaper" else "untracked",
+                                        "reason_code": None})))
+            self._event(db, task_id, "task.submitted")
+            return self._receipt(db, idempotency_key, digest, self._snapshot(self._row(db, task_id)))
+
+    def get(self, task_id):
+        with self.database._transaction() as db:
+            return self._snapshot(self._row(db, task_id))
+
+    def list_tasks(self, limit=100):
+        """Compatibility wrapper for callers that need only the first page."""
+        return self.list_tasks_page(limit)["tasks"]
+
+    def list_tasks_page(self, limit=100, cursor=None):
+        """Read a live, newest-first page using immutable creation keys."""
+        _integer(limit, 1, 1000, "Limit")
+        if cursor is not None:
+            if (type(cursor) is not dict or set(cursor) != {"stream", "task_id"}
+                    or cursor["stream"] != "task_list"
+                    or type(cursor["task_id"]) is not str
+                    or re.fullmatch(r"task-[0-9a-f]{32}", cursor["task_id"]) is None):
+                raise InvalidSnapshot("Expected a task_list cursor with a task ID")
+        with self.database._transaction() as db:
+            predicate, parameters = "", ()
+            if cursor is not None:
+                # Resolve the immutable boundary in this database. Never silently
+                # restart pagination for an unknown or foreign task ID.
+                boundary = self._row(db, cursor["task_id"])
+                predicate = "WHERE (created_at, task_id) < (?, ?) "
+                parameters = (boundary["created_at"], boundary["task_id"])
+            rows = db.execute(
+                "SELECT * FROM runtime_tasks " + predicate +
+                "ORDER BY created_at DESC, task_id DESC LIMIT ?",
+                parameters + (limit + 1,))
+            # Convert while iterating so retained output blobs are not held for
+            # every row in the page at once.
+            snapshots = [self._snapshot(row) for row in rows]
+            tasks = snapshots[:limit]
+            next_cursor = ({"stream": "task_list", "task_id": tasks[-1]["task_id"]}
+                           if tasks else (dict(cursor) if cursor is not None else None))
+            return {"tasks": tasks, "cursor": next_cursor, "has_more": len(snapshots) > limit}
+
+    def claim(self, task_id, owner, supervisor_pid):
+        """Called with the per-run lock held, before Popen. Never retries a launch."""
+        with self.database._transaction(write=True) as db:
+            row = self._row(db, task_id)
+            if row["state"] != "queued":
+                return None
+            if self._queue_status(db)["available"] == 0:
+                if row["reason"] != "execution_capacity_wait":
+                    self._transition(db, task_id, "queued", "execution_capacity_wait", "run.capacity_wait")
+                return None
+            return self._transition(db, task_id, "starting", "fixture_launch_in_progress", "run.starting",
+                                    owner=owner, supervisor_pid=supervisor_pid, owner_generation=1,
+                                    process_tracking=("linux_subreaper" if json.loads(row["execution_scope"])["mode"] ==
+                                                      "linux_subreaper" else "direct_children"))
+
+    @staticmethod
+    def _queue_status(db):
+        config = db.execute("SELECT max_active, config_version FROM runtime_queue WHERE singleton = 1").fetchone()
+        if config is None:
+            raise IncompatibleStore("Missing queue configuration")
+        counts = dict(db.execute("SELECT state, COUNT(*) FROM runtime_tasks GROUP BY state"))
+        active = sum(counts.get(state, 0) for state in ACTIVE)
+        # An interrupted run may still own live execution. Do not release its
+        # reservation because a service restarted or a timeout expired.
+        uncertain = counts.get("interrupted", 0)
+        occupied = active + uncertain
+        maximum = config["max_active"]
+        return {"max_active": maximum, "config_version": config["config_version"],
+                "active": active, "interrupted": uncertain, "occupied": occupied,
+                "queued": counts.get("queued", 0),
+                "available": None if maximum is None else max(0, maximum - occupied)}
+
+    def queue_status(self):
+        with self.database._transaction() as db:
+            return self._queue_status(db)
+
+    def configure_queue(self, max_active):
+        """Trusted service owner sets a persistent limit while holding its lock."""
+        validate_max_active(max_active)
+        with self.database._transaction(write=True) as db:
+            self._queue_status(db)
+            db.execute("""UPDATE runtime_queue SET max_active = ?, config_version = config_version + 1
+                WHERE singleton = 1 AND (max_active IS NULL OR max_active != ?)""", (max_active, max_active))
+            return self._queue_status(db)
+
+    def active_task_ids(self):
+        with self.database._transaction() as db:
+            return [row[0] for row in db.execute(
+                "SELECT task_id FROM runtime_tasks WHERE state IN ('starting', 'running', 'stopping')")]
+
+    def queued_task_ids(self, limit):
+        _integer(limit, 1, 32, "Queue page size")
+        with self.database._transaction() as db:
+            return [row[0] for row in db.execute(
+                "SELECT task_id FROM runtime_tasks WHERE state = 'queued' ORDER BY created_at, task_id LIMIT ?",
+                (limit,))]
+
+    def started(self, task_id, owner, process_pid):
+        with self.database._transaction(write=True) as db:
+            row = self._owned(db, task_id, owner)
+            if row["state"] not in ("starting", "stopping") or row["process_pid"] is not None:
+                raise Conflict("A process is already recorded for this launch")
+            # A cancellation committed during Popen remains stopping.
+            state = "stopping" if row["state"] == "stopping" else "running"
+            return self._transition(db, task_id, state,
+                                    "cancellation_requested" if state == "stopping" else "fixture_running",
+                                    "run.started", process_pid=process_pid)
+
+    def _owned(self, db, task_id, owner):
+        row = self._row(db, task_id)
+        if row["owner"] != owner or row["state"] not in ACTIVE:
+            raise Conflict("The supervisor no longer owns this active run")
+        return row
+
+    def _process_write(self, db, task_id, resources, resource, kind):
+        resource["updated_at"] = _now()
+        db.execute("UPDATE runtime_tasks SET process_resources = ?, version = version + 1 WHERE task_id = ?",
+                   (canonical_json(resources), task_id))
+        self._event(db, task_id, kind, resource["resource_id"])
+
+    def _scope_write(self, db, task_id, scope, state, reason=None):
+        scope.update(state=state, reason_code=reason)
+        db.execute("UPDATE runtime_tasks SET execution_scope = ?, version = version + 1 WHERE task_id = ?",
+                   (canonical_json(scope), task_id))
+        self._event(db, task_id, "execution_scope." + state)
+
+    def scope_empty(self, task_id, owner):
+        """Owner asserts an observed empty Linux child inventory, not parent exit."""
+        with self.database._transaction(write=True) as db:
+            row = self._owned(db, task_id, owner)
+            scope = json.loads(row["execution_scope"])
+            if (scope["mode"] != "linux_subreaper" or scope["state"] not in ("pending", "active", "empty") or
+                    any(r["state"] not in ("exited", "not_started") for r in json.loads(row["process_resources"]))):
+                raise Conflict("Empty scope requires a live owner and settled resource records")
+            if scope["state"] != "empty":
+                self._scope_write(db, task_id, scope, "empty")
+
+    def scope_unavailable(self, task_id, owner):
+        with self.database._transaction(write=True) as db:
+            row = self._owned(db, task_id, owner)
+            scope = json.loads(row["execution_scope"])
+            if scope["mode"] != "linux_subreaper" or scope["state"] != "pending" or json.loads(row["process_resources"]):
+                raise Conflict("Scope setup can fail only before execution starts")
+            self._scope_write(db, task_id, scope, "unsupported", "linux_scope_unavailable")
+            return self._transition(db, task_id, "failed", "linux_scope_unavailable", "run.failed")
+
+    def process_admit(self, task_id, owner, purpose, command_digest):
+        if (purpose not in ("fixture", "workspace_git") or type(command_digest) is not str or
+                not re.fullmatch(r"[0-9a-f]{64}", command_digest)):
+            raise InvalidSnapshot("Expected a supported process purpose and command digest")
+        with self.database._transaction(write=True) as db:
+            row = self._owned(db, task_id, owner)
+            resources = json.loads(row["process_resources"])
+            scope = json.loads(row["execution_scope"])
+            if (row["state"] != "starting" or row["process_tracking"] not in ("direct_children", "linux_subreaper") or
+                    (scope["mode"] == "linux_subreaper" and scope["state"] != "empty") or
+                    any(r["state"] not in ("exited", "not_started") for r in resources)):
+                raise Conflict("Process admission requires a starting run with no unsettled child")
+            if scope["mode"] == "linux_subreaper":
+                self._scope_write(db, task_id, scope, "active")
+            resource = {"resource_id": _id("resource"), "kind": "process", "scope": "direct_child",
+                        "task_id": task_id, "run_id": row["run_id"], "owner_token": owner,
+                        "owner_generation": row["owner_generation"], "purpose": purpose,
+                        "command_digest": command_digest, "state": "launching", "pid": None,
+                        "exit_code": None, "reason_code": None, "created_at": _now(), "updated_at": _now()}
+            resources.append(resource)
+            self._process_write(db, task_id, resources, resource, "process.admitted")
+            return resource["resource_id"]
+
+    def process_adopt(self, task_id, owner, origin_resource_id, pid):
+        """Trusted worker records a pidfd it acquired for an unreaped child."""
+        _integer(pid, 1, 2**53 - 1, "Process PID")
+        with self.database._transaction(write=True) as db:
+            row = self._owned(db, task_id, owner)
+            scope = json.loads(row["execution_scope"])
+            resources = json.loads(row["process_resources"])
+            origin = next((r for r in resources if r["resource_id"] == origin_resource_id), None)
+            if (scope != {"mode": "linux_subreaper", "state": "active", "reason_code": None} or
+                    origin is None or origin["scope"] != "direct_child" or origin["owner_token"] != owner or
+                    origin["owner_generation"] != row["owner_generation"] or
+                    origin["state"] not in ("running", "stopping") or
+                    any(r["pid"] == pid and r["state"] not in PROCESS_FINAL for r in resources)):
+                raise Conflict("Descendant adoption has no matching active execution scope")
+            resource = {"resource_id": _id("resource"), "kind": "process", "scope": "adopted_child",
+                        "origin_resource_id": origin_resource_id, "task_id": task_id, "run_id": row["run_id"],
+                        "owner_token": owner, "owner_generation": row["owner_generation"], "purpose": "descendant",
+                        "command_digest": None, "state": "running", "pid": pid, "exit_code": None,
+                        "reason_code": None, "created_at": _now(), "updated_at": _now()}
+            resources.append(resource)
+            self._process_write(db, task_id, resources, resource, "process.adopted")
+            return resource["resource_id"]
+
+    def process_update(self, task_id, owner, resource_id, state, *, pid=None, exit_code=None, reason=None):
+        transitions = {"launching": {"running", "not_started", "exited", "unknown"},
+                       "running": {"stopping", "exited", "unknown"}, "stopping": {"exited", "unknown"}}
+        if state in ("running", "exited"):
+            _integer(pid, 1, 2**53 - 1, "Process PID")
+        elif pid is not None:
+            raise InvalidSnapshot("This transition cannot replace the recorded PID")
+        if state == "exited":
+            _integer(exit_code, -(2**31), 2**31 - 1, "Exit code")
+        elif exit_code is not None:
+            raise InvalidSnapshot("Only confirmed exit has an exit code")
+        if reason is not None and (type(reason) is not str or not reason):
+            raise InvalidSnapshot("Process reason must be a nonempty code")
+        with self.database._transaction(write=True) as db:
+            row = self._owned(db, task_id, owner)
+            resources = json.loads(row["process_resources"])
+            resource = next((r for r in resources if r["resource_id"] == resource_id), None)
+            if (resource is None or resource["owner_token"] != owner or
+                    resource["owner_generation"] != row["owner_generation"] or
+                    state not in transitions.get(resource["state"], set())):
+                raise Conflict("Process transition has no matching live owner and resource")
+            if pid is not None and resource["pid"] not in (None, pid):
+                raise Conflict("A process resource cannot change its PID")
+            if pid is not None:
+                resource["pid"] = pid
+            resource.update(state=state, exit_code=exit_code)
+            if reason is not None:
+                resource["reason_code"] = reason
+            self._process_write(db, task_id, resources, resource, "process." + state)
+
+    @staticmethod
+    def _require_settled_processes(row):
+        scope = json.loads(row["execution_scope"])
+        if (row["process_tracking"] not in ("direct_children", "linux_subreaper") or
+                (scope["mode"] == "linux_subreaper" and scope["state"] != "empty") or
+                any(r["state"] not in ("exited", "not_started") for r in json.loads(row["process_resources"]))):
+            raise Conflict("Run termination cannot be confirmed with unsettled process resources")
+
+    def _interrupt_processes(self, db, task_id, row, reason):
+        resources = json.loads(row["process_resources"])
+        for resource in resources:
+            if resource["state"] not in PROCESS_FINAL:
+                resource.update(state="unknown", reason_code=reason)
+                self._process_write(db, task_id, resources, resource, "process.unknown")
+        scope = json.loads(row["execution_scope"])
+        if scope["mode"] == "linux_subreaper" and scope["state"] in ("pending", "active"):
+            self._scope_write(db, task_id, scope, "unknown", reason)
+
+    def cancel_preparation(self, task_id, owner):
+        with self.database._transaction(write=True) as db:
+            row = self._owned(db, task_id, owner)
+            if row["state"] != "stopping":
+                raise Conflict("No cancellation was requested")
+            self._require_settled_processes(row)
+            workspace = json.loads(row["workspace"])
+            if workspace["state"] == "preparing":
+                workspace.update(state="interrupted", error_code="workspace_preparation_cancelled",
+                                 error_message="Owned child stopped; workspace effects require inspection")
+                self._workspace_update(db, task_id, workspace, "workspace.interrupted")
+            return self._transition(db, task_id, "cancelled", "workspace_preparation_cancelled", "run.cancelled")
+
+    def _workspace_update(self, db, task_id, workspace, kind):
+        db.execute("UPDATE runtime_tasks SET workspace = ?, version = version + 1 WHERE task_id = ?",
+                   (canonical_json(workspace), task_id))
+        self._event(db, task_id, kind)
+
+    def workspace_preparing(self, task_id, owner, plan):
+        with self.database._transaction(write=True) as db:
+            row = self._owned(db, task_id, owner)
+            workspace = json.loads(row["workspace"])
+            if workspace["state"] != "requested" or row["state"] != "starting":
+                raise Conflict("Workspace creation is not admitted in this state")
+            workspace.update(state="preparing", plan=plan)
+            self._workspace_update(db, task_id, workspace, "workspace.preparing")
+
+    def workspace_ready(self, task_id, owner, identity):
+        with self.database._transaction(write=True) as db:
+            row = self._owned(db, task_id, owner)
+            workspace = json.loads(row["workspace"])
+            if workspace["state"] != "preparing":
+                raise Conflict("Workspace has no matching creation intent")
+            workspace.update(state="ready", identity=identity)
+            self._workspace_update(db, task_id, workspace, "workspace.ready")
+
+    def workspace_failed(self, task_id, owner, error_code, message, *, uncertain=False):
+        with self.database._transaction(write=True) as db:
+            row = self._owned(db, task_id, owner)
+            if uncertain:
+                self._interrupt_processes(db, task_id, row, error_code)
+            else:
+                self._require_settled_processes(row)
+            workspace = json.loads(row["workspace"])
+            workspace.update(state="interrupted" if uncertain else "failed", error_code=error_code, error_message=message)
+            self._workspace_update(db, task_id, workspace, "workspace." + workspace["state"])
+            state = "interrupted" if uncertain else "failed"
+            return self._transition(db, task_id, state, error_code, "run." + state)
+
+    def append_output(self, task_id, owner, data):
+        if type(data) is not bytes or len(data) > 65536:
+            raise InvalidSnapshot("Output chunks must contain at most 65536 bytes")
+        with self.database._transaction(write=True) as db:
+            row = self._owned(db, task_id, owner)
+            cap = json.loads(row["config"])["output_limit"]
+            kept = row["output"] + data[:max(0, cap - len(row["output"]))]
+            total = row["output_total"] + len(data)
+            db.execute("UPDATE runtime_tasks SET output = ?, output_total = ? WHERE task_id = ?",
+                       (kept, total, task_id))
+            if total > cap and row["output_total"] <= cap:
+                db.execute("UPDATE runtime_tasks SET version = version + 1 WHERE task_id = ?", (task_id,))
+                self._event(db, task_id, "output.truncated")
+
+    def cancel(self, task_id, *, idempotency_key):
+        with self.database._transaction(write=True) as db:
+            digest, receipt = self._request(db, idempotency_key, {"operation": "cancel", "task_id": task_id})
+            if receipt is not None:
+                return receipt
+            row = self._row(db, task_id)
+            if row["state"] == "queued":
+                snapshot = self._transition(db, task_id, "cancelled", "cancelled_before_launch", "run.cancelled")
+            elif row["state"] in ("starting", "running"):
+                snapshot = self._transition(db, task_id, "stopping", "cancellation_requested", "cancel.requested")
+            else:
+                snapshot = self._snapshot(row)
+            return self._receipt(db, idempotency_key, digest, snapshot)
+
+    def finish(self, task_id, owner, exit_code, *, failure=None):
+        with self.database._transaction(write=True) as db:
+            row = self._owned(db, task_id, owner)
+            self._require_settled_processes(row)
+            if failure:
+                state, reason = "failed", failure
+            elif row["state"] == "stopping":
+                state, reason = "cancelled", "fixture_termination_confirmed"
+            elif exit_code == 0:
+                state, reason = "finished", "fixture_exited_verification_unavailable"
+            else:
+                state, reason = "failed", "fixture_exit_failure"
+            return self._transition(db, task_id, state, reason, "run." + state, exit_code=exit_code)
+
+    def interrupt(self, task_id, reason="supervisor_owner_lost"):
+        """Caller holds the per-run lock and has no live child ownership to resume."""
+        with self.database._transaction(write=True) as db:
+            row = self._row(db, task_id)
+            if row["state"] in ACTIVE:
+                self._interrupt_processes(db, task_id, row, reason)
+                workspace = json.loads(row["workspace"]) if row["workspace"] else None
+                if workspace and workspace["state"] == "preparing":
+                    workspace.update(state="interrupted", error_code=reason,
+                                     error_message="Workspace preparation lost its supervisor; automatic replay is blocked")
+                    self._workspace_update(db, task_id, workspace, "workspace.interrupted")
+                return self._transition(db, task_id, "interrupted", reason, "run.interrupted")
+            return self._snapshot(row)
+
+    def events_after(self, task_id, cursor, limit=100):
+        self._cursor(cursor, task_id, "task_control", "sequence")
+        _integer(limit, 1, 1000, "Limit")
+        with self.database._transaction() as db:
+            row = self._row(db, task_id)
+            after = cursor["sequence"]
+            if after > row["sequence"]:
+                raise Conflict("Task cursor is ahead of retained history")
+            events = [json.loads(r[0]) for r in db.execute(
+                "SELECT body FROM runtime_events WHERE task_id = ? AND sequence > ? ORDER BY sequence LIMIT ?",
+                (task_id, after, limit))]
+            next_cursor = dict(cursor, sequence=events[-1]["sequence"] if events else after)
+            return {"events": events, "cursor": next_cursor,
+                    "has_more": next_cursor["sequence"] < row["sequence"]}
+
+    @staticmethod
+    def _cursor(cursor, task_id, stream, counter):
+        if (type(cursor) is not dict or set(cursor) != {"stream", "task_id", counter}
+                or cursor["stream"] != stream or cursor["task_id"] != task_id):
+            raise InvalidSnapshot("Cursor namespace or task does not match")
+        _integer(cursor[counter], 0, 2**53 - 1, "Cursor")
+
+    def output_after(self, task_id, cursor, limit=65536):
+        self._cursor(cursor, task_id, "fixture_output", "offset")
+        _integer(limit, 1, 65536, "Output page size")
+        with self.database._transaction() as db:
+            row = self._row(db, task_id)
+            offset = cursor["offset"]
+            if offset > len(row["output"]):
+                raise Conflict("Output cursor is ahead of retained output")
+            data = row["output"][offset:offset + limit]
+            end = offset + len(data)
+            return {"encoding": "base64", "data": base64.b64encode(data).decode("ascii"),
+                    "cursor": dict(cursor, offset=end), "has_more": end < len(row["output"]),
+                    "retained_bytes": len(row["output"]), "observed_bytes": row["output_total"],
+                    "truncated": row["output_total"] > len(row["output"])}

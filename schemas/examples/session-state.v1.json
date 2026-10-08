@@ -1,0 +1,239 @@
+{
+  "schema_version": 1,
+  "session_id": "session-01",
+  "task_id": "task-01",
+  "run_id": "run-01",
+  "state_version": 19,
+  "model_epoch": 4,
+  "instructions": [
+    {
+      "instruction_id": "instruction-01",
+      "version": 1,
+      "authority": "system",
+      "source_ref": {
+        "id": "config-system-01",
+        "version": 1
+      },
+      "content_ref": {
+        "id": "artifact-instructions",
+        "sha256": "fd2fc0c0ae8789786b89ee4c711ddd39603abcee9052fb7afc38a1a96d885e0f",
+        "media_type": "text/plain; charset=utf-8",
+        "byte_length": 77
+      }
+    }
+  ],
+  "conversation": {
+    "through_sequence": 14,
+    "messages": [
+      {
+        "message_id": "message-01",
+        "event_sequence": 1,
+        "role": "user",
+        "trust": "user_instruction",
+        "source_ref": {
+          "id": "event-01",
+          "version": 1
+        },
+        "content_ref": {
+          "id": "artifact-user-request",
+          "sha256": "ce6d0291a3cfdb49d56651dd0cdd3da43f061486b4aadf06bfc2815ee0bb993d",
+          "media_type": "text/plain; charset=utf-8",
+          "byte_length": 72
+        },
+        "operation_ids": []
+      },
+      {
+        "message_id": "message-02",
+        "event_sequence": 12,
+        "role": "assistant",
+        "trust": "model_output",
+        "source_ref": {
+          "id": "event-12",
+          "version": 1
+        },
+        "content_ref": {
+          "id": "artifact-assistant-message",
+          "sha256": "60f0878724873fef3b9d3ee3524bcc25397e4c5c660a8a4407b269377f740c3c",
+          "media_type": "text/plain; charset=utf-8",
+          "byte_length": 81
+        },
+        "operation_ids": [
+          "operation-file-01",
+          "operation-api-01"
+        ]
+      }
+    ],
+    "summary": {
+      "summary_id": "summary-01",
+      "source_from_sequence": 1,
+      "source_through_sequence": 1,
+      "source_refs": [
+        {
+          "id": "event-01",
+          "version": 1
+        }
+      ],
+      "required_fact_refs": [
+        {
+          "id": "policy-01",
+          "version": 2
+        },
+        {
+          "id": "contract-01",
+          "version": 1
+        }
+      ],
+      "content_ref": {
+        "id": "artifact-summary",
+        "sha256": "e37aeb7ae0bd9760f0236f588afafcf0c4445e3d4521f6411c8a7c2d5eee2732",
+        "media_type": "text/plain; charset=utf-8",
+        "byte_length": 150
+      },
+      "distiller_profile_ref": {
+        "id": "model-profile-a",
+        "version": 1
+      },
+      "validation_ref": {
+        "id": "summary-validation-01",
+        "version": 1
+      },
+      "created_at": "2026-10-07T00:00:00Z"
+    }
+  },
+  "metadata": {
+    "workspace_ref": {
+      "id": "workspace-01",
+      "version": 1
+    },
+    "policy_ref": {
+      "id": "policy-01",
+      "version": 2
+    },
+    "completion_contract_ref": {
+      "id": "contract-01",
+      "version": 1
+    },
+    "tool_registry_ref": {
+      "id": "tools-01",
+      "version": 1
+    },
+    "model_profile_ref": {
+      "id": "model-profile-b",
+      "version": 1
+    },
+    "budget_ref": {
+      "id": "budget-01",
+      "version": 3
+    },
+    "approval_refs": [],
+    "invocation_refs": [
+      {
+        "id": "invocation-01",
+        "version": 1
+      }
+    ],
+    "operations": [
+      {
+        "operation_id": "operation-file-01",
+        "tool_name": "file.read",
+        "codec_version": 1,
+        "state": "running",
+        "arguments_ref": {
+          "id": "artifact-file-arguments",
+          "sha256": "c9a40e0d89f7f8e9119c4c40dfc1a6ee588eed37741c329adda38312c9a05a1d",
+          "media_type": "application/json",
+          "byte_length": 68
+        },
+        "result_ref": null,
+        "origin_model_epoch": 3,
+        "owner_ref": "worker-01",
+        "owner_generation": 7,
+        "approval_ref": null,
+        "dispatch_record_ref": "dispatch-01",
+        "resource_ids": [
+          "resource-file-01"
+        ]
+      },
+      {
+        "operation_id": "operation-api-01",
+        "tool_name": "service.status",
+        "codec_version": 1,
+        "state": "dispatched",
+        "arguments_ref": {
+          "id": "artifact-api-arguments",
+          "sha256": "3e9c48aa7232e894b2ba7862cfb8d4d1d853de1280fc7b25d2e1ff73aa7e05e3",
+          "media_type": "application/json",
+          "byte_length": 84
+        },
+        "result_ref": null,
+        "origin_model_epoch": 3,
+        "owner_ref": "worker-02",
+        "owner_generation": 2,
+        "approval_ref": null,
+        "dispatch_record_ref": "dispatch-02",
+        "resource_ids": [
+          "resource-api-01"
+        ]
+      }
+    ],
+    "resources": [
+      {
+        "resource_id": "resource-file-01",
+        "kind": "file",
+        "owner_ref": "worker-01",
+        "owner_generation": 7,
+        "state": "live",
+        "recovery_class": "reopen_with_validation",
+        "codec_version": 1,
+        "descriptor_ref": {
+          "id": "artifact-file-descriptor",
+          "sha256": "3751dbc76d75b35c802c9b73d19e6e3ab08020a9dfa1aad3204fd104709b80fc",
+          "media_type": "application/json",
+          "byte_length": 178
+        },
+        "checkpoint_ref": null,
+        "credential_ref": null
+      },
+      {
+        "resource_id": "resource-api-01",
+        "kind": "api_session",
+        "owner_ref": "worker-02",
+        "owner_generation": 2,
+        "state": "live",
+        "recovery_class": "protocol_resume",
+        "codec_version": 1,
+        "descriptor_ref": {
+          "id": "artifact-api-descriptor",
+          "sha256": "6691094f95c7419fbf45cb51f83fbe0f63f8c2bba4e8e81b7401c708971f5291",
+          "media_type": "application/json",
+          "byte_length": 188
+        },
+        "checkpoint_ref": null,
+        "credential_ref": "credential-service-read"
+      }
+    ],
+    "provider_extensions": [],
+    "swap": {
+      "swap_id": "swap-01",
+      "from_profile_ref": {
+        "id": "model-profile-a",
+        "version": 1
+      },
+      "to_profile_ref": {
+        "id": "model-profile-b",
+        "version": 1
+      },
+      "from_epoch": 3,
+      "to_epoch": 4,
+      "base_state_version": 18,
+      "status": "committed",
+      "projection_ref": {
+        "id": "artifact-projection-manifest",
+        "sha256": "f5ec9385bcb654ae64da1c837b98fd0ebef038050c73787d0409d2bd56d2ea5b",
+        "media_type": "application/json",
+        "byte_length": 685
+      },
+      "reason_code": null
+    }
+  }
+}

@@ -1,0 +1,143 @@
+# Maxcode
+
+Maxcode is a proposed local-first CLI coding harness. The runtime owns tasks and execution state; models provide ephemeral inference through explicit adapters. The current implementation contains **session persistence, a diagnostic task runner, Git workspace provisioning, and owned process records**, written in Python with SQLite. It does not yet run coding agents or call models.
+
+The [CLI specification](docs/cli-coding-harness.md) defines the product. The [session architecture](docs/model-independent-session-architecture.md) defines model-independent state, resource ownership, context distillation, and model switching.
+
+## Run the foundation
+
+The foundation retains Python 3.9+ compatibility, including this Mac's default interpreter. Use a maintained Python 3.11+ interpreter for new environments; Python 3.9 is end-of-life upstream. [Python version status](https://devguide.python.org/versions/).
+
+From this checkout, upgrade the virtual environment's pip before the editable install. Older bundled pip versions cannot install this pyproject-only project in editable mode.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install --upgrade pip
+.venv/bin/python -m pip install -e .
+.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python examples/session_store_demo.py
+```
+
+The demo uses synthetic fixture data in a temporary database. It imports a checkpoint, saves a tool result, reopens the database, and verifies the saved bytes. No model calls, project edits, network requests, or live resource recovery occur.
+
+To keep the demo database, use `--database /absolute/path/demo.sqlite3`. The parent directory must exist. Repeating the demo uses the recorded mutation receipts.
+
+## Try the diagnostic runtime
+
+The installed `harness` command can run one fixed counter process on Linux or macOS. Its supervisor survives client exit while the host remains operational. The counter writes only deterministic output; it does not edit a repository, read project instructions, or inherit provider credentials.
+
+```sh
+.venv/bin/harness doctor
+.venv/bin/harness run --fixture counter --steps 100 --interval-ms 50 --idempotency-key first-demo
+.venv/bin/harness tasks
+```
+
+`tasks` returns up to 100 tasks, newest first. Set `--limit` to 1–1,000 and, while
+`result.has_more` is true, pass the returned `result.cursor` as JSON to
+`tasks --cursor '…'` to reach older tasks. The `task_list` cursor is separate from
+the event/output cursors used by `attach`. Pages show current task state; they are
+not a frozen history snapshot. Start again without a cursor to see new submissions.
+
+Copy the returned `task_id` into the commands below. A new task needs a new idempotency key; retrying the same request returns the original submission receipt and current state.
+
+```sh
+.venv/bin/harness status TASK_ID
+.venv/bin/harness attach TASK_ID --wait-seconds 1
+.venv/bin/harness cancel TASK_ID --idempotency-key stop-first-demo --wait-seconds 5
+```
+
+Commands return one JSON response. `attach` returns retained events and base64 output after a finite wait; it is not an interactive terminal. Exit 10 means the wait expired without cancellation. A waited cancellation returns 5. A finished fixture returns 3 because verification and acceptance are unavailable; `status` remains a successful query with exit 0. Fixture execution never marks a task completed or accepted.
+
+State defaults to `$XDG_STATE_HOME/maxcode`, or `~/.local/state/maxcode`. The global `--state-dir PATH` option selects a private directory before the subcommand. Pending starts persist. Dispatch comes from `run`, `attach`, or the optional queue service below. Supervisor loss produces an interrupted run and never an automatic relaunch. See the [runtime boundary](docs/diagnostic-runtime.md) and [owned process handoff](docs/owned-processes.md) for ownership, cancellation, recovery limits, and verification evidence.
+
+Run a queue service in one terminal:
+
+```sh
+.venv/bin/harness service run --max-active 2
+```
+
+In another terminal, submit pending work and inspect capacity:
+
+```sh
+.venv/bin/harness run --fixture counter --enqueue --idempotency-key queued-demo
+.venv/bin/harness service status
+```
+
+The service dispatches queued diagnostic tasks automatically. Its limit of 1–32
+runs persists in that state directory and also applies to direct `run` and
+`attach` dispatch. Ctrl-C stops the service while active supervisors continue;
+restart the same command to resume queue dispatch. Interrupted runs retain their
+capacity reservations because their execution may be uncertain. Before a limit
+is configured, direct dispatch retains its original unlimited behavior. See the
+[queue service](docs/queue-service.md) for lifecycle and recovery limits.
+
+On a Linux host with the required kernel/Python primitives, opt into descendant cleanup:
+
+```sh
+.venv/bin/harness run --fixture counter --process-scope linux-subreaper --idempotency-key linux-demo
+```
+
+`doctor` reports availability. Each dedicated supervisor rechecks before execution. This mode drains adopted descendants after every command, including detached sessions and double forks, and records `execution_scope.state=empty` only after kernel confirmation and durable resource exits. The default `direct-child` mode records no whole-scope proof. Missing Linux support produces an explicit error; macOS supports only the default mode. These are process lifetime controls within the trusted diagnostic profile. Filesystem, network, credential, and resource isolation remain unavailable. See the [Linux scope design and review handoff](docs/linux-descendant-scope.md).
+
+## Repository-backed diagnostic tasks
+
+Add `--repository` to create a retained Git worktree and task-specific branch before the counter runs. The source checkout's staged, unstaged, and untracked changes stay in that checkout. The new worktree starts from the observed `HEAD`, or the full commit ID supplied with `--base-revision`.
+
+```sh
+.venv/bin/harness run --fixture counter --repository /absolute/path/to/repository --idempotency-key repo-demo
+.venv/bin/harness workspace inspect TASK_ID
+.venv/bin/harness diff TASK_ID
+```
+
+Wait until `status` reports `workspace.state=ready` before inspecting the workspace or its diff. `status` includes the workspace request, resolved base commit, source dirty-state metadata, branch, path, and preparation outcome. `diff` returns a base64 Git patch for tracked changes against the starting commit, plus untracked path metadata. Untracked file contents are excluded, and the diff is not an immutable verification candidate.
+
+Workspaces and branches are retained and Git-locked against ordinary pruning/removal. There is no cleanup command yet. System Git 2.31+ is required; `doctor` reports availability and version. Git hooks and optional helpers are disabled, and external filters, conditional includes, sparse checkouts, partial clones, and submodules are outside this slice's supported boundary. Worktrees provide edit separation, not security isolation. See the [workspace design and review handoff](docs/git-workspaces.md).
+
+`status` also includes `process_resources`: durable launch, PID, owner-generation, stop, and observed exit records. In Linux subreaper mode these include adopted descendants linked to their originating root command. Cancellation stops an active Git preparation command and prevents later fixture launch. If creation had begun, the run can be `cancelled` while its retained workspace remains `interrupted` for inspection. Stored PIDs never authorize a kill or restart, and direct-child exit does not prove arbitrary descendants stopped. See the [process ownership and cancellation handoff](docs/owned-processes.md) and its [Linux extension](docs/linux-descendant-scope.md).
+
+## Implemented boundary
+
+`harness_state.SessionStore` provides a trusted, in-process runtime API:
+
+| Operation | Behavior |
+|---|---|
+| `create(snapshot, artifacts=..., idempotency_key=...)` | Import a checkpoint and its referenced bytes atomically. This does not start or resume execution. |
+| `commit(snapshot, expected_version=..., expected_epoch=..., idempotency_key=..., artifacts=...)` | Compare current versions and commit the next state, new artifacts, event, and mutation receipt in one transaction. |
+| `get(session_id, version=...)` | Read the current or a historical snapshot, checking shape, record relationships, and referenced bytes. |
+| `get_artifact(session_id, reference)` | Return exact bytes after SHA-256, size, identity, and media-type checks. |
+| `events_after(session_id, after=..., limit=...)` | Read a bounded page of stable events for reconnection. |
+
+`Artifact` is the v1 API name for an immutable **content blob** and its reference. A task-output artifact under specification O1 is a separate manifest with producer and creation-time metadata; that manifest service is not implemented. The packaged [JSON Schema](src/harness_state/session-state.v1.schema.json) separates instructions, conversation, and application metadata. It is the single schema source used by code and documentation. This is an unreleased draft contract; consumers need the matching package/schema revision, not an assumption that all draft v1 validators accept the same switch states.
+
+The store rejects unknown fields and versions, invalid calendar timestamps, duplicate record identifiers, invalid conversation ordering, missing blob or resource references, mismatched worker generations, and inconsistent recorded switch state. UTC timestamps accept no fraction or 1–9 fractional digits consistently across supported Python versions and preserve their exact text. Summary checks cover retained message references and shape. A summary's fact references and validation reference describe its creation, so later policy or approval changes do not rewrite it. The future projector is responsible for current authoritative facts, freshness, and the missing task-event delta; the store does not assess prose fidelity or resolve external records.
+
+Ordinary commits preserve task/run identity, the complete protected instruction list, conversation history, operation identity, and resource ownership. They reject replay transitions for operations with unknown outcomes and changes to completed operations. A tool result can originate from an earlier model epoch if its recorded operation and owner are preserved. `expected_epoch` prevents stale runtime writes within this run session; invocation authentication and response admission belong to the future inbound adapter.
+
+Model-profile, model-epoch, swap-state, resource-owner, and protected instruction changes are rejected by ordinary commits. Those transitions need dedicated configuration or execution coordinators. New user instructions are append-only conversation records. Importing a fixture that describes an earlier switch, including `failed_after_commit`, does not demonstrate a working switch coordinator or resource recovery.
+
+## Storage and recovery limits
+
+- One logical SQLite database contains snapshots, blob bytes, store events, and idempotency receipts. WAL mode also uses `-wal` and `-shm` sidecar files. A live backup cannot copy only the main file or copy the three files independently; use SQLite's online backup mechanism or a correctly quiesced/checkpointed copy. Backup/restore tooling is not implemented. Writes use `BEGIN IMMEDIATE` and `synchronous=FULL`; mutation results return after commit. [SQLite WAL file lifecycle](https://sqlite.org/wal.html#the_wal_file).
+- Request keys are scoped to a session. Identical retries return the original snapshot and event, even after later updates. A changed request with the same key fails. This deduplicates store mutations; it does not make arbitrary external actions exactly-once.
+- Store-event cursors are **per run session** and start at 1. They are mutation receipts, separate from the task-control sequence referenced by conversation messages. The diagnostic runtime now produces its own typed task-control stream in the same database. Linking canonical agent sessions to those events, aggregation, and retention remain future work; the session-store API itself does not implement R1.
+- Several stored runs can reference one task. A run and a run session are one-to-one; `session_id` and `run_id` are immutable. Enforcing one active built-in run/writer belongs to the future scheduler. A model epoch is scoped to the run/session pair. PTY sessions, API sessions, and external agents' native sessions have separate resource identities. Blob identifiers are scoped to a run session.
+- All revisions and blobs are retained. Replay validates each referenced snapshot and hashes each distinct blob reference once per page/read transaction, with no cache across reads. Full snapshot validation still has a history-size cost. Compaction, task-artifact retention, reference-aware deletion, capacity limits, and performance targets remain open.
+- Canonical database format 1 is explicitly identified. Diagnostic runtime format 5 adds durable queue configuration and migrates transactionally from formats 1–4; original task receipts and session tables remain intact. Format-1/2 runs retain `legacy_untracked` process records. Runs migrated from formats 1–3 use default direct-child scope with `state=untracked`; an empty list does not establish descendant cleanup. Format-4 scope records remain unchanged. Unknown formats are rejected, and older runtime binaries reject format 5. Stop active runtime processes before changing installed code, and retain a consistent database backup if a code rollback will be needed. Process-exit tests pass on macOS and a Linux container using container-local storage. This is not a Linux distribution qualification or completion of Foundation. Host power loss, disk exhaustion, and network filesystems are not validated.
+- New database files use mode `0600`. Data is not encrypted or filtered for secrets. Use a private local directory and pass only data authorized for task storage. Credential storage and output redaction are separate future services.
+
+This API accepts **trusted runtime snapshots**, never raw model responses or arbitrary remote-client mutations. It does not implement authentication, approval enforcement, invocation provenance, external record resolution, a live resource broker, provider adapters, prompt counting, or context distillation. It does not recreate file handles, sockets, processes, or API sessions from JSON.
+
+## Verification and next boundary
+
+Tests exercise real temporary databases and separate processes: round trips, integrity failures, stale and concurrent writes, duplicate mutation requests, transactional fault injection, process exit before/after commit, historical reads, event replay, and durable operation-state constraints. These are foundation tests, not passing results for the complete product's release tests.
+
+The Foundation stage is incomplete. Implemented slices supply durable submissions, a CLI/control boundary, detached fixture ownership, conservative launch reconciliation, typed task-control/output replay, cancellation, retained Git worktrees, observational diffs, process records, preparation cancellation, opt-in Linux descendant draining, and a foreground queue service with transactional run-capacity admission. PTYs, a live resource broker, OS service installation, broader resource limits, safe workspace cleanup, and canonical run-session integration remain outstanding. Arbitrary agent execution still needs its own execution boundary and Linux evidence.
+
+Inference admission, provider projection, and the switch coordinator follow that gate. Switching depends on confirmed draining and cancellation order, an active run/session binding, and broker-held resources; storing a switch-shaped snapshot does not satisfy those dependencies. The [review response](docs/review-followup.md) records the current fixes and remaining evidence boundaries.
+
+To reproduce the Linux suite using Docker, build the pinned test image and run it as its configured non-root user. Tests create databases inside the container, not on a macOS bind mount.
+
+```sh
+docker build -f Dockerfile.tests -t maxcode-foundation-tests:local .
+docker run --rm --init maxcode-foundation-tests:local
+```
