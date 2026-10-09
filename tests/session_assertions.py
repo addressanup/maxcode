@@ -3,10 +3,10 @@
 import json
 
 
-def assert_session_history(case, store, task):
+def assert_session_history(case, store, task, *, after=0):
     current = store.get(task)
     session_id = current["session"]["session_id"]
-    events = store.events_after(task, {"stream": "task_control", "task_id": task, "sequence": 0},
+    events = store.events_after(task, {"stream": "task_control", "task_id": task, "sequence": after},
                                 limit=1000)["events"]
     with store.database._transaction() as db:
         links = [tuple(row) for row in db.execute("""SELECT sequence, session_id, state_version
@@ -31,6 +31,7 @@ def assert_session_history(case, store, task):
             case.assertEqual(projection["task_event_id"], event["event_id"])
             case.assertEqual(projection["runtime_state_ref"], metadata["runtime_state_ref"])
             case.assertEqual(projection["execution_scope"], state["execution_scope"])
+            case.assertEqual(projection["process_tracking"], state["process_tracking"])
             roots = [r for r in state["process_resources"] if r["scope"] == "direct_child"]
             case.assertEqual([o["root_resource_id"] for o in projection["operations"]],
                              [r["resource_id"] for r in roots])

@@ -39,11 +39,17 @@ now reads an exact checkpoint into stable root-operation/resource identities,
 descendant membership, owner generations and source-blob pointers. It is a
 derived historical view, with digest-only argument evidence and root-scoped
 outcomes; it is neither a v1 model/tool snapshot nor a recovery codec.
-Legacy-run binding and sequential-run support remain F2 work. Preexisting
-diagnostic runs stay explicitly unbound (`session=null`), retaining their original
-events and receipts. Schema conversion and diagnostic-to-model activation are
-unsupported. Database format 2/runtime format 6 require stopped runtime processes
-and a consistent pre-upgrade backup for rollback to older code.
+Preexisting diagnostic runs stay explicitly unbound (`session=null`) until the
+trusted runtime explicitly [binds their current version](artifacts/changes/legacy-session-binding.md).
+That transaction appends `task.session_bound` and starts canonical history at the
+next task version. Earlier events and receipts retain their original bytes and
+have no canonical checkpoint. A binding cannot replace an existing session,
+transfer execution ownership or change uncertain capacity. Projections preserve
+`legacy_untracked` where older runs have no resource inventory. Sequential-run
+support, schema conversion and diagnostic-to-model activation remain unsupported.
+Database format 2/runtime format 6 require stopped runtime processes and a
+consistent pre-upgrade backup for rollback past that format boundary; explicit
+binding adds no further database format change.
 
 An operation is an identified requested action. A tool operation belongs to the execution ledger. A model switch is a control operation with a separate lifecycle; `swap` and `swap_id` are v1 wire names for that same model-switch concept. An unqualified profile in the switch protocol means a model profile, not an execution or permission profile.
 
@@ -123,8 +129,8 @@ The [Linux descendant broker](artifacts/changes/descendant-lease-fencing.md) and
 [owner-loss qualification](artifacts/changes/owner-loss-qualification.md) complete
 F1 for the declared diagnostic resources. All of those handles explicitly reject
 owner-loss recovery. F2 now binds new diagnostic sessions and event checkpoints
-and projects their recorded operation/resource evidence; legacy binding and
-remaining integration qualification follow. Later PTYs,
+and projects their recorded operation/resource evidence. Explicit legacy binding
+is also implemented; remaining integration qualification follows. Later PTYs,
 general file/API resources and any positive recovery codec require their own
 implementation and qualification before being admitted.
 Before broadening execution, select and

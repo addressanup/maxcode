@@ -203,7 +203,8 @@ class TaskStore:
                              "runtime_state_ref": artifact.reference,
                              "task_control_cursor": state["cursor"], "task_event_id": event["event_id"]},
             }
-            self.database._save_diagnostic_checkpoint(db, document, artifact)
+            self.database._save_diagnostic_checkpoint(
+                db, document, artifact, legacy_binding=kind == "task.session_bound")
             db.execute("INSERT INTO runtime_session_events VALUES (?, ?, ?, ?)",
                        (task_id, sequence, row["session_id"], row["version"]))
 
@@ -274,6 +275,30 @@ class TaskStore:
     def get(self, task_id):
         with self.database._transaction() as db:
             return self._snapshot(self._row(db, task_id))
+
+    def bind_session(self, task_id, *, expected_version, idempotency_key):
+        """Checkpoint an unbound legacy run from this control event onward.
+
+        This trusted control operation preserves execution ownership and all
+        earlier events/receipts. It neither reconciles nor launches a process.
+        Identical retries return the original receipt, including its version.
+        """
+        _integer(expected_version, 1, 2**53 - 2, "Expected task version")
+        request = {"operation": "bind_session", "task_id": task_id,
+                   "expected_version": expected_version}
+        with self.database._transaction(write=True) as db:
+            digest, receipt = self._request(db, idempotency_key, request)
+            if receipt is not None:
+                return receipt
+            row = self._row(db, task_id)
+            if row["session_id"] is not None:
+                raise Conflict("Diagnostic task already has a canonical session binding")
+            if row["version"] != expected_version:
+                raise Conflict("Task version changed; reload before binding")
+            db.execute("UPDATE runtime_tasks SET session_id = ?, version = version + 1 WHERE task_id = ?",
+                       (_id("session"), task_id))
+            self._event(db, task_id, "task.session_bound")
+            return self._receipt(db, idempotency_key, digest, self._snapshot(self._row(db, task_id)))
 
     def session_projection(self, task_id, *, version=None):
         """Read historical operation/resource evidence without reconciling owners.

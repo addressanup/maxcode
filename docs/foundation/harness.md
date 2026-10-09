@@ -158,3 +158,14 @@ obligation was relaxed. Historical projections now participate in the existing
 root/adoption crash matrix. Legacy binding and remaining F2 integration
 qualification are next; native Xcode, hosted CI and release profiles remain
 separate obligations.
+
+The subsequent [explicit legacy-session binding](../artifacts/changes/legacy-session-binding.md#verification)
+continues F2 while retaining database formats 2/6. The full native suite passes
+231 tests with 32 Linux-only skips (263 total, 73.015 seconds); all 263 Linux tests
+pass in 140.294 seconds. Constrained editable/wheel installs, dependency checks,
+Ruff, mypy (18 modules) and the persistence demo pass. Tests cover explicit
+baseline history, all legacy runtime formats, concurrent binding/import/control
+requests, SQL faults, eleven binding process-crash boundaries and a live counter
+binding without owner transfer. A native compatibility probe confirms prior
+format-2/6 stores can read and advance the new baseline. Remaining F2 integration
+qualification, native Xcode, hosted CI and release profiles remain separate.

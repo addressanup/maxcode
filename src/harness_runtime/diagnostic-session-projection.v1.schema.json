@@ -5,7 +5,7 @@
   "description": "Evidence at one committed task event. No live handles, replay authority, full command arguments, or model dispatch state.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "kind", "evidence_only", "task_id", "run_id", "session_id", "state_version", "model_epoch", "task_event_id", "task_control_cursor", "runtime_state_ref", "run_state", "reason_code", "execution_scope", "operations", "resources"],
+  "required": ["schema_version", "kind", "evidence_only", "task_id", "run_id", "session_id", "state_version", "model_epoch", "task_event_id", "task_control_cursor", "runtime_state_ref", "run_state", "reason_code", "process_tracking", "execution_scope", "operations", "resources"],
   "properties": {
     "schema_version": { "const": 1 },
     "kind": { "const": "diagnostic_execution_projection" },
@@ -37,6 +37,7 @@
     },
     "run_state": { "enum": ["queued", "starting", "running", "stopping", "finished", "failed", "cancelled", "interrupted"] },
     "reason_code": { "type": "string", "minLength": 1 },
+    "process_tracking": { "enum": ["direct_children", "linux_subreaper", "legacy_untracked"] },
     "execution_scope": {
       "type": "object", "additionalProperties": false,
       "required": ["mode", "state", "reason_code"],

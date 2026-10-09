@@ -270,12 +270,13 @@ class SessionStore:
                 result = self._result(connection, session_id, document["state_version"], event_sequence)
         return result
 
-    def _save_diagnostic_checkpoint(self, connection, snapshot, artifact):
+    def _save_diagnostic_checkpoint(self, connection, snapshot, artifact, *, legacy_binding=False):
         """Internal task-control write using its already-fenced SQLite transaction.
 
         No independent connection/commit and no public import or owner takeover.
         TaskStore writes the matching task event and FK correspondence before
-        the surrounding transaction can commit.
+        the surrounding transaction can commit. Only its explicit legacy bind
+        may start a session after task submission; earlier history stays absent.
         """
         document = validate_snapshot(snapshot)
         if document["schema_version"] != 2 or artifact.reference != document["metadata"]["runtime_state_ref"]:
@@ -283,7 +284,11 @@ class SessionStore:
         session_id = document["session_id"]
         head = connection.execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
         if head is None:
-            if document["state_version"] != 1 or document["metadata"]["task_control_cursor"]["sequence"] != 1:
+            version = document["state_version"]
+            sequence = document["metadata"]["task_control_cursor"]["sequence"]
+            if legacy_binding and (version < 2 or sequence < 2):
+                raise Conflict("Legacy binding must follow existing task history")
+            if not legacy_binding and (version != 1 or sequence != 1):
                 raise Conflict("Diagnostic binding must begin with task submission")
             if connection.execute("SELECT 1 FROM sessions WHERE task_id = ? OR run_id = ?",
                                   (document["task_id"], document["run_id"])).fetchone():
@@ -294,6 +299,8 @@ class SessionStore:
                                (session_id, document["task_id"], document["run_id"], document["state_version"]))
             kind = "session.created"
         else:
+            if legacy_binding:
+                raise Conflict("Legacy binding cannot replace an existing session")
             if head["writer"] != "diagnostic_runtime":
                 raise Conflict("Diagnostic task cannot take over a standalone session")
             previous = self._load_snapshot(connection, session_id)

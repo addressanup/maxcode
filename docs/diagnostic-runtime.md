@@ -118,11 +118,26 @@ or claim their task/run under a different session. They still support standalone
 v1 fixtures. This is a trusted in-process boundary, not isolation from hostile
 same-user database access.
 
-Preexisting runs remain visibly unbound (`session=null` in current status).
-Their old receipts and events are preserved byte-for-byte, so historical objects
-may omit the field. Their subsequent control events remain unbound. No historical
-checkpoint or recovered authority is invented. Legacy binding and sequential runs
-remain later F2 work.
+Preexisting runs remain visibly unbound (`session=null` in current status)
+through migration, queries and ordinary control operations. Their old receipts
+and events are preserved byte-for-byte, so historical objects may omit the field.
+The trusted runtime can explicitly call
+`TaskStore.bind_session(task_id, expected_version=..., idempotency_key=...)` to
+start canonical history. It atomically appends `task.session_bound`, advances the
+task version once, and commits the fresh session, checkpoint/blob, correspondence
+and receipt. The first canonical version is the new task version; earlier
+versions return `NotFound`. Its separate session-store receipt sequence begins
+at one. Subsequent task events use the same checkpoint path as new submissions.
+
+An identical retry returns the original binding receipt, even after the run
+advances. A different request under that key raises `IdempotencyConflict`;
+a stale observed version, already-bound task or competing canonical task/run
+raises `Conflict`. Binding preserves run/launch identity, owner/generation,
+state/reason, workspace, output, process observations and capacity. It never
+reconciles, launches or signals a process. Existing owner-loss uncertainty stays
+uncertain. No historical checkpoint or recovered authority is invented. This
+[legacy slice](artifacts/changes/legacy-session-binding.md) adds no CLI command,
+automatic migration binding or database format. Sequential runs remain future work.
 
 The read-only `TaskStore.session_projection(task_id, version=...)` API resolves
 an exact canonical checkpoint into the packaged
@@ -132,6 +147,13 @@ checks snapshot/blob integrity, task-event correspondence, resource ownership an
 descendant relationships in one SQLite read transaction. Unbound legacy tasks
 raise `Conflict`, missing tasks/versions raise `NotFound`, invalid version values
 raise `InvalidSnapshot`, and broken evidence raises `IntegrityError`.
+
+The projection now includes `process_tracking`; consumers of this unreleased
+v1 contract need its matching draft schema. `legacy_untracked` preserves the
+absence of a process inventory in runtime formats 1/2: its empty operation and
+resource lists provide no termination proof. It requires the migrated untracked
+direct-child scope and no recorded resources. A later claim of a queued legacy
+task begins normal tracking; earlier checkpoints retain their original mode.
 
 Each admitted root has a stable `operation:<root-resource-id>` identity and its
 original owner/generation. Adopted children join that operation's resource list;
@@ -159,7 +181,7 @@ process inspection, signaling, capacity release or database writes. The
 [projection slice](artifacts/changes/diagnostic-resource-projection.md) adds no
 CLI command, stored format, recovery codec, model snapshot or dispatch authority.
 
-`run` and `cancel` keys are scoped to the trusted local runtime and bind the operation and complete request content. Repetition returns the original operation ID and receipt even after state advances. The CLI returns current state separately as `result.snapshot`. Changing a key's content produces exit 11. Keys and task events are retained indefinitely in this slice.
+`run`, `cancel` and the in-process `bind_session` keys are scoped to the trusted local runtime and bind the operation and complete request content. Repetition returns the original operation ID and receipt even after state advances. The CLI returns current state separately as `result.snapshot`. Changing a key's content produces exit 11 at the CLI boundary. Keys and task events are retained indefinitely in this slice.
 
 Task-control cursors contain `stream=task_control`, `task_id`, and `sequence`. Events have stable IDs and consecutive per-task sequences starting at 1. Replay reads at most 100 events by default (API maximum 1000) and returns a continuation cursor and `has_more`. It rejects another task's cursor, another namespace, negative/noninteger positions, and positions ahead of history. Canonical session-store events (`stream=session_store`) remain a separate sequence space even when their numeric values happen to agree. Connecting actual LLM conversation records to task events is future work.
 

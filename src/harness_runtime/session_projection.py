@@ -79,9 +79,12 @@ def project_checkpoint(checkpoint, state):
         raise IntegrityError("Invalid diagnostic projection source")
     scope = state["execution_scope"]
     expected_tracking = "linux_subreaper" if scope["mode"] == "linux_subreaper" else "direct_children"
-    if state["process_tracking"] != expected_tracking:
-        raise IntegrityError("Diagnostic tracking and execution scope differ")
     records = state["process_resources"]
+    if state["process_tracking"] == "legacy_untracked":
+        if records or scope != {"mode": "direct_child", "state": "untracked", "reason_code": None}:
+            raise IntegrityError("Untracked legacy execution cannot establish resource or scope evidence")
+    elif state["process_tracking"] != expected_tracking:
+        raise IntegrityError("Diagnostic tracking and execution scope differ")
     if scope["mode"] == "linux_subreaper" and (
             (scope["state"] in {"pending", "unsupported"} and records)
             or (scope["state"] == "empty" and any(r["state"] not in {"exited", "not_started"} for r in records))):
@@ -145,6 +148,7 @@ def project_checkpoint(checkpoint, state):
         "model_epoch": 0, "task_event_id": metadata["task_event_id"],
         "task_control_cursor": metadata["task_control_cursor"], "runtime_state_ref": metadata["runtime_state_ref"],
         "run_state": state["run_state"], "reason_code": state["reason_code"],
+        "process_tracking": state["process_tracking"],
         "execution_scope": state["execution_scope"], "operations": operations, "resources": resources,
     }
     if not projection_validator().is_valid(projection):

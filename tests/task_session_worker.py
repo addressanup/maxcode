@@ -53,6 +53,9 @@ elif operation == "claim":
     with owner_lock(runtime.directory, snapshot["run_id"]) as lease:
         assert lease
         runtime.store.claim(task, "crashed-owner", os.getpid())
+elif operation == "bind":
+    runtime.store.bind_session(task, expected_version=runtime.store.get(task)["state_version"],
+                               idempotency_key="bind")
 else:
     raise AssertionError("Unknown test operation")
 raise AssertionError("Requested crash checkpoint was not reached")
