@@ -18,26 +18,30 @@ The [owner-loss qualification](../artifacts/changes/owner-loss-qualification.md)
 completes F1 for these diagnostic resources: retained-by-owner continuity,
 nonrecoverable handles after owner loss, conservative reconciliation and retained
 uncertain capacity. All six foundation rows were reassessed complete at the
-commit below. F2 is now partial: the
+commit below. F2 is complete for the single-run diagnostic scope: the
 [diagnostic session checkpoint slice](../artifacts/changes/diagnostic-session-checkpoints.md)
 binds new runs and task-control events atomically. The
 [diagnostic projection slice](../artifacts/changes/diagnostic-resource-projection.md)
 now provides read-only operation/resource evidence from those checkpoints.
 The [explicit legacy-binding slice](../artifacts/changes/legacy-session-binding.md)
 now starts checkpoints at a new binding event while preserving old history and
-execution uncertainty. Remaining F2 integration qualification is next in the
-[ordered product backlog](../cli-coding-harness.md#remaining-foundation-backlog).
+execution uncertainty. Their
+[integration qualification](../artifacts/changes/session-integration-qualification.md)
+covers CLI reconnect/replay, service restart and new/legacy owner-loss paths.
+F3's fixture PTY work is next in the
+[ordered product backlog](../cli-coding-harness.md#remaining-foundation-backlog),
+after its scheduled platform/service decision.
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
 
 | Step | Status | Evidence for met criteria | Remaining gaps | Commit assessed complete |
 |---|---|---|---|---|
-| 1. Requirements | complete | [Problem and users](../cli-coding-harness.md#product-problem-and-users); [first-release scope and constraints](../cli-coding-harness.md#first-release-boundary); numbered functional/non-functional requirements A–Z and [release tests](../cli-coding-harness.md#release-acceptance-tests); [success measures](../cli-coding-harness.md#success-measures-and-evidence); [risks and decision deadlines](../cli-coding-harness.md#risks-and-decisions-by-dependency). | None for the defined scope. Pilot cohort/threshold and execution-profile qualification remain explicit delivery decisions, not observed success. | `2d21ca5d6c8abfc3d3fe9fd5c3acff6eb0352f55` |
-| 2. Feature backlog | complete | [Prioritized backlog](feature-backlog.md) records P0/P1/P2, dependencies, effort and acceptance for every feature group; preserves [delivery order](../cli-coding-harness.md#delivery-sequence-and-open-decisions) and F0–F6. | None; estimates are planning judgments, not deadlines. | `2d21ca5d6c8abfc3d3fe9fd5c3acff6eb0352f55` |
-| 3. Architecture | complete | [Three scored options, existing selection, rationale and failure modes](architecture.md); normative [shared/native boundary](../model-independent-session-architecture.md#linux-and-macos-execution-boundary) and [ownership/data flow](../model-independent-session-architecture.md#ownership-and-data-flow). | None for the selected diagnostic architecture; unbuilt enforcement mechanisms retain explicit decision points. | `2d21ca5d6c8abfc3d3fe9fd5c3acff6eb0352f55` |
-| 4. Technology selection | complete | [Scored runtime/storage candidates, stack, compatibility and pins](technology-selection.md); [package](../../pyproject.toml), [production constraints](../../constraints.txt), and [test-image digest](../../Dockerfile.tests). | None for diagnostic work. Release platform/toolchain qualification and future execution/provider choices remain scheduled delivery work. | `2d21ca5d6c8abfc3d3fe9fd5c3acff6eb0352f55` |
-| 5. Harness | complete | [Layout, logging, commands and measured verification](harness.md); [package/check configuration](../../pyproject.toml), [CI](../../.github/workflows/tests.yml), [README](../../README.md), [.env.example](../../.env.example). The [legacy-binding verification](../artifacts/changes/legacy-session-binding.md#verification) passes constrained installs, lint, typecheck, all 263 Linux tests and the demo; 231 native Mac tests pass and 32 Linux-only cases skip. Both full suites cover the verified source and tests. A native baseline-code probe confirms read/update compatibility within database formats 2/6. | No harness setup gap. Native Xcode execution, release qualification and hosted CI are not claimed. | `2d21ca5d6c8abfc3d3fe9fd5c3acff6eb0352f55` |
-| 6. Orchestration plan | complete | [Sequential waves, dependencies, shared-file ownership and parallelism limit](orchestration-plan.md). | None. Default one implementation writer; future parallel work requires explicit isolation and serialized integration. | `2d21ca5d6c8abfc3d3fe9fd5c3acff6eb0352f55` |
+| 1. Requirements | complete | [Problem and users](../cli-coding-harness.md#product-problem-and-users); [first-release scope and constraints](../cli-coding-harness.md#first-release-boundary); numbered functional/non-functional requirements A–Z and [release tests](../cli-coding-harness.md#release-acceptance-tests); [success measures](../cli-coding-harness.md#success-measures-and-evidence); [risks and decision deadlines](../cli-coding-harness.md#risks-and-decisions-by-dependency). | None for the defined scope. Pilot cohort/threshold and execution-profile qualification remain explicit delivery decisions, not observed success. | `4d056cf8ef3d78ef383e8eb22e7f84e5491fde23` |
+| 2. Feature backlog | complete | [Prioritized backlog](feature-backlog.md) records P0/P1/P2, dependencies, effort and acceptance for every feature group; preserves [delivery order](../cli-coding-harness.md#delivery-sequence-and-open-decisions) and F0–F6. | None; estimates are planning judgments, not deadlines. | `4d056cf8ef3d78ef383e8eb22e7f84e5491fde23` |
+| 3. Architecture | complete | [Three scored options, existing selection, rationale and failure modes](architecture.md); normative [shared/native boundary](../model-independent-session-architecture.md#linux-and-macos-execution-boundary) and [ownership/data flow](../model-independent-session-architecture.md#ownership-and-data-flow). | None for the selected diagnostic architecture; unbuilt enforcement mechanisms retain explicit decision points. | `4d056cf8ef3d78ef383e8eb22e7f84e5491fde23` |
+| 4. Technology selection | complete | [Scored runtime/storage candidates, stack, compatibility and pins](technology-selection.md); [package](../../pyproject.toml), [production constraints](../../constraints.txt), and [test-image digest](../../Dockerfile.tests). | None for diagnostic work. Release platform/toolchain qualification and future execution/provider choices remain scheduled delivery work. | `4d056cf8ef3d78ef383e8eb22e7f84e5491fde23` |
+| 5. Harness | complete | [Layout, logging, commands and measured verification](harness.md); [package/check configuration](../../pyproject.toml), [CI](../../.github/workflows/tests.yml), [README](../../README.md), [.env.example](../../.env.example). The [F2 integration verification](../artifacts/changes/session-integration-qualification.md#verification) passes constrained packages, dependency checks, lint, typecheck, all 271 Linux tests and the demo; 236 native Mac tests pass and 35 Linux-only cases skip. Both full suites cover the final test changes. Runtime source, database formats and execution controls are unchanged. | No harness setup gap. Native Xcode execution, release qualification and hosted CI are not claimed. | `4d056cf8ef3d78ef383e8eb22e7f84e5491fde23` |
+| 6. Orchestration plan | complete | [Sequential waves, dependencies, shared-file ownership and parallelism limit](orchestration-plan.md). | None. Default one implementation writer; future parallel work requires explicit isolation and serialized integration. | `4d056cf8ef3d78ef383e8eb22e7f84e5491fde23` |
 
 The read-only Level 7 inspection passed at this assessment. Its next
 setup action is `l7 onboard --apply`, followed by provider probing and memory
