@@ -28,11 +28,12 @@ now starts checkpoints at a new binding event while preserving old history and
 execution uncertainty. Their
 [integration qualification](../artifacts/changes/session-integration-qualification.md)
 covers CLI reconnect/replay, service restart and new/legacy owner-loss paths.
-F3's [platform/service contract and native probes](../artifacts/changes/pty-platform-contract.md)
-now establish its diagnostic launch mechanism and test profiles. The
+F3's [platform contract](../artifacts/changes/pty-platform-contract.md) and
+[durable PTY slice](../artifacts/changes/durable-pty.md) now implement its fixed
+terminal lifecycle, bounded user input and typed output replay on both diagnostic
+profiles. F3 remains in progress; the
 [ordered product backlog](../cli-coding-harness.md#remaining-foundation-backlog)
-next integrates durable terminal ownership, bounded input and replay. F3 remains
-in progress; runtime PTY admission is not implemented.
+next qualifies broader terminal integration.
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
 

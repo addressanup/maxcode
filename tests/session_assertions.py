@@ -53,6 +53,8 @@ def assert_session_history(case, store, task, *, after=0):
             case.assertEqual(projection["runtime_state_ref"], metadata["runtime_state_ref"])
             case.assertEqual(projection["execution_scope"], state["execution_scope"])
             case.assertEqual(projection["process_tracking"], state["process_tracking"])
+            if "terminal" in state:
+                case.assertEqual(projection["terminal"], state["terminal"])
             roots = [r for r in state["process_resources"] if r["scope"] == "direct_child"]
             case.assertEqual([o["root_resource_id"] for o in projection["operations"]],
                              [r["resource_id"] for r in roots])

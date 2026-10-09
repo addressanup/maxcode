@@ -11,6 +11,7 @@ from .control import Runtime, owner_lock
 from .git_workspace import GitInterrupted, Workspaces
 from .linux_scope import LinuxScope, ScopeUnavailable
 from .processes import ProcessLaunchFailed, ProcessOwner, ProcessStopped
+from .terminal_broker import TerminalBroker
 
 
 def supervise(runtime, task_id, *, dedicated_worker=False):
@@ -58,7 +59,10 @@ def supervise(runtime, task_id, *, dedicated_worker=False):
                     return
             # Admission checks the durable cancellation decision before every
             # child, including the transition from ready workspace to fixture.
-            result = CounterBroker(process_owner, acquired).run_counter(working_directory)
+            if record["config"]["fixture"] == "terminal":
+                result = TerminalBroker(process_owner, acquired).run_terminal(working_directory)
+            else:
+                result = CounterBroker(process_owner, acquired).run_counter(working_directory)
             runtime.store.finish(task_id, owner, result.returncode, expected_generation=record["owner_generation"])
         except ProcessStopped as exc:
             if not exc.confirmed:

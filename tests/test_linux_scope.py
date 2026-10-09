@@ -114,7 +114,7 @@ class ScopeStoreTests(unittest.TestCase):
                          {"mode": "direct_child", "state": "untracked", "reason_code": None})
         validate_snapshot(receipt["snapshot"])
         with migrated.database._transaction() as db:
-            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 6)
+            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 7)
 
     def test_unavailable_cli_mode_rejects_without_creating_a_task(self):
         stdout = io.StringIO()

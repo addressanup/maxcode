@@ -13,6 +13,7 @@ from jsonschema import Draft202012Validator
 
 from harness_state import IntegrityError, InvalidSnapshot
 from harness_state.validation import canonical_json
+from .terminal_state import decode_input
 
 
 @lru_cache(maxsize=1)
@@ -49,6 +50,19 @@ def validate_checkpoint_event(event, checkpoint, state):
             or event["payload"]["reason_code"] != state["reason_code"]
             or event["timestamp"] != state["updated_at"]):
         raise IntegrityError("Diagnostic checkpoint has no matching task event")
+    terminal = state.get("terminal")
+    if event["type"].startswith("terminal."):
+        if terminal is None or event["payload"].get("terminal_id") != terminal["terminal_id"]:
+            raise IntegrityError("Terminal event has no matching identity")
+        if event["type"] == "terminal.eof" and not terminal["eof"]:
+            raise IntegrityError("Terminal EOF event has no matching observation")
+        if event["type"].startswith("terminal.input_"):
+            request = next((r for r in terminal["inputs"]
+                            if r["operation_id"] == event["payload"].get("input_id")), None)
+            if request is None or request["state"] != event["type"][15:]:
+                raise IntegrityError("Terminal input event has no matching outcome")
+    elif "terminal_id" in event["payload"] or "input_id" in event["payload"]:
+        raise IntegrityError("Unexpected terminal event identity")
     resource_id = event["payload"].get("resource_id")
     process_states = {"process.admitted": "launching", "process.adopted": "running",
                       "process.running": "running", "process.stopping": "stopping",
@@ -69,6 +83,39 @@ def _operation_state(root):
     return "succeeded" if root["exit_code"] == 0 and root["reason_code"] is None else "failed"
 
 
+def _validate_terminal(state):
+    terminal = state.get("terminal")
+    if terminal is None:
+        return
+    records = [r for r in state["process_resources"] if r["purpose"] == "terminal_fixture"]
+    root = records[0] if len(records) == 1 else None
+    if (len(records) > 1 or (terminal["process_resource_id"] is None) != (root is None) or
+            (root is not None and root["resource_id"] != terminal["process_resource_id"]) or
+            (terminal["state"] == "pending" and root is not None) or
+            (terminal["state"] in ("launching", "open") and root is None)):
+        raise IntegrityError("Terminal identity has no matching process resource")
+    inputs = terminal["inputs"]
+    if len({r["operation_id"] for r in inputs}) != len(inputs) or sum(r["byte_length"] for r in inputs) > 65536:
+        raise IntegrityError("Terminal input history exceeds its identity or byte bounds")
+    pending = [r for r in inputs if r["state"] in ("queued", "dispatching")]
+    if (len(pending) > 16 or sum(r["byte_length"] for r in pending) > 32768 or
+            sum(r["state"] == "dispatching" for r in inputs) > 1 or
+            (terminal["state"] in ("closed", "unknown") and pending)):
+        raise IntegrityError("Terminal input queue contradicts its terminal state")
+    for request in inputs:
+        try:
+            data = decode_input(request["data_base64"])
+        except InvalidSnapshot as exc:
+            raise IntegrityError("Invalid recorded terminal bytes") from exc
+        status, count, size = request["state"], request["accepted_bytes"], request["byte_length"]
+        if (len(data) != size or request["owner_generation"] != state["owner_generation"] or
+                (status in ("queued", "rejected") and count != 0) or
+                (status == "written" and count != size) or
+                (status == "partial" and (count is None or not 0 < count < size)) or
+                (status in ("dispatching", "unknown") and count is not None)):
+            raise IntegrityError("Terminal input bytes, ownership or write outcome differ")
+
+
 def project_checkpoint(checkpoint, state):
     """Project already integrity-checked bytes from one read transaction."""
     try:
@@ -77,6 +124,7 @@ def project_checkpoint(checkpoint, state):
         raise IntegrityError("Invalid diagnostic projection source") from exc
     if not _source_validator().is_valid(state):
         raise IntegrityError("Invalid diagnostic projection source")
+    _validate_terminal(state)
     scope = state["execution_scope"]
     expected_tracking = "linux_subreaper" if scope["mode"] == "linux_subreaper" else "direct_children"
     records = state["process_resources"]
@@ -132,7 +180,8 @@ def project_checkpoint(checkpoint, state):
             continue
         operations.append({
             "operation_id": resource["operation_id"], "root_resource_id": root["resource_id"],
-            "tool_name": {"fixture": "diagnostic.counter", "workspace_git": "diagnostic.git"}[root["purpose"]],
+            "tool_name": {"fixture": "diagnostic.counter", "workspace_git": "diagnostic.git",
+                          "terminal_fixture": "diagnostic.terminal"}[root["purpose"]],
             "codec_version": 1, "origin_model_epoch": 0,
             "owner_ref": root["owner_token"], "owner_generation": root["owner_generation"],
             "state": _operation_state(root), "outcome_scope": "root_process",
@@ -151,6 +200,8 @@ def project_checkpoint(checkpoint, state):
         "process_tracking": state["process_tracking"],
         "execution_scope": state["execution_scope"], "operations": operations, "resources": resources,
     }
+    if "terminal" in state:
+        projection["terminal"] = state["terminal"]
     if not projection_validator().is_valid(projection):
         raise IntegrityError("Invalid diagnostic execution projection")
     return projection

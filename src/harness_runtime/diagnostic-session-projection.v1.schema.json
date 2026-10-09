@@ -48,9 +48,39 @@
       }
     },
     "operations": { "type": "array", "items": { "$ref": "#/$defs/operation" } },
-    "resources": { "type": "array", "items": { "$ref": "#/$defs/resource" } }
+    "resources": { "type": "array", "items": { "$ref": "#/$defs/resource" } },
+    "terminal": { "$ref": "#/$defs/terminal" }
   },
   "$defs": {
+    "terminal": {
+      "type": "object", "additionalProperties": false,
+      "required": ["terminal_id", "state", "process_resource_id", "eof", "reason_code", "inputs"],
+      "properties": {
+        "terminal_id": { "type": "string", "pattern": "^[a-z]+-[0-9a-f]{32}$" },
+        "state": { "enum": ["pending", "launching", "open", "closed", "unknown"] },
+        "process_resource_id": { "oneOf": [{ "type": "string", "pattern": "^[a-z]+-[0-9a-f]{32}$" }, { "type": "null" }] },
+        "eof": { "type": "boolean" },
+        "reason_code": { "type": ["string", "null"], "minLength": 1 },
+        "inputs": { "type": "array", "maxItems": 64, "items": { "$ref": "#/$defs/terminalInput" } }
+      }
+    },
+    "terminalInput": {
+      "type": "object", "additionalProperties": false,
+      "required": ["operation_id", "origin", "data_base64", "byte_length", "owner_generation", "state", "accepted_bytes", "reason_code", "created_at", "updated_at", "expires_at"],
+      "properties": {
+        "operation_id": { "type": "string", "pattern": "^[a-z]+-[0-9a-f]{32}$" },
+        "origin": { "const": "user" },
+        "data_base64": { "type": "string", "maxLength": 5464, "contentEncoding": "base64" },
+        "byte_length": { "type": "integer", "minimum": 1, "maximum": 4096 },
+        "owner_generation": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "state": { "enum": ["queued", "dispatching", "written", "partial", "rejected", "unknown"] },
+        "accepted_bytes": { "type": ["integer", "null"], "minimum": 0, "maximum": 4096 },
+        "reason_code": { "type": ["string", "null"], "minLength": 1 },
+        "created_at": { "type": "string", "format": "date-time" },
+        "updated_at": { "type": "string", "format": "date-time" },
+        "expires_at": { "type": "string", "format": "date-time" }
+      }
+    },
     "id": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$" },
     "positiveCounter": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
     "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
@@ -63,7 +93,7 @@
       "properties": {
         "operation_id": { "$ref": "#/$defs/id" },
         "root_resource_id": { "$ref": "#/$defs/id" },
-        "tool_name": { "enum": ["diagnostic.counter", "diagnostic.git"] },
+        "tool_name": { "enum": ["diagnostic.counter", "diagnostic.git", "diagnostic.terminal"] },
         "codec_version": { "const": 1 },
         "origin_model_epoch": { "const": 0 },
         "owner_ref": { "type": "string", "minLength": 1 },
@@ -103,7 +133,7 @@
           "required": ["scope", "purpose", "origin_resource_id", "command_digest", "observed_state", "pid", "exit_code", "reason_code", "created_at", "updated_at"],
           "properties": {
             "scope": { "enum": ["direct_child", "adopted_child"] },
-            "purpose": { "enum": ["fixture", "workspace_git", "descendant"] },
+            "purpose": { "enum": ["fixture", "workspace_git", "descendant", "terminal_fixture"] },
             "origin_resource_id": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
             "command_digest": { "oneOf": [{ "$ref": "#/$defs/digest" }, { "type": "null" }] },
             "observed_state": { "enum": ["launching", "running", "stopping", "exited", "not_started", "unknown"] },

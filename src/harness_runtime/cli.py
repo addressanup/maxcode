@@ -19,6 +19,8 @@ from .git_workspace import GitInterrupted, Git, Workspaces, WorkspaceError, Work
 from .linux_scope import ScopeUnavailable, capability as linux_scope_capability, require_available
 from .service import run_service, service_status
 from .store import RUNTIME_FORMAT, TERMINAL, fixture_config, validate_max_active
+from .terminal_state import (TerminalUnavailable, capability as terminal_capability, decode_input,
+                             require_available as require_terminal, terminal_config)
 
 
 class Parser(argparse.ArgumentParser):
@@ -35,9 +37,10 @@ def parser():
     sub = root.add_subparsers(dest="command", required=True, parser_class=Parser)
     run = sub.add_parser("run", help="Submit a fixed diagnostic process",
                          epilog="Example: harness run --fixture counter --steps 50 --idempotency-key demo-2")
-    run.add_argument("--fixture", choices=["counter"], required=True)
+    run.add_argument("--fixture", choices=["counter", "terminal"], required=True)
     run.add_argument("--steps", type=int, default=10)
     run.add_argument("--interval-ms", type=int, default=100)
+    run.add_argument("--lifetime-seconds", type=int, default=30, help="Terminal fixture lifetime, 1–60 seconds")
     run.add_argument("--output-limit", type=int, default=65536, help="Retain the first N output bytes")
     run.add_argument("--idempotency-key", required=True)
     run.add_argument("--enqueue", action="store_true", help="Submit without client dispatch; a running service may start it")
@@ -62,6 +65,14 @@ def parser():
     cancel.add_argument("task_id")
     cancel.add_argument("--idempotency-key", required=True)
     cancel.add_argument("--wait-seconds", type=int, default=0)
+    terminal_input = sub.add_parser("input", help="Queue explicit bounded user bytes for a diagnostic terminal",
+                                    epilog="Read run, terminal and owner generation from status; input never reads stdin.")
+    terminal_input.add_argument("task_id")
+    terminal_input.add_argument("--run-id", required=True)
+    terminal_input.add_argument("--terminal-id", required=True)
+    terminal_input.add_argument("--owner-generation", type=int, required=True)
+    terminal_input.add_argument("--data-base64", required=True, help="Canonical base64 for 1–4096 bytes")
+    terminal_input.add_argument("--idempotency-key", required=True)
     diff = sub.add_parser("diff", help="Inspect tracked changes against the recorded workspace base",
                           epilog="Example: harness diff TASK_ID")
     diff.add_argument("task_id")
@@ -96,11 +107,15 @@ def _wait(runtime, task_id, seconds):
 
 
 def _replay(runtime, task_id, cursor=None, output_cursor=None):
+    if output_cursor is None:
+        snapshot = runtime.store.get(task_id)
+        output_cursor = {"stream": "fixture_output", "task_id": task_id, "offset": 0}
+        if "terminal" in snapshot:
+            output_cursor.update(stream="terminal_output", terminal_id=snapshot["terminal"]["terminal_id"])
     return {
         "control": runtime.store.events_after(task_id, cursor if cursor is not None else {
             "stream": "task_control", "task_id": task_id, "sequence": 0}),
-        "output": runtime.store.output_after(task_id, output_cursor if output_cursor is not None else {
-            "stream": "fixture_output", "task_id": task_id, "offset": 0}),
+        "output": runtime.store.output_after(task_id, output_cursor),
     }
 
 
@@ -111,6 +126,7 @@ def dispatch(args):
     command = args.command
     if command == "doctor":
         linux_scope = linux_scope_capability()
+        terminal = terminal_capability()
         try:
             git = {"available": True, "version": Git().version,
                    "error_code": None}
@@ -120,11 +136,12 @@ def dispatch(args):
             "version": VERSION, "platform": platform.system(), "python": platform.python_version(),
             "sqlite": sqlite3.sqlite_version, "database_format": DATABASE_VERSION, "diagnostic_runtime_format": RUNTIME_FORMAT,
             "state_directory": str(state_directory(args.state_dir)), "remote_listener": False,
-            "git": git, "linux_subreaper": linux_scope,
+            "git": git, "linux_subreaper": linux_scope, "terminal": terminal,
             "capabilities": {"counter_fixture": True, "durable_submission": True,
                              "task_control_replay": True, "bounded_output_replay": True,
                              "owned_fixture_cancellation": True, "supervisor_loss_detection": True,
-                             "coding_agents": False, "model_calls": False, "pty": False,
+                             "coding_agents": False, "model_calls": False, "pty": terminal["available"],
+                             "terminal_fixture": terminal["available"], "bounded_terminal_input": terminal["available"],
                              "security_isolation": False, "credential_store": False,
                              "approval_enforcement": False, "git_workspaces": git["available"],
                              "workspace_diff": git["available"], "workspace_cleanup": False,
@@ -139,6 +156,10 @@ def dispatch(args):
         require_available()
     if command == "service" and args.service_command == "run":
         validate_max_active(args.max_active)
+    if command == "run" and args.fixture == "terminal":
+        require_terminal()
+    if command == "input":
+        decode_input(args.data_base64)
     runtime = Runtime(args.state_dir)
     if command == "service":
         result = run_service(runtime, args.max_active) if args.service_command == "run" else service_status(runtime)
@@ -154,7 +175,8 @@ def dispatch(args):
         return None, manager.diff(args.task_id) if command == "diff" else manager.inspect(args.task_id), 0
     receipt = None
     if command == "run":
-        config = fixture_config(args.steps, args.interval_ms, args.output_limit)
+        config = (terminal_config(args.lifetime_seconds, args.output_limit) if args.fixture == "terminal" else
+                  fixture_config(args.steps, args.interval_ms, args.output_limit))
         if args.base_revision and not args.repository:
             raise InvalidSnapshot("--base-revision requires --repository")
         request = workspace_request(args.repository, args.base_revision) if args.repository else None
@@ -169,6 +191,13 @@ def dispatch(args):
     if command == "cancel":
         runtime.status(task_id)
         receipt = runtime.store.cancel(task_id, idempotency_key=args.idempotency_key)
+    if command == "input":
+        # The store resolves identical retries before checking changed state.
+        # Observer reconciliation first records an owner loss conservatively.
+        runtime.status(task_id)
+        receipt = runtime.store.terminals.submit_input(
+            task_id, args.data_base64, run_id=args.run_id, terminal_id=args.terminal_id,
+            expected_generation=args.owner_generation, idempotency_key=args.idempotency_key)
     result = {}
     if receipt:
         result["receipt"] = receipt
@@ -197,7 +226,7 @@ def main(argv=None):
         response = {"schema_version": 1, "command": command, "operation_id": operation_id,
                     "result": result, "error": None}
     except (StateError, OSError, KeyboardInterrupt) as exc:
-        if isinstance(exc, (IncompatibleStore, WorkspaceUnsupported, ScopeUnavailable)):
+        if isinstance(exc, (IncompatibleStore, WorkspaceUnsupported, ScopeUnavailable, TerminalUnavailable)):
             code = 8
         elif isinstance(exc, GitInterrupted):
             code = 7

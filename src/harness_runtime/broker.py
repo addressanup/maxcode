@@ -122,6 +122,16 @@ class _ProcessBroker:
         self._require_owner()
         return self._owner.stop_reason()
 
+    def poll_io(self):
+        """Optional nonblocking owner I/O before each stop/admission decision."""
+
+    def read_output(self, fd, size):
+        return os.read(fd, size)
+
+    def exit_reason(self):
+        """Transport-specific failure evidence required before recording exit."""
+        return None
+
     def signal(self, resource_id, sig, *, emergency=False):
         self._require_resource(resource_id)
         if emergency:

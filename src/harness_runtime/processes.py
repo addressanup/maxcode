@@ -175,6 +175,8 @@ def run_process(argv, *, cwd, env, timeout, output_limit=None, owner=None,
                 code = process.poll()
                 if code is not None and reaped_at is None:
                     reaped_at = now
+                if broker:
+                    broker.poll_io()
                 if stop_reason is None:
                     stop_reason = current_stop_reason()
                     if stop_reason is None and code is None and now >= deadline:
@@ -188,7 +190,7 @@ def run_process(argv, *, cwd, env, timeout, output_limit=None, owner=None,
                     stop_child(signal.SIGKILL)
                     kill_at = time.monotonic()
                 for key, _ in selector.select(POLL_SECONDS):
-                    data = os.read(key.fd, 65536)
+                    data = broker.read_output(key.fd, 65536) if broker else os.read(key.fd, 65536)
                     if not data:
                         selector.unregister(key.fileobj)
                     elif on_output:
@@ -203,6 +205,8 @@ def run_process(argv, *, cwd, env, timeout, output_limit=None, owner=None,
                 code = process.poll()
                 if code is not None and reaped_at is None:
                     reaped_at = time.monotonic()
+                if code is not None and broker:
+                    stop_reason = stop_reason or broker.exit_reason()
                 if code is not None and scope is not None and not scope_drained:
                     try:
                         scope_drained = scope.step(resource_id)

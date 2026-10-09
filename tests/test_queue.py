@@ -135,7 +135,7 @@ class QueueStoreTests(unittest.TestCase):
         self.assertEqual(reopened.submit(config, idempotency_key="old"), receipt)
         self.assertEqual(reopened.configure_queue(1)["available"], 0)
         with reopened.database._transaction() as db:
-            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 6)
+            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 7)
             self.assertEqual(db.execute("SELECT receipt FROM runtime_requests WHERE key = 'old'").fetchone()[0], receipt_bytes)
 
     def test_migration_fault_rolls_back_new_objects_and_version(self):

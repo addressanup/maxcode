@@ -17,11 +17,12 @@ from harness_state import (Artifact, Conflict, IdempotencyConflict, Incompatible
 from harness_state.validation import canonical_json
 from .git_workspace import workspace_request as normalize_workspace_request
 from .session_projection import project_checkpoint, validate_checkpoint_event
+from .terminal_state import Terminals, new_terminal, settle_terminal, terminal_config
 
 ACTIVE = frozenset(("starting", "running", "stopping"))
 TERMINAL = frozenset(("finished", "failed", "cancelled", "interrupted"))
 PROCESS_FINAL = frozenset(("exited", "not_started", "unknown"))
-RUNTIME_FORMAT = 6
+RUNTIME_FORMAT = 7
 SESSION_COLUMN = "session_id TEXT REFERENCES sessions(session_id) DEFERRABLE INITIALLY DEFERRED"
 SESSION_DDL = (
     "CREATE UNIQUE INDEX runtime_session_identity ON runtime_tasks (session_id)",
@@ -45,7 +46,7 @@ QUEUE_DDL = (
 )
 DDL = (
     "CREATE TABLE runtime_format (version INTEGER NOT NULL)",
-    "INSERT INTO runtime_format VALUES (6)",
+    "INSERT INTO runtime_format VALUES (7)",
     """CREATE TABLE runtime_tasks (
         task_id TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE,
         launch_id TEXT NOT NULL UNIQUE, config TEXT NOT NULL,
@@ -57,7 +58,7 @@ DDL = (
         process_tracking TEXT NOT NULL DEFAULT 'direct_children',
         process_resources TEXT NOT NULL DEFAULT '[]',
         execution_scope TEXT NOT NULL DEFAULT '{"mode":"direct_child","state":"untracked","reason_code":null}',
-        %s
+        %s, terminal TEXT
     )""" % SESSION_COLUMN,
     """CREATE TABLE runtime_events (
         task_id TEXT NOT NULL REFERENCES runtime_tasks(task_id),
@@ -101,6 +102,7 @@ class TaskStore:
     def __init__(self, path):
         # Same logical database and transaction implementation as canonical state.
         self.database = SessionStore(path)
+        self.terminals = Terminals(self)
         with self.database._transaction(write=True) as db:
             names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "runtime_format" not in names:
@@ -133,7 +135,10 @@ class TaskStore:
                     db.execute("ALTER TABLE runtime_tasks ADD COLUMN " + SESSION_COLUMN)
                     for statement in SESSION_DDL:
                         db.execute(statement)
-                    db.execute("UPDATE runtime_format SET version = 6")
+                    versions = [6]
+                if versions == [6]:
+                    db.execute("ALTER TABLE runtime_tasks ADD COLUMN terminal TEXT")
+                    db.execute("UPDATE runtime_format SET version = 7")
                 elif versions != [RUNTIME_FORMAT]:
                     raise IncompatibleStore("Unsupported diagnostic runtime format")
 
@@ -152,11 +157,12 @@ class TaskStore:
         actions = ["status", "attach"]
         if state in ACTIVE or state == "queued":
             actions.append("cancel")
-        return {
+        snapshot = {
             "task_id": row["task_id"], "run_id": row["run_id"], "launch_id": row["launch_id"],
             "session": ({"session_id": row["session_id"], "state_version": row["version"]}
                         if row["session_id"] is not None else None),
-            "kind": "diagnostic", "execution_profile": "trusted_counter_fixture",
+            "kind": "diagnostic", "execution_profile": ("trusted_terminal_fixture" if row["terminal"]
+                                                          else "trusted_counter_fixture"),
             "task_state": task_state, "run_state": state,
             "verification_state": "unchecked", "acceptance_state": "unaccepted",
             "state_version": row["version"], "config": json.loads(row["config"]),
@@ -173,8 +179,11 @@ class TaskStore:
             "output": {"retained_bytes": len(row["output"]), "observed_bytes": row["output_total"],
                        "truncated": row["output_total"] > len(row["output"])},
         }
+        if row["terminal"] is not None:
+            snapshot["terminal"] = json.loads(row["terminal"])
+        return snapshot
 
-    def _event(self, db, task_id, kind, resource_id=None):
+    def _event(self, db, task_id, kind, resource_id=None, *, terminal_id=None, input_id=None):
         row = self._row(db, task_id)
         sequence = row["sequence"] + 1
         timestamp = _now()
@@ -187,6 +196,10 @@ class TaskStore:
                              "reason_code": row["reason"]}}
         if resource_id is not None:
             event["payload"]["resource_id"] = resource_id
+        if terminal_id is not None:
+            event["payload"]["terminal_id"] = terminal_id
+        if input_id is not None:
+            event["payload"]["input_id"] = input_id
         if row["session_id"] is not None:
             event["payload"]["session"] = {"session_id": row["session_id"], "state_version": row["version"]}
         db.execute("INSERT INTO runtime_events VALUES (?, ?, ?)",
@@ -210,6 +223,9 @@ class TaskStore:
 
     def _transition(self, db, task_id, state, reason, kind, **fields):
         # Column names originate only from this module, never a request.
+        row = self._row(db, task_id)
+        if row["terminal"] is not None and state in TERMINAL | {"stopping"}:
+            fields["terminal"] = settle_terminal(json.loads(fields.get("terminal", row["terminal"])), state, reason)
         fields.update(state=state, reason=reason)
         db.execute("UPDATE runtime_tasks SET version = version + 1, " +
                    ", ".join(name + " = ?" for name in fields) + " WHERE task_id = ?",
@@ -235,9 +251,14 @@ class TaskStore:
         return receipt
 
     def submit(self, config, *, idempotency_key, workspace_request=None, process_scope="direct_child"):
-        if type(config) is not dict or set(config) != {"fixture", "steps", "interval_ms", "output_limit"}:
-            raise InvalidSnapshot("Expected a counter fixture configuration")
-        validated = fixture_config(config["steps"], config["interval_ms"], config["output_limit"])
+        if type(config) is not dict:
+            raise InvalidSnapshot("Expected a diagnostic fixture configuration")
+        if config.get("fixture") == "terminal" and set(config) == {"fixture", "lifetime_seconds", "output_limit"}:
+            validated = terminal_config(config["lifetime_seconds"], config["output_limit"])
+        elif set(config) == {"fixture", "steps", "interval_ms", "output_limit"}:
+            validated = fixture_config(config["steps"], config["interval_ms"], config["output_limit"])
+        else:
+            raise InvalidSnapshot("Expected a diagnostic fixture configuration")
         if config != validated:
             raise InvalidSnapshot("Unsupported diagnostic fixture")
         request = {"operation": "submit", "config": config}
@@ -262,13 +283,14 @@ class TaskStore:
                 "plan": None, "identity": None, "error_code": None, "error_message": None})
             db.execute("""INSERT INTO runtime_tasks
                 (task_id, run_id, launch_id, config, state, version, sequence, reason, created_at, updated_at,
-                 workspace, process_tracking, execution_scope, session_id)
-                VALUES (?, ?, ?, ?, 'queued', 1, 0, 'pending_fixture_start', ?, ?, ?, ?, ?, ?)""",
+                 workspace, process_tracking, execution_scope, session_id, terminal)
+                VALUES (?, ?, ?, ?, 'queued', 1, 0, 'pending_fixture_start', ?, ?, ?, ?, ?, ?, ?)""",
                        (task_id, run_id, launch_id, canonical_json(config), now, now, workspace,
                         "linux_subreaper" if process_scope == "linux_subreaper" else "direct_children",
                         canonical_json({"mode": process_scope,
                                         "state": "pending" if process_scope == "linux_subreaper" else "untracked",
-                                        "reason_code": None}), session_id))
+                                        "reason_code": None}), session_id,
+                        canonical_json(new_terminal()) if config["fixture"] == "terminal" else None))
             self._event(db, task_id, "task.submitted")
             return self._receipt(db, idempotency_key, digest, self._snapshot(self._row(db, task_id)))
 
@@ -437,9 +459,18 @@ class TaskStore:
                 raise Conflict("A process is already recorded for this launch")
             # A cancellation committed during Popen remains stopping.
             state = "stopping" if row["state"] == "stopping" else "running"
+            fields = {}
+            if row["terminal"] is not None:
+                terminal = json.loads(row["terminal"])
+                resource = next((r for r in json.loads(row["process_resources"])
+                                 if r["resource_id"] == terminal["process_resource_id"]), None)
+                if terminal["state"] != "launching" or resource is None or resource["pid"] != process_pid:
+                    raise Conflict("Terminal readiness has no matching launch")
+                terminal["state"] = "open"
+                fields["terminal"] = canonical_json(terminal)
             return self._transition(db, task_id, state,
                                     "cancellation_requested" if state == "stopping" else "fixture_running",
-                                    "run.started", process_pid=process_pid)
+                                    "run.started", process_pid=process_pid, **fields)
 
     def _owned(self, db, task_id, owner, *, expected_generation=None):
         if expected_generation is not None:
@@ -483,7 +514,7 @@ class TaskStore:
             return self._transition(db, task_id, "failed", "linux_scope_unavailable", "run.failed")
 
     def process_admit(self, task_id, owner, purpose, command_digest, *, expected_generation=None):
-        if (purpose not in ("fixture", "workspace_git") or type(command_digest) is not str or
+        if (purpose not in ("fixture", "workspace_git", "terminal_fixture") or type(command_digest) is not str or
                 not re.fullmatch(r"[0-9a-f]{64}", command_digest)):
             raise InvalidSnapshot("Expected a supported process purpose and command digest")
         with self.database._transaction(write=True) as db:
@@ -501,6 +532,16 @@ class TaskStore:
                         "owner_generation": row["owner_generation"], "purpose": purpose,
                         "command_digest": command_digest, "state": "launching", "pid": None,
                         "exit_code": None, "reason_code": None, "created_at": _now(), "updated_at": _now()}
+            if purpose in ("fixture", "terminal_fixture"):
+                if (row["terminal"] is not None) != (purpose == "terminal_fixture"):
+                    raise Conflict("Fixture purpose differs from the submitted profile")
+                if row["terminal"] is not None:
+                    terminal = json.loads(row["terminal"])
+                    if terminal["state"] != "pending" or terminal["process_resource_id"] is not None:
+                        raise Conflict("A terminal launch cannot be repeated")
+                    terminal.update(state="launching", process_resource_id=resource["resource_id"])
+                    db.execute("UPDATE runtime_tasks SET terminal = ? WHERE task_id = ?",
+                               (canonical_json(terminal), task_id))
             resources.append(resource)
             self._process_write(db, task_id, resources, resource, "process.admitted")
             return resource["resource_id"]
@@ -716,10 +757,12 @@ class TaskStore:
         _integer(cursor[counter], 0, 2**53 - 1, "Cursor")
 
     def output_after(self, task_id, cursor, limit=65536):
-        self._cursor(cursor, task_id, "fixture_output", "offset")
         _integer(limit, 1, 65536, "Output page size")
         with self.database._transaction() as db:
             row = self._row(db, task_id)
+            if row["terminal"] is not None:
+                return self.terminals.output_after(task_id, cursor, limit)
+            self._cursor(cursor, task_id, "fixture_output", "offset")
             offset = cursor["offset"]
             if offset > len(row["output"]):
                 raise Conflict("Output cursor is ahead of retained output")

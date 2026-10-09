@@ -18,7 +18,8 @@
         null,
         "diff",
         "workspace",
-        "service"
+        "service",
+        "input"
       ]
     },
     "operation_id": {
@@ -157,7 +158,10 @@
           "const": "diagnostic"
         },
         "execution_profile": {
-          "const": "trusted_counter_fixture"
+          "enum": [
+            "trusted_counter_fixture",
+            "trusted_terminal_fixture"
+          ]
         },
         "task_state": {
           "enum": [
@@ -192,34 +196,62 @@
           "minimum": 1
         },
         "config": {
-          "type": "object",
-          "properties": {
-            "fixture": {
-              "const": "counter"
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "fixture": {
+                  "const": "counter"
+                },
+                "steps": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000
+                },
+                "interval_ms": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1000
+                },
+                "output_limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1048576
+                }
+              },
+              "required": [
+                "fixture",
+                "steps",
+                "interval_ms",
+                "output_limit"
+              ],
+              "additionalProperties": false
             },
-            "steps": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 1000
-            },
-            "interval_ms": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 1000
-            },
-            "output_limit": {
-              "type": "integer",
-              "minimum": 1,
-              "maximum": 1048576
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "fixture",
+                "lifetime_seconds",
+                "output_limit"
+              ],
+              "properties": {
+                "fixture": {
+                  "const": "terminal"
+                },
+                "lifetime_seconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 60
+                },
+                "output_limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1048576
+                }
+              }
             }
-          },
-          "required": [
-            "fixture",
-            "steps",
-            "interval_ms",
-            "output_limit"
-          ],
-          "additionalProperties": false
+          ]
         },
         "owner_token": {
           "type": [
@@ -332,6 +364,9 @@
               "type": "null"
             }
           ]
+        },
+        "terminal": {
+          "$ref": "#/$defs/terminal"
         }
       },
       "required": [
@@ -357,7 +392,44 @@
         "cursor",
         "output"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "config": {
+                "properties": {
+                  "fixture": {
+                    "const": "terminal"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "terminal"
+            ],
+            "properties": {
+              "execution_profile": {
+                "const": "trusted_terminal_fixture"
+              }
+            }
+          },
+          "else": {
+            "not": {
+              "required": [
+                "terminal"
+              ]
+            },
+            "properties": {
+              "execution_profile": {
+                "const": "trusted_counter_fixture"
+              }
+            }
+          }
+        }
+      ]
     },
     "event": {
       "type": "object",
@@ -419,6 +491,14 @@
             },
             "session": {
               "$ref": "#/$defs/sessionRef"
+            },
+            "terminal_id": {
+              "type": "string",
+              "pattern": "^[a-z]+-[0-9a-f]{32}$"
+            },
+            "input_id": {
+              "type": "string",
+              "pattern": "^[a-z]+-[0-9a-f]{32}$"
             }
           },
           "required": [
@@ -469,45 +549,115 @@
           "additionalProperties": false
         },
         "output": {
-          "type": "object",
-          "properties": {
-            "encoding": {
-              "const": "base64"
+          "oneOf": [
+            {
+              "type": "object",
+              "properties": {
+                "encoding": {
+                  "const": "base64"
+                },
+                "data": {
+                  "type": "string",
+                  "contentEncoding": "base64"
+                },
+                "cursor": {
+                  "$ref": "#/$defs/outputCursor"
+                },
+                "has_more": {
+                  "type": "boolean"
+                },
+                "retained_bytes": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "observed_bytes": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "truncated": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "encoding",
+                "data",
+                "cursor",
+                "has_more",
+                "retained_bytes",
+                "observed_bytes",
+                "truncated"
+              ],
+              "additionalProperties": false
             },
-            "data": {
-              "type": "string",
-              "contentEncoding": "base64"
-            },
-            "cursor": {
-              "$ref": "#/$defs/outputCursor"
-            },
-            "has_more": {
-              "type": "boolean"
-            },
-            "retained_bytes": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-            },
-            "observed_bytes": {
-              "type": "integer",
-              "minimum": 0,
-              "maximum": 9007199254740991
-            },
-            "truncated": {
-              "type": "boolean"
+            {
+              "type": "object",
+              "properties": {
+                "encoding": {
+                  "const": "base64"
+                },
+                "data": {
+                  "type": "string",
+                  "contentEncoding": "base64"
+                },
+                "cursor": {
+                  "$ref": "#/$defs/terminalOutputCursor"
+                },
+                "has_more": {
+                  "type": "boolean"
+                },
+                "retained_bytes": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "observed_bytes": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
+                "truncated": {
+                  "type": "boolean"
+                },
+                "gaps": {
+                  "type": "array",
+                  "maxItems": 1,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "start",
+                      "end"
+                    ],
+                    "properties": {
+                      "start": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "end": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    }
+                  }
+                }
+              },
+              "required": [
+                "encoding",
+                "data",
+                "cursor",
+                "has_more",
+                "retained_bytes",
+                "observed_bytes",
+                "truncated",
+                "gaps"
+              ],
+              "additionalProperties": false
             }
-          },
-          "required": [
-            "encoding",
-            "data",
-            "cursor",
-            "has_more",
-            "retained_bytes",
-            "observed_bytes",
-            "truncated"
-          ],
-          "additionalProperties": false
+          ]
         }
       },
       "required": [
@@ -616,7 +766,8 @@
             "diagnostic_runtime_format": {
               "enum": [
                 5,
-                6
+                6,
+                7
               ]
             },
             "state_directory": {
@@ -679,6 +830,29 @@
                 "message"
               ],
               "additionalProperties": false
+            },
+            "terminal": {
+              "type": "object",
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "reason_code": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "available",
+                "reason_code",
+                "message"
+              ],
+              "additionalProperties": false
             }
           },
           "required": [
@@ -692,7 +866,8 @@
             "remote_listener",
             "capabilities",
             "git",
-            "linux_subreaper"
+            "linux_subreaper",
+            "terminal"
           ],
           "additionalProperties": false
         },
@@ -1052,7 +1227,8 @@
           "enum": [
             "fixture",
             "workspace_git",
-            "descendant"
+            "descendant",
+            "terminal_fixture"
           ]
         },
         "command_digest": {
@@ -1224,7 +1400,8 @@
               "purpose": {
                 "enum": [
                   "fixture",
-                  "workspace_git"
+                  "workspace_git",
+                  "terminal_fixture"
                 ]
               },
               "command_digest": {
@@ -1395,6 +1572,167 @@
         "state_version": {
           "type": "integer",
           "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "terminalInput": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "operation_id",
+        "origin",
+        "data_base64",
+        "byte_length",
+        "owner_generation",
+        "state",
+        "accepted_bytes",
+        "reason_code",
+        "created_at",
+        "updated_at",
+        "expires_at"
+      ],
+      "properties": {
+        "operation_id": {
+          "type": "string",
+          "pattern": "^[a-z]+-[0-9a-f]{32}$"
+        },
+        "origin": {
+          "const": "user"
+        },
+        "data_base64": {
+          "type": "string",
+          "maxLength": 5464,
+          "contentEncoding": "base64"
+        },
+        "byte_length": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "owner_generation": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "state": {
+          "enum": [
+            "queued",
+            "dispatching",
+            "written",
+            "partial",
+            "rejected",
+            "unknown"
+          ]
+        },
+        "accepted_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 4096
+        },
+        "reason_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expires_at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      }
+    },
+    "terminal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "terminal_id",
+        "state",
+        "process_resource_id",
+        "eof",
+        "reason_code",
+        "inputs"
+      ],
+      "properties": {
+        "terminal_id": {
+          "type": "string",
+          "pattern": "^[a-z]+-[0-9a-f]{32}$"
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "launching",
+            "open",
+            "closed",
+            "unknown"
+          ]
+        },
+        "process_resource_id": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-z]+-[0-9a-f]{32}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "eof": {
+          "type": "boolean"
+        },
+        "reason_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "inputs": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/terminalInput"
+          }
+        }
+      }
+    },
+    "terminalOutputCursor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stream",
+        "task_id",
+        "terminal_id",
+        "offset"
+      ],
+      "properties": {
+        "stream": {
+          "const": "terminal_output"
+        },
+        "task_id": {
+          "type": "string",
+          "pattern": "^[a-z]+-[0-9a-f]{32}$"
+        },
+        "terminal_id": {
+          "type": "string",
+          "pattern": "^[a-z]+-[0-9a-f]{32}$"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
           "maximum": 9007199254740991
         }
       }

@@ -197,3 +197,21 @@ the previously verified constrained wheel. F3's platform decision is complete,
 but durable terminal/input/replay and actual runtime/client integration remain
 next. Installed services, release profiles and the complete Foundation gate
 remain separate work.
+
+The subsequent [durable diagnostic PTY/input slice](../artifacts/changes/durable-pty.md#verification)
+passes all 308 Linux tests in 186.612 seconds. The full native macOS suite passes
+269 with 39 Linux-specific skips (308 total) in 82.438 seconds. All 28 new terminal
+tests pass on Linux; Mac runs the 24 applicable cases. The tests include real
+client/dispatcher reconnect, binary input, gaps, cancellation and interrupt,
+partial/backpressure writes, stale ownership, failed commits, additive format-7
+migration and historical projection validation. Seventeen native crash boundaries,
+eight additional Linux scope cases and two descendant-adoption crash cases retain
+unknown outcomes without replay. A real Linux PTY descendant is adopted and drained.
+Constrained installs, dependency checks, Ruff, mypy (21 modules), demo, installed
+Mac capability checks and documentation checks pass. Canonical comparison confirms
+the tested Linux image matches all 55 current source/test/schema/config files.
+Solo self-review repaired the helper-exit/readiness race before the final suites.
+Runtime format 7 adds optional terminal/input state; canonical database format 2
+and old counter history remain unchanged. Broader F3 integration qualification is
+next; installed services, native Xcode, hosted CI and the complete Foundation gate
+remain separate work.

@@ -47,9 +47,12 @@ have no canonical checkpoint. A binding cannot replace an existing session,
 transfer execution ownership or change uncertain capacity. Projections preserve
 `legacy_untracked` where older runs have no resource inventory. Sequential-run
 support, schema conversion and diagnostic-to-model activation remain unsupported.
-Database format 2/runtime format 6 require stopped runtime processes and a
+Database format 2/runtime format 7 require stopped runtime processes and a
 consistent pre-upgrade backup for rollback past that format boundary; explicit
-binding adds no further database format change.
+binding added no format change. Runtime format 7 extends format 6 with optional
+terminal/input state, preserving counter histories. Diagnostic projections now
+include that terminal descriptor, process-resource relationship and exact user
+input bytes/outcomes at the checkpoint; the resource list remains process-only.
 
 An operation is an identified requested action. A tool operation belongs to the execution ledger. A model switch is a control operation with a separate lifecycle; `swap` and `swap_id` are v1 wire names for that same model-switch concept. An unqualified profile in the switch protocol means a model profile, not an execution or permission profile.
 
@@ -135,9 +138,13 @@ completes F2 for the single-run diagnostic scope. F3's
 [diagnostic PTY platform/service contract](artifacts/changes/pty-platform-contract.md)
 now selects and probes native launch on explicit Mac/Linux test profiles while
 retaining foreground dispatch. The Mac probe confirms that terminal EOF can
-precede descendant completion; scope evidence stays separate. Runtime PTY
-integration, general file/API resources and any positive recovery codec require
-their own implementation and qualification before being admitted.
+precede descendant completion; scope evidence stays separate. The
+[durable PTY slice](artifacts/changes/durable-pty.md) now binds the live master to
+the original run lease and owner generation, records bounded user input before
+one write, and replays output with explicit gaps. Owner loss never recovers a
+terminal or repeats unknown input. Broader F3 integration qualification is next;
+general file/API resources and any positive recovery codec require their own
+implementation and qualification before being admitted.
 Before broadening execution, select and
 test native filesystem/network restrictions, credential and control-state
 separation, descendant termination, and mandatory resource limits. Include a

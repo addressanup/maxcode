@@ -61,7 +61,7 @@ To keep the demo database, use `--database /absolute/path/demo.sqlite3`. The par
 
 ## Try the diagnostic runtime
 
-The installed `harness` command can run one fixed counter process on Linux or macOS. Its supervisor survives client exit while the host remains operational. The counter writes only deterministic output; it does not edit a repository, read project instructions, or inherit provider credentials.
+The installed `harness` command runs fixed diagnostic fixtures on Linux or macOS. Its supervisor survives client exit while the host remains operational. The counter writes deterministic output; the opt-in terminal fixture also accepts explicit user bytes. Neither edits a repository, reads project instructions, or inherits provider credentials.
 
 ```sh
 .venv/bin/harness doctor
@@ -86,6 +86,30 @@ Copy the returned `task_id` into the commands below. A new task needs a new idem
 Commands return one JSON response. `attach` returns retained events and base64 output after a finite wait; it is not an interactive terminal. Exit 10 means the wait expired without cancellation. A waited cancellation returns 5. A finished fixture returns 3 because verification and acceptance are unavailable; `status` remains a successful query with exit 0. Fixture execution never marks a task completed or accepted.
 
 State defaults to `$XDG_STATE_HOME/maxcode`, or `~/.local/state/maxcode`. The global `--state-dir PATH` option selects a private directory before the subcommand. Pending starts persist. Dispatch comes from `run`, `attach`, or the optional queue service below. Supervisor loss produces an interrupted run and never an automatic relaunch. See the [runtime boundary](docs/diagnostic-runtime.md) and [owned process handoff](docs/owned-processes.md) for ownership, cancellation, recovery limits, and verification evidence.
+
+To try a supervisor-owned PTY, submit the finite terminal fixture:
+
+```sh
+.venv/bin/harness run --fixture terminal --lifetime-seconds 30 --idempotency-key terminal-demo
+.venv/bin/harness status TASK_ID
+```
+
+Once `result.snapshot.run_state` is `running`, copy its `run_id`,
+`terminal.terminal_id` and `owner_generation` into this input request:
+
+```sh
+.venv/bin/harness input TASK_ID --run-id RUN_ID --terminal-id TERMINAL_ID --owner-generation GENERATION --data-base64 aGVsbG8K --idempotency-key terminal-hello
+.venv/bin/harness attach TASK_ID --wait-seconds 1
+```
+
+That sends `hello\n`; the fixed helper reports the line as hex. Send `cXVpdAo=`
+with a new key to send `quit\n`, or `Aw==` for an execution interrupt. Input
+acknowledgment means queued: inspect `terminal.inputs` for the write outcome.
+An identical retry returns the original receipt and never resends bytes.
+Client Ctrl-C only ends its wait. No command reads or forwards client stdin.
+Terminal output cursors include the terminal ID and explicit discarded ranges.
+See the [input limits and recovery contract](docs/diagnostic-runtime.md#diagnostic-terminal-input)
+before interpreting a partial or unknown write.
 
 Run a queue service in one terminal:
 
@@ -216,7 +240,7 @@ Model-profile, model-epoch, swap-state, resource-owner, and protected instructio
 - Store-event cursors are **per run session** and start at 1. Events identify `stream=session_store`; they are mutation receipts, separate from the task-control sequence referenced by conversation messages. New diagnostic sessions have atomic task-event/version correspondence. Actual model conversation linkage, aggregation, and retention remain future work; the session-store API itself does not implement R1.
 - Standalone stored runs can reference one task. A run and a run session are one-to-one; `session_id` and `run_id` are immutable. Each new diagnostic task reserves one session, writable only through task control and its existing owner/generation fences. Explicit legacy binding starts the same contract at its binding event; it cannot take over a standalone session or invent earlier checkpoints. Sequential diagnostic runs and built-in agent scheduling remain future work. A model epoch is scoped to the run/session pair. PTY sessions, API sessions, and external agents' native sessions have separate resource identities. Blob identifiers are scoped to a run session.
 - All revisions and blobs are retained. Replay validates each referenced snapshot and hashes each distinct blob reference once per page/read transaction, with no cache across reads. Full snapshot validation still has a history-size cost. Compaction, task-artifact retention, reference-aware deletion, capacity limits, and performance targets remain open.
-- Canonical database format 2 adds session writer ownership; diagnostic runtime format 6 adds session/event binding. Each format upgrades in its own transaction from canonical format 1/runtime formats 1–5; original snapshots, blobs, task receipts and events remain intact. A failed runtime upgrade may leave the completed canonical upgrade in place. Legacy process/scope uncertainty remains unchanged. Unknown formats are rejected, and older binaries reject the new formats. Stop runtime processes before changing installed code. Code rollback requires restoring a consistent pre-upgrade backup with the matching older code; reverting code alone is insufficient. Process-exit tests cover macOS and a Linux container using container-local storage. Host power loss, disk exhaustion, network filesystems and release profiles remain unqualified.
+- Canonical database format 2 adds session writer ownership; diagnostic runtime format 6 adds session/event binding and format 7 adds optional terminal/input state. Each format upgrades in its own transaction from canonical format 1/runtime formats 1–6; original snapshots, blobs, task receipts and events remain intact. A failed runtime upgrade may leave the completed canonical upgrade in place. Legacy process/scope uncertainty remains unchanged. Unknown formats are rejected, and older binaries reject the new formats. Stop runtime processes before changing installed code. Code rollback requires restoring a consistent pre-upgrade backup with the matching older code; reverting code alone is insufficient. Process-exit tests cover macOS and a Linux container using container-local storage. Host power loss, disk exhaustion, network filesystems and release profiles remain unqualified.
 - New database files use mode `0600`. Data is not encrypted or filtered for secrets. Use a private local directory and pass only data authorized for task storage. Credential storage and output redaction are separate future services.
 
 This API accepts **trusted runtime snapshots**, never raw model responses or arbitrary remote-client mutations. It does not implement authentication, approval enforcement, invocation provenance, external record resolution, a live resource broker, provider adapters, prompt counting, or context distillation. It does not recreate file handles, sockets, processes, or API sessions from JSON.
@@ -225,7 +249,7 @@ This API accepts **trusted runtime snapshots**, never raw model responses or arb
 
 Tests exercise real temporary databases and separate processes: round trips, integrity failures, stale and concurrent writes, duplicate mutation requests, transactional fault injection, process exit before/after commit, historical reads, event replay, and durable operation-state constraints. These are foundation tests, not passing results for the complete product's release tests.
 
-The Foundation stage is incomplete. Implemented slices supply durable submissions, a CLI/control boundary, detached fixture ownership, conservative launch reconciliation, typed task-control/output replay, cancellation, retained Git worktrees, observational diffs, process records, preparation cancellation, opt-in Linux descendant draining, a foreground queue service with transactional run-capacity admission, a [fixed-counter broker bound to the live supervisor lease](docs/artifacts/changes/fixed-counter-broker.md), [Git preparation broker ownership](docs/artifacts/changes/workspace-git-broker.md), and [Linux descendant lease fencing](docs/artifacts/changes/descendant-lease-fencing.md). Their [owner-loss qualification](docs/artifacts/changes/owner-loss-qualification.md) completes F1 for the declared diagnostic resources. F2 now binds new diagnostic sessions and checkpoints, provides read-only operation/resource projections, and explicitly binds legacy runs from a new event onward. Its [integration qualification](docs/artifacts/changes/session-integration-qualification.md) completes F2 for the declared single-run diagnostic scope. F3's [platform/service contract and native probes](docs/artifacts/changes/pty-platform-contract.md) now establish its diagnostic launch mechanism; durable terminal ownership and bounded input/replay integration are next. PTYs, future broker resource classes and recovery mechanisms, OS service installation, broader resource limits, and safe workspace cleanup remain outstanding. Arbitrary agent execution still needs its own execution boundary and evidence on both Linux and macOS.
+The Foundation stage is incomplete. Implemented slices supply durable submissions, a CLI/control boundary, detached fixture ownership, conservative launch reconciliation, typed task-control/output replay, cancellation, retained Git worktrees, observational diffs, process records, preparation cancellation, opt-in Linux descendant draining, a foreground queue service with transactional run-capacity admission, a [fixed-counter broker bound to the live supervisor lease](docs/artifacts/changes/fixed-counter-broker.md), [Git preparation broker ownership](docs/artifacts/changes/workspace-git-broker.md), and [Linux descendant lease fencing](docs/artifacts/changes/descendant-lease-fencing.md). Their [owner-loss qualification](docs/artifacts/changes/owner-loss-qualification.md) completes F1 for the declared diagnostic resources. F2 now binds new diagnostic sessions and checkpoints, provides read-only operation/resource projections, and explicitly binds legacy runs from a new event onward. Its [integration qualification](docs/artifacts/changes/session-integration-qualification.md) completes F2 for the declared single-run diagnostic scope. F3's [platform contract](docs/artifacts/changes/pty-platform-contract.md) and [durable diagnostic PTY slice](docs/artifacts/changes/durable-pty.md) now supply supervisor-owned terminals, bounded user input and output replay; broader F3 integration qualification is next. Future broker resource classes and recovery mechanisms, OS service installation, broader resource limits, and safe workspace cleanup remain outstanding. Arbitrary agent execution still needs its own execution boundary and evidence on both Linux and macOS.
 
 Inference admission, provider projection, and the switch coordinator follow that gate. Switching depends on confirmed draining and cancellation order, an active run/session binding, and broker-held resources; storing a switch-shaped snapshot does not satisfy those dependencies. The [review response](docs/review-followup.md) records the current fixes and remaining evidence boundaries.
 
