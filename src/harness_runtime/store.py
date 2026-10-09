@@ -473,9 +473,9 @@ class TaskStore:
         if scope["mode"] == "linux_subreaper" and scope["state"] in ("pending", "active"):
             self._scope_write(db, task_id, scope, "unknown", reason)
 
-    def cancel_preparation(self, task_id, owner):
+    def cancel_preparation(self, task_id, owner, *, expected_generation=None):
         with self.database._transaction(write=True) as db:
-            row = self._owned(db, task_id, owner)
+            row = self._owned(db, task_id, owner, expected_generation=expected_generation)
             if row["state"] != "stopping":
                 raise Conflict("No cancellation was requested")
             self._require_settled_processes(row)
@@ -491,27 +491,27 @@ class TaskStore:
                    (canonical_json(workspace), task_id))
         self._event(db, task_id, kind)
 
-    def workspace_preparing(self, task_id, owner, plan):
+    def workspace_preparing(self, task_id, owner, plan, *, expected_generation=None):
         with self.database._transaction(write=True) as db:
-            row = self._owned(db, task_id, owner)
+            row = self._owned(db, task_id, owner, expected_generation=expected_generation)
             workspace = json.loads(row["workspace"])
             if workspace["state"] != "requested" or row["state"] != "starting":
                 raise Conflict("Workspace creation is not admitted in this state")
             workspace.update(state="preparing", plan=plan)
             self._workspace_update(db, task_id, workspace, "workspace.preparing")
 
-    def workspace_ready(self, task_id, owner, identity):
+    def workspace_ready(self, task_id, owner, identity, *, expected_generation=None):
         with self.database._transaction(write=True) as db:
-            row = self._owned(db, task_id, owner)
+            row = self._owned(db, task_id, owner, expected_generation=expected_generation)
             workspace = json.loads(row["workspace"])
             if workspace["state"] != "preparing":
                 raise Conflict("Workspace has no matching creation intent")
             workspace.update(state="ready", identity=identity)
             self._workspace_update(db, task_id, workspace, "workspace.ready")
 
-    def workspace_failed(self, task_id, owner, error_code, message, *, uncertain=False):
+    def workspace_failed(self, task_id, owner, error_code, message, *, uncertain=False, expected_generation=None):
         with self.database._transaction(write=True) as db:
-            row = self._owned(db, task_id, owner)
+            row = self._owned(db, task_id, owner, expected_generation=expected_generation)
             if uncertain:
                 self._interrupt_processes(db, task_id, row, error_code)
             else:

@@ -32,7 +32,7 @@ foundation evidence for that decision, not a new user choice.
 | Failure mode | Required response / evidence |
 |---|---|
 | Client or dispatcher exits | Keep independent run owners; replay durable typed output/events after reconnect. Existing fixture runtime/queue tests cover a bounded subset. |
-| Supervisor loses ownership, crashes, or leaves an unknown launch effect | Fence further mutations/proposals; retain uncertainty and capacity. Do not control a process using stored PID alone or automatically replay the launch. F1's counter slice supplies a live-lease boundary; broader resource recovery remains pending. |
+| Supervisor loses ownership, crashes, or leaves an unknown launch effect | Fence further mutations/proposals; retain uncertainty and capacity. Do not control a process using stored PID alone or automatically replay the launch. F1's counter and Git preparation slices supply a live-lease boundary for root processes; broader resource recovery remains pending. |
 | Stale worker/model or concurrent state writer | Bind owner generation, run/session, state version and model epoch; reject stale changes. Existing store tests cover version/ownership subsets; inference admission is future work. |
 | Child exits while descendants or pipes remain | Confirm only the declared execution scope. Linux subreaper evidence cannot establish macOS whole-scope cleanup; unconfirmed scope blocks safe cleanup/reuse. |
 | State/output persistence fails | Preserve acknowledged transactional state; record interruption when possible. Best-effort process cleanup does not fabricate durable evidence. Disk/power-loss qualification remains pending. |
@@ -40,8 +40,8 @@ foundation evidence for that decision, not a new user choice.
 | Cleanup/update races with active or retained resources | Bind current identity, ownership and retained references; reject stale plans; preserve backup/compatibility boundaries. No deletion is authorized by a parent PID exit. |
 | Provider protocol or context cannot represent the next request | Block before dispatch/commit, or record post-commit failure; never truncate authority or replay unknown operations to manufacture continuity. |
 
-The first implementation remains one fixed counter in the trusted diagnostic
-profile. PTYs, native enforcement, local identity, OS service installation,
+The implemented brokers cover the fixed counter and existing Git preparation
+in the trusted diagnostic profile. PTYs, native enforcement, local identity, OS service installation,
 supported OS/CPU versions, provider contracts and artifact capture have explicit
 decision points in the [requirements risk table](../cli-coding-harness.md#risks-and-decisions-by-dependency)
 and [backlog](feature-backlog.md).

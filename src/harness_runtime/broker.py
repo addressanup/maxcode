@@ -1,4 +1,4 @@
-"""One fixed counter's live resource; no PID recovery or arbitrary execution.
+"""Diagnostic process handles; no PID recovery or public command execution.
 
 The trusted supervisor holds a RunLease for this broker's entire lifetime.
 Records describe ownership; only this process's retained Popen authorizes control.
@@ -29,8 +29,10 @@ class ProcessBinding:
     owner_loss: str = "not_recoverable"
 
 
-class CounterBroker:
-    """Supervisor-local handle owner for one attempt of the configured counter."""
+class _ProcessBroker:
+    """Shared live-handle lifecycle for one trusted diagnostic command attempt."""
+
+    _purpose: str
 
     def __init__(self, owner, lease):
         self._owner = owner
@@ -38,12 +40,15 @@ class CounterBroker:
         self._token = owner.owner
         snapshot = owner.store.get(owner.task_id)
         self._run_id = snapshot["run_id"]
-        self._generation = snapshot["owner_generation"]
+        # A later command cannot refresh a stale owner's generation.
+        self._generation = owner.generation
         self._scope = snapshot["execution_scope"]["mode"]
         self._binding: Optional[ProcessBinding] = None
         self._process: Optional[subprocess.Popen[bytes]] = None
         self._argv: tuple[str, ...] = ()
         self._cwd: Optional[Path] = None
+        self._environment: dict[str, str] = {}
+        self._merge_stderr = False
         self._used = False
         self._closed = False
         self._require_owner()
@@ -52,7 +57,7 @@ class CounterBroker:
         if (self._closed or self._lease is None or not self._lease.active or
                 self._lease.run_id != self._run_id or
                 self._lease.directory != self._owner.store.database.path.parent):
-            raise Conflict("The counter broker requires its live run lock lease")
+            raise Conflict("The process broker requires its live run lock lease")
 
     def _require_owner(self):
         self._require_lease()
@@ -60,36 +65,37 @@ class CounterBroker:
         if (snapshot["run_id"] != self._run_id or snapshot["owner_token"] != self._token or
                 snapshot["owner_generation"] != self._generation or
                 snapshot["supervisor_pid"] != os.getpid() or snapshot["run_state"] not in ACTIVE):
-            raise Conflict("The counter broker no longer owns this run generation")
+            raise Conflict("The process broker no longer owns this run generation")
         return snapshot
 
     def _require_resource(self, resource_id):
         if self._binding is None or self._binding.resource_id != resource_id:
-            raise Conflict("The counter broker has no matching live resource")
+            raise Conflict("The process broker has no matching live resource")
 
-    def run_counter(self, cwd):
-        snapshot = self._require_owner()
+    def _run(self, argv, *, cwd, env, timeout, output_limit=None, merge_stderr=False,
+             on_start=None, on_output=None):
+        self._require_owner()
         if self._used:
-            raise Conflict("A counter broker cannot repeat its execution attempt")
+            raise Conflict("A process broker cannot repeat its execution attempt")
         self._used = True
-        config = snapshot["config"]
         self._cwd = Path(cwd)
-        self._argv = (sys.executable, "-I", str(Path(__file__).with_name("fixture.py")),
-                      "--steps", str(config["steps"]), "--interval-ms", str(config["interval_ms"]))
+        self._argv = tuple(argv)
+        self._environment = dict(env)
+        self._merge_stderr = merge_stderr
         try:
-            return run_process(self._argv, cwd=self._cwd, env=child_environment(),
-                               timeout=config["steps"] * config["interval_ms"] / 1000 + 5,
-                               owner=self._owner, purpose="fixture", merge_stderr=True, broker=self,
-                               on_start=self._started, on_output=self._output)
+            return run_process(self._argv, cwd=self._cwd, env=self._environment,
+                               timeout=timeout, output_limit=output_limit, owner=self._owner,
+                               purpose=self._purpose, merge_stderr=merge_stderr, broker=self,
+                               on_start=on_start, on_output=on_output)
         finally:
             # Even a failed launch is not retried through the same broker.
             self._closed = True
 
     def admit(self, purpose, argv, cwd):
         self._require_owner()
-        if (not self._used or self._binding is not None or purpose != "fixture" or
+        if (not self._used or self._binding is not None or purpose != self._purpose or
                 tuple(argv) != self._argv or Path(cwd) != self._cwd):
-            raise Conflict("The broker admits only its single configured counter")
+            raise Conflict("The broker admits only its single configured command")
         resource_id = self._owner.admit(purpose, argv, cwd, expected_generation=self._generation)
         self._binding = ProcessBinding(self._owner.task_id, self._run_id, self._token,
                                        self._generation, resource_id, self._scope)
@@ -101,9 +107,10 @@ class CounterBroker:
         if self._process is not None:
             raise Conflict("The broker already holds this process handle")
         # Retain immediately, before any launch-success write or callback.
-        self._process = subprocess.Popen(self._argv, cwd=str(self._cwd), env=child_environment(),
+        self._process = subprocess.Popen(self._argv, cwd=str(self._cwd), env=self._environment,
                                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                         stderr=subprocess.STDOUT, start_new_session=True, close_fds=True)
+                                         stderr=subprocess.STDOUT if self._merge_stderr else subprocess.PIPE,
+                                         start_new_session=True, close_fds=True)
         return self._process
 
     def record(self, resource_id, state, **fields):
@@ -141,13 +148,27 @@ class CounterBroker:
 
     def _recorded_resource(self, snapshot):
         if self._binding is None:
-            raise Conflict("The counter has no admitted resource")
+            raise Conflict("The broker has no admitted resource")
         resource = next((r for r in snapshot["process_resources"]
                          if r["resource_id"] == self._binding.resource_id), None)
         if (resource is None or resource["run_id"] != self._run_id or
                 resource["owner_token"] != self._token or resource["owner_generation"] != self._generation):
             raise Conflict("The recorded resource no longer matches the live binding")
         return resource
+
+
+class CounterBroker(_ProcessBroker):
+    """Supervisor-local handle owner for one attempt of the configured counter."""
+
+    _purpose = "fixture"
+
+    def run_counter(self, cwd):
+        config = self._require_owner()["config"]
+        argv = (sys.executable, "-I", str(Path(__file__).with_name("fixture.py")),
+                "--steps", str(config["steps"]), "--interval-ms", str(config["interval_ms"]))
+        return self._run(argv, cwd=cwd, env=child_environment(),
+                         timeout=config["steps"] * config["interval_ms"] / 1000 + 5,
+                         merge_stderr=True, on_start=self._started, on_output=self._output)
 
     def _started(self, pid):
         self._require_owner()
@@ -158,3 +179,16 @@ class CounterBroker:
         self._require_owner()
         self._owner.store.append_output(self._owner.task_id, self._token, data,
                                         expected_generation=self._generation)
+
+
+class WorkspaceGitBroker(_ProcessBroker):
+    """One command built by the trusted Git adapter, never a client command API.
+
+    Git supplies its sanitized environment, bounded output and deadline. A fresh
+    instance per command retains the same ProcessOwner generation and run lease.
+    """
+
+    _purpose = "workspace_git"
+
+    def run_git(self, argv, *, cwd, env, timeout, output_limit):
+        return self._run(argv, cwd=cwd, env=env, timeout=timeout, output_limit=output_limit)

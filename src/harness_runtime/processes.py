@@ -47,8 +47,10 @@ class ProcessResult:
 class ProcessOwner:
     """Supervisor-local binding, valid only while its run ownership lock is held."""
 
-    def __init__(self, store, task_id, owner, shutdown_requested):
+    def __init__(self, store, task_id, owner, shutdown_requested, *, lease=None, generation=None):
         self.store, self.task_id, self.owner = store, task_id, owner
+        self.generation = generation if generation is not None else store.get(task_id)["owner_generation"]
+        self.lease = lease
         self.shutdown_requested = shutdown_requested
         self.scope = None
 

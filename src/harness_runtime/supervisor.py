@@ -29,7 +29,8 @@ def supervise(runtime, task_id, *, dedicated_worker=False):
             nonlocal stopping
             stopping = True
 
-        process_owner = ProcessOwner(runtime.store, task_id, owner, lambda: stopping)
+        process_owner = ProcessOwner(runtime.store, task_id, owner, lambda: stopping,
+                                     lease=acquired, generation=record["owner_generation"])
         old_handlers = {sig: signal.signal(sig, shutdown) for sig in (signal.SIGTERM, signal.SIGINT)}
         preparing = record["workspace"] is not None
         try:
@@ -49,10 +50,11 @@ def supervise(runtime, task_id, *, dedicated_worker=False):
                 except (StateError, OSError) as exc:
                     current = runtime.store.get(task_id)
                     if current["run_state"] == "stopping" and current["workspace"]["state"] == "requested":
-                        runtime.store.cancel_preparation(task_id, owner)
+                        runtime.store.cancel_preparation(task_id, owner, expected_generation=record["owner_generation"])
                     else:
                         runtime.store.workspace_failed(task_id, owner, getattr(exc, "code", "workspace_filesystem_failure"),
-                                                       str(exc), uncertain=isinstance(exc, GitInterrupted))
+                                                       str(exc), uncertain=isinstance(exc, GitInterrupted),
+                                                       expected_generation=record["owner_generation"])
                     return
             # Admission checks the durable cancellation decision before every
             # child, including the transition from ready workspace to fixture.
@@ -65,7 +67,7 @@ def supervise(runtime, task_id, *, dedicated_worker=False):
                 runtime.store.interrupt(task_id, "supervisor_shutdown_child_stopped")
             elif exc.reason == "cancellation_requested":
                 if preparing and runtime.store.get(task_id)["process_pid"] is None:
-                    runtime.store.cancel_preparation(task_id, owner)
+                    runtime.store.cancel_preparation(task_id, owner, expected_generation=record["owner_generation"])
                 else:
                     runtime.store.finish(task_id, owner, exc.returncode, expected_generation=record["owner_generation"])
             else:

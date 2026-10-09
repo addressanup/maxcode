@@ -1,6 +1,6 @@
 # Maxcode
 
-Maxcode is a proposed local-first CLI coding harness. The runtime owns tasks and execution state; models provide ephemeral inference through explicit adapters. The current implementation contains **session persistence, a diagnostic task runner, Git workspace provisioning, owned process records, and a fixed-counter live-resource broker**, written in Python with SQLite. It does not yet run coding agents or call models.
+Maxcode is a proposed local-first CLI coding harness. The runtime owns tasks and execution state; models provide ephemeral inference through explicit adapters. The current implementation contains **session persistence, a diagnostic task runner, Git workspace provisioning, owned process records, and live-resource brokers for the counter and Git preparation**, written in Python with SQLite. It does not yet run coding agents or call models.
 
 The [CLI specification](docs/cli-coding-harness.md) defines the product. The [session architecture](docs/model-independent-session-architecture.md) defines model-independent state, resource ownership, context distillation, and model switching.
 
@@ -132,6 +132,13 @@ Workspaces and branches are retained and Git-locked against ordinary pruning/rem
 
 `status` also includes `process_resources`: durable launch, PID, owner-generation, stop, and observed exit records. In Linux subreaper mode these include adopted descendants linked to their originating root command. Cancellation stops an active Git preparation command and prevents later fixture launch. If creation had begun, the run can be `cancelled` while its retained workspace remains `interrupted` for inspection. Stored PIDs never authorize a kill or restart, and direct-child exit does not prove arbitrary descendants stopped. See the [process ownership and cancellation handoff](docs/owned-processes.md) and its [Linux extension](docs/linux-descendant-scope.md).
 
+Each supervisor-owned Git command now has a [live-lease broker](docs/artifacts/changes/workspace-git-broker.md).
+Preparation and counter execution retain the generation returned by the original
+run claim. A stale owner cannot admit a later command or commit workspace
+readiness, failure or cancellation. Owner loss retains uncertain resources and
+capacity; no saved PID recreates control. Client inspection and diff remain
+bounded observational operations.
+
 ## Implemented boundary
 
 `harness_state.SessionStore` provides a trusted, in-process runtime API:
@@ -168,7 +175,7 @@ This API accepts **trusted runtime snapshots**, never raw model responses or arb
 
 Tests exercise real temporary databases and separate processes: round trips, integrity failures, stale and concurrent writes, duplicate mutation requests, transactional fault injection, process exit before/after commit, historical reads, event replay, and durable operation-state constraints. These are foundation tests, not passing results for the complete product's release tests.
 
-The Foundation stage is incomplete. Implemented slices supply durable submissions, a CLI/control boundary, detached fixture ownership, conservative launch reconciliation, typed task-control/output replay, cancellation, retained Git worktrees, observational diffs, process records, preparation cancellation, opt-in Linux descendant draining, a foreground queue service with transactional run-capacity admission, and a [fixed-counter broker bound to the live supervisor lease](docs/artifacts/changes/fixed-counter-broker.md). PTYs, additional broker resource classes and recovery, OS service installation, broader resource limits, safe workspace cleanup, and canonical run-session integration remain outstanding. Arbitrary agent execution still needs its own execution boundary and evidence on both Linux and macOS.
+The Foundation stage is incomplete. Implemented slices supply durable submissions, a CLI/control boundary, detached fixture ownership, conservative launch reconciliation, typed task-control/output replay, cancellation, retained Git worktrees, observational diffs, process records, preparation cancellation, opt-in Linux descendant draining, a foreground queue service with transactional run-capacity admission, a [fixed-counter broker bound to the live supervisor lease](docs/artifacts/changes/fixed-counter-broker.md), and [Git preparation broker ownership](docs/artifacts/changes/workspace-git-broker.md). PTYs, additional broker resource classes and recovery, OS service installation, broader resource limits, safe workspace cleanup, and canonical run-session integration remain outstanding. Arbitrary agent execution still needs its own execution boundary and evidence on both Linux and macOS.
 
 Inference admission, provider projection, and the switch coordinator follow that gate. Switching depends on confirmed draining and cancellation order, an active run/session binding, and broker-held resources; storing a switch-shaped snapshot does not satisfy those dependencies. The [review response](docs/review-followup.md) records the current fixes and remaining evidence boundaries.
 

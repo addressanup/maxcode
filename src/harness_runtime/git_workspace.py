@@ -82,8 +82,16 @@ class Git:
                    "-c", "core.attributesFile=" + os.devnull, "-c", "submodule.recurse=false",
                    "-c", "gc.auto=0", "-c", "maintenance.auto=false", *arguments]
         try:
-            result = run_process(command, cwd=directory, env=self.environment,
-                                 timeout=GIT_TIMEOUT, output_limit=OUTPUT_LIMIT, owner=self.process_owner)
+            if self.process_owner is not None:
+                # The store imports workspace_request from this module; defer
+                # the runtime-dependent broker import until execution.
+                from .broker import WorkspaceGitBroker
+                broker = WorkspaceGitBroker(self.process_owner, self.process_owner.lease)
+                result = broker.run_git(command, cwd=directory, env=self.environment,
+                                        timeout=GIT_TIMEOUT, output_limit=OUTPUT_LIMIT)
+            else:
+                result = run_process(command, cwd=directory, env=self.environment,
+                                     timeout=GIT_TIMEOUT, output_limit=OUTPUT_LIMIT)
         except ProcessLaunchFailed as exc:
             raise WorkspaceError("Git process could not start") from exc
         except ProcessStopped as exc:
@@ -126,9 +134,14 @@ class Workspaces:
     def __init__(self, runtime, process_owner=None):
         self.runtime = runtime
         self.store = runtime.store
+        self.process_owner = process_owner
         self.git = Git(process_owner)
 
     def prepare(self, task_id, owner):
+        if (self.process_owner is None or self.process_owner.task_id != task_id or
+                self.process_owner.owner != owner or self.process_owner.store is not self.store):
+            raise Conflict("Workspace preparation requires its matching process owner")
+        generation = self.process_owner.generation
         snapshot = self.store.get(task_id)
         workspace = snapshot["workspace"]
         request = workspace["request"]
@@ -158,13 +171,13 @@ class Workspaces:
             "git_version": self.git.version,
         }
         # The intent is durable before Git changes references or creates files.
-        self.store.workspace_preparing(task_id, owner, plan)
+        self.store.workspace_preparing(task_id, owner, plan, expected_generation=generation)
         self.git.run(source, "worktree", "add", "--no-track", "--lock", "--reason",
                      "Owned by Maxcode " + task_id, "-b", plan["branch"], str(destination), base)
         if self.git.commit(destination, "HEAD") != base or self.git.status(destination):
             raise Conflict("New workspace is not a clean checkout of the recorded base")
         identity = self._identity(plan)
-        self.store.workspace_ready(task_id, owner, identity)
+        self.store.workspace_ready(task_id, owner, identity, expected_generation=generation)
         return destination
 
     def _identity(self, plan):

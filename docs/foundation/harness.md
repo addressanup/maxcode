@@ -84,3 +84,11 @@ The subsequent [fixed-counter broker verification](../artifacts/changes/fixed-co
 reassesses the harness against that runtime change: 175 Linux tests pass, 124
 native Mac tests pass with 27 Linux-only skips, and all 17 source/demo modules
 pass mypy. The same 24 native Git cases remain blocked by host setup.
+
+The subsequent [Git preparation broker verification](../artifacts/changes/workspace-git-broker.md#verification-and-self-review)
+reassesses the harness again: the constrained Linux wheel install, dependency
+check, Ruff, mypy, all 193 tests and demo pass. Native Mac coverage passes 140
+tests with 27 Linux-only skips; 26 workspace cases (the earlier 24 plus two new
+generation-race tests) are excluded because system Git remains blocked by the
+Xcode license. All 17 source/demo modules pass mypy. No native workspace,
+hosted CI or release qualification is inferred from the Linux result.

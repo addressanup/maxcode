@@ -150,8 +150,8 @@ class WorkspaceTests(unittest.TestCase):
         task = self.submit()["snapshot"]["task_id"]
         ready = self.store.workspace_ready
 
-        def cancel_after_ready(*args):
-            ready(*args)
+        def cancel_after_ready(*args, **kwargs):
+            ready(*args, **kwargs)
             self.store.cancel(task, idempotency_key="cancel-before-fixture")
 
         with patch.object(self.store, "workspace_ready", side_effect=cancel_after_ready):
@@ -256,7 +256,7 @@ import os, sys
 from harness_runtime.control import Runtime
 from harness_runtime.supervisor import supervise
 runtime = Runtime(sys.argv[1])
-runtime.store.workspace_ready = lambda *args: os._exit(73)
+runtime.store.workspace_ready = lambda *args, **kwargs: os._exit(73)
 supervise(runtime, sys.argv[2])
 """
         process = subprocess.Popen([sys.executable, "-c", script, str(self.runtime.directory), task],
@@ -272,6 +272,49 @@ supervise(runtime, sys.argv[2])
         self.assertIsNone(self.runtime.launch(task))
         with self.assertRaises(Conflict):
             Workspaces(self.runtime).inspect(task)
+
+    def test_generation_race_before_workspace_intent_prevents_creation(self):
+        self.store.configure_queue(1)
+        task = self.submit()["snapshot"]["task_id"]
+        preparing = self.store.workspace_preparing
+
+        def change_then_prepare(*args, **kwargs):
+            with self.store.database._transaction(write=True) as db:
+                db.execute("UPDATE runtime_tasks SET owner_generation = 2 WHERE task_id = ?", (task,))
+            return preparing(*args, **kwargs)
+
+        with patch.object(self.store, "workspace_preparing", side_effect=change_then_prepare):
+            with self.assertRaises(Conflict):
+                supervise(self.runtime, task)
+        snapshot = self.runtime.status(task)
+        self.assertEqual(snapshot["run_state"], "interrupted")
+        self.assertIsNone(snapshot["workspace"]["plan"])
+        self.assertIsNone(snapshot["process_pid"])
+        self.assertEqual(self.store.queue_status()["occupied"], 1)
+        self.assertEqual(self.git.run(self.repository, "for-each-ref", "refs/heads/maxcode/"), b"")
+        self.assertEqual(list((self.runtime.directory / "workspaces").iterdir()), [])
+
+    def test_generation_race_before_ready_retains_effects_without_fixture_launch(self):
+        self.store.configure_queue(1)
+        task = self.submit()["snapshot"]["task_id"]
+        ready = self.store.workspace_ready
+
+        def change_then_ready(*args, **kwargs):
+            with self.store.database._transaction(write=True) as db:
+                db.execute("UPDATE runtime_tasks SET owner_generation = 2 WHERE task_id = ?", (task,))
+            return ready(*args, **kwargs)
+
+        with patch.object(self.store, "workspace_ready", side_effect=change_then_ready):
+            with self.assertRaises(Conflict):
+                supervise(self.runtime, task)
+        snapshot = self.runtime.status(task)
+        self.assertEqual(snapshot["run_state"], "interrupted")
+        self.assertEqual(snapshot["workspace"]["state"], "interrupted")
+        self.assertTrue(Path(snapshot["workspace"]["plan"]["path"]).is_dir())
+        self.assertIsNone(snapshot["process_pid"])
+        self.assertTrue(all(r["purpose"] == "workspace_git" for r in snapshot["process_resources"]))
+        self.assertEqual(self.store.queue_status()["occupied"], 1)
+        self.assertIsNone(self.runtime.launch(task))
 
     def test_hooks_fsmonitor_and_workspace_python_shadowing_do_not_execute(self):
         marker = self.root / "unexpected-execution"
