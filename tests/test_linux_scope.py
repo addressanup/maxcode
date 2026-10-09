@@ -221,6 +221,59 @@ class LinuxScopeTests(unittest.TestCase):
         descendants = self.assert_drained(snapshot, proof)
         self.assertEqual(snapshot["run_state"], "finished")
         self.assertEqual(descendants[0]["exit_code"], -signal.SIGTERM)
+        descriptor = proof["descriptors"][0]
+        for key in ("task_id", "run_id", "resource_id", "origin_resource_id", "owner_token", "owner_generation"):
+            self.assertEqual(descriptor[key], descendants[0][key])
+        self.assertTrue(descriptor["handle_retained"])
+        self.assertEqual(descriptor["owner_loss"], "not_recoverable")
+
+    def test_stale_descendant_owner_tears_down_but_keeps_uncertainty_and_capacity(self):
+        self.store.configure_queue(1)
+        for fault in ("generation_after_adopt", "owner_after_adopt"):
+            for scenario in ("pipe", "git_pipe"):
+                with self.subTest(fault=fault, scenario=scenario):
+                    # Interrupted runs retain slots, so make space explicitly for
+                    # each separate fixture without erasing earlier reservations.
+                    self.store.configure_queue(len(self.workers) + 1)
+                    snapshot, proof = self.completed(*self.launch(scenario, fault))
+                    self.assertEqual(proof["failure"], "state_conflict")
+                    self.assertEqual(proof["live_members"], [])
+                    self.assertTrue(proof["kernel_has_no_children"])
+                    self.assertEqual(snapshot["run_state"], "interrupted")
+                    self.assertEqual(snapshot["execution_scope"]["state"], "unknown")
+                    self.assertTrue(all(r["state"] == "unknown" for r in snapshot["process_resources"]))
+                    self.assertTrue(proof["signals"])
+                    self.assertTrue(all(sig == signal.SIGKILL for _, sig, _ in proof["signals"]))
+                    self.assertEqual(self.store.queue_status()["available"], 0)
+                    self.assertIsNone(self.runtime.launch(snapshot["task_id"]))
+
+    def test_expired_descendant_lease_cannot_even_emergency_signal_or_reap(self):
+        snapshot, proof = self.completed(*self.launch("pipe", "lease_after_adopt"))
+        self.assertEqual(proof["failure"], "state_conflict")
+        self.assertEqual(proof["signals"], [])
+        self.assertEqual(len(proof["live_members"]), 1)
+        self.assertFalse(proof["kernel_has_no_children"])
+        self.assertEqual(snapshot["run_state"], "interrupted")
+        self.assertEqual(snapshot["execution_scope"]["state"], "unknown")
+        self.assertIsNone(self.runtime.launch(snapshot["task_id"]))
+
+    def test_scope_confirmation_generation_races_do_not_publish_empty_or_finish(self):
+        for fault in ("initial_scope_generation", "empty_scope_generation"):
+            with self.subTest(fault=fault):
+                snapshot, proof = self.completed(*self.launch("pipe", fault))
+                self.assertEqual(proof["failure"], "state_conflict")
+                self.assertEqual(proof["live_members"], [])
+                self.assertTrue(proof["kernel_has_no_children"])
+                self.assertEqual(snapshot["run_state"], "interrupted")
+                self.assertEqual(snapshot["execution_scope"]["state"], "unknown")
+                if fault == "initial_scope_generation":
+                    self.assertEqual(snapshot["process_resources"], [])
+                    self.assertEqual(proof["member_count"], 0)
+                events = self.store.events_after(snapshot["task_id"],
+                    {"stream": "task_control", "task_id": snapshot["task_id"], "sequence": 0})["events"]
+                self.assertNotIn("run.finished", [e["type"] for e in events])
+                self.assertEqual(sum(e["type"] == "execution_scope.empty" for e in events),
+                                 0 if fault == "initial_scope_generation" else 1)
 
     def test_double_fork_is_adopted_without_stdout_evidence(self):
         snapshot, proof = self.completed(*self.launch("double"))

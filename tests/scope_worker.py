@@ -21,12 +21,13 @@ runtime = Runtime(directory)
 directory = Path(directory) / task
 popen = subprocess.Popen
 inventory = linux_scope._children
-lifetime = "0.8" if fault in ("deny_signal", "empty_inventory", "crash", "adoption_limit") else "15"
+lifetime = "0.8" if fault in ("deny_signal", "empty_inventory", "crash", "adoption_limit", "lease_after_adopt") else "15"
 if fault == "deny_graceful":
     lifetime = "8"
 if scenario.startswith("git_") and fault == "deny_signal":
     lifetime = "2"
 signals = []
+descriptors = []
 emergencies = []
 drain_started = None
 scope_signal = linux_scope.LinuxScope._signal
@@ -34,9 +35,12 @@ emergency = linux_scope.LinuxScope.emergency_cleanup
 close = linux_scope.LinuxScope.close
 
 
-def traced_signal(child, sig):
+def traced_signal(self, child, sig, **kwargs):
+    result = scope_signal(self, child, sig, **kwargs)
     signals.append([child.pid, int(sig), time.monotonic()])
-    return scope_signal(child, sig)
+    if not kwargs.get("emergency", False):
+        descriptors.append(self.describe(child.resource_id))
+    return result
 
 
 def traced_emergency(self, origin):
@@ -50,7 +54,7 @@ def traced_close(self):
     return close(self)
 
 
-linux_scope.LinuxScope._signal = staticmethod(traced_signal)
+linux_scope.LinuxScope._signal = traced_signal
 linux_scope.LinuxScope.emergency_cleanup = traced_emergency
 linux_scope.LinuxScope.close = traced_close
 
@@ -67,13 +71,17 @@ processes.subprocess.Popen = launch
 adopt = runtime.store.process_adopt
 
 
-def adopted(*args):
+def adopted(*args, **kwargs):
     global fault
     if fault in ("persist", "persist_once"):
         if fault == "persist_once":
             fault = "none"
         raise StorageError("Injected descendant persistence failure")
-    result = adopt(*args)
+    result = adopt(*args, **kwargs)
+    if fault == "generation_after_adopt":
+        advance_generation()
+    elif fault == "owner_after_adopt":
+        runtime.store.interrupt(task)
     if fault == "crash":
         os._exit(74)
     if fault == "hold_after_adopt":
@@ -84,6 +92,32 @@ def adopted(*args):
 
 
 runtime.store.process_adopt = adopted
+
+
+def advance_generation():
+    with runtime.store.database._transaction(write=True) as db:
+        db.execute("UPDATE runtime_tasks SET owner_generation = owner_generation + 1 WHERE task_id = ?", (task,))
+
+
+if fault == "lease_after_adopt":
+    scope_adopt = linux_scope.LinuxScope._adopt
+
+    def expire_after_adopt(self, *args):
+        result = scope_adopt(self, *args)
+        self._lease._active = False
+        return result
+
+    linux_scope.LinuxScope._adopt = expire_after_adopt
+elif fault in ("initial_scope_generation", "empty_scope_generation"):
+    scope_empty = runtime.store.scope_empty
+
+    def change_before_empty(*args, **kwargs):
+        if fault == "initial_scope_generation" or runtime.store.get(task)["process_resources"]:
+            advance_generation()
+        return scope_empty(*args, **kwargs)
+
+    runtime.store.scope_empty = change_before_empty
+
 if fault in ("deny_signal", "deny_graceful"):
     send = signal.pidfd_send_signal
 
@@ -200,6 +234,7 @@ finally:
                                                             "kernel_has_no_children": linux_scope._no_children(),
                                                             "member_count": member_count, "live_members": alive,
                                                             "signals": signals, "emergencies": emergencies,
+                                                            "descriptors": descriptors,
                                                             "drain_started": drain_started,
                                                             "failure": failure}))
     # Fault cases can deliberately leave uncertain finite children. The test

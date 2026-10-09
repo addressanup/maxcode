@@ -139,6 +139,13 @@ readiness, failure or cancellation. Owner loss retains uncertain resources and
 capacity; no saved PID recreates control. Client inspection and diff remain
 bounded observational operations.
 
+In opt-in Linux subreaper mode, [descendant handles now share the live-lease
+ownership contract](docs/artifacts/changes/descendant-lease-fencing.md).
+Each command's adopted children remain bound to its root resource and original
+owner generation. Stale owners cannot signal normally, publish exits, or confirm
+an empty scope. Emergency teardown requires the original live lease and never
+converts uncertain records into confirmed completion.
+
 ## Implemented boundary
 
 `harness_state.SessionStore` provides a trusted, in-process runtime API:
@@ -175,7 +182,7 @@ This API accepts **trusted runtime snapshots**, never raw model responses or arb
 
 Tests exercise real temporary databases and separate processes: round trips, integrity failures, stale and concurrent writes, duplicate mutation requests, transactional fault injection, process exit before/after commit, historical reads, event replay, and durable operation-state constraints. These are foundation tests, not passing results for the complete product's release tests.
 
-The Foundation stage is incomplete. Implemented slices supply durable submissions, a CLI/control boundary, detached fixture ownership, conservative launch reconciliation, typed task-control/output replay, cancellation, retained Git worktrees, observational diffs, process records, preparation cancellation, opt-in Linux descendant draining, a foreground queue service with transactional run-capacity admission, a [fixed-counter broker bound to the live supervisor lease](docs/artifacts/changes/fixed-counter-broker.md), and [Git preparation broker ownership](docs/artifacts/changes/workspace-git-broker.md). PTYs, additional broker resource classes and recovery, OS service installation, broader resource limits, safe workspace cleanup, and canonical run-session integration remain outstanding. Arbitrary agent execution still needs its own execution boundary and evidence on both Linux and macOS.
+The Foundation stage is incomplete. Implemented slices supply durable submissions, a CLI/control boundary, detached fixture ownership, conservative launch reconciliation, typed task-control/output replay, cancellation, retained Git worktrees, observational diffs, process records, preparation cancellation, opt-in Linux descendant draining, a foreground queue service with transactional run-capacity admission, a [fixed-counter broker bound to the live supervisor lease](docs/artifacts/changes/fixed-counter-broker.md), [Git preparation broker ownership](docs/artifacts/changes/workspace-git-broker.md), and [Linux descendant lease fencing](docs/artifacts/changes/descendant-lease-fencing.md). PTYs, additional broker resource classes and recovery qualification, OS service installation, broader resource limits, safe workspace cleanup, and canonical run-session integration remain outstanding. Arbitrary agent execution still needs its own execution boundary and evidence on both Linux and macOS.
 
 Inference admission, provider projection, and the switch coordinator follow that gate. Switching depends on confirmed draining and cancellation order, an active run/session binding, and broker-held resources; storing a switch-shaped snapshot does not satisfy those dependencies. The [review response](docs/review-followup.md) records the current fixes and remaining evidence boundaries.
 

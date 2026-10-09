@@ -38,9 +38,9 @@ def supervise(runtime, task_id, *, dedicated_worker=False):
                 try:
                     process_owner.scope = LinuxScope(process_owner, dedicated_worker=dedicated_worker)
                 except ScopeUnavailable:
-                    runtime.store.scope_unavailable(task_id, owner)
+                    runtime.store.scope_unavailable(task_id, owner, expected_generation=record["owner_generation"])
                     return
-                runtime.store.scope_empty(task_id, owner)
+                process_owner.scope.confirm_empty()
             working_directory = runtime.directory
             if preparing:
                 try:

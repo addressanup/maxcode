@@ -90,8 +90,8 @@ class ProcessTests(unittest.TestCase):
     def test_cancellation_after_admission_prevents_spawn(self):
         admit = self.store.process_admit
 
-        def cancel_after_intent(*args):
-            resource_id = admit(*args)
+        def cancel_after_intent(*args, **kwargs):
+            resource_id = admit(*args, **kwargs)
             self.store.cancel(self.task, idempotency_key="cancel")
             return resource_id
 

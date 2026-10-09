@@ -5,11 +5,14 @@ This is the single foundation status record. The product's delivery milestone
 named **Foundation** is separate: finishing these planning and harness steps
 does not establish a complete coding runtime or authorize model execution.
 
-F1's root-process ownership is implemented in the
-[fixed-counter](../artifacts/changes/fixed-counter-broker.md) and
-[Git preparation](../artifacts/changes/workspace-git-broker.md) broker slices.
-All six rows were reassessed complete at the commit below; broader F1 resource
-ownership/recovery remains in the [ordered product backlog](../cli-coding-harness.md#remaining-foundation-backlog).
+F1's process ownership is implemented in the
+[fixed-counter](../artifacts/changes/fixed-counter-broker.md),
+[Git preparation](../artifacts/changes/workspace-git-broker.md) and
+[Linux descendant](../artifacts/changes/descendant-lease-fencing.md) slices.
+All six rows remain complete after reassessment against this change's verified
+source; the table retains the preceding committed assessment until this change
+is committed. Complete F1 owner-loss/recovery qualification remains in the
+[ordered product backlog](../cli-coding-harness.md#remaining-foundation-backlog).
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
 
@@ -19,7 +22,7 @@ cited evidence satisfies the criterion, not that the product feature is built.
 | 2. Feature backlog | complete | [Prioritized backlog](feature-backlog.md) records P0/P1/P2, dependencies, effort and acceptance for every feature group; preserves [delivery order](../cli-coding-harness.md#delivery-sequence-and-open-decisions) and F0–F6. | None; estimates are planning judgments, not deadlines. | `c6b262d839fafa12ee0a545de496abbf4a46f944` |
 | 3. Architecture | complete | [Three scored options, existing selection, rationale and failure modes](architecture.md); normative [shared/native boundary](../model-independent-session-architecture.md#linux-and-macos-execution-boundary) and [ownership/data flow](../model-independent-session-architecture.md#ownership-and-data-flow). | None for the selected diagnostic architecture; unbuilt enforcement mechanisms retain explicit decision points. | `c6b262d839fafa12ee0a545de496abbf4a46f944` |
 | 4. Technology selection | complete | [Scored runtime/storage candidates, stack, compatibility and pins](technology-selection.md); [package](../../pyproject.toml), [production constraints](../../constraints.txt), and [test-image digest](../../Dockerfile.tests). | None for diagnostic work. Release platform/toolchain qualification and future execution/provider choices remain scheduled delivery work. | `c6b262d839fafa12ee0a545de496abbf4a46f944` |
-| 5. Harness | complete | [Layout, logging, commands and measured verification](harness.md); [package/check configuration](../../pyproject.toml), [CI](../../.github/workflows/tests.yml), [README](../../README.md), [.env.example](../../.env.example). Constrained install, lint, typecheck, 193 tests and demo pass in Linux; 140 native Mac tests pass with 27 Linux-only skips. | No harness setup gap. The 26 native Mac workspace tests remain blocked by the host Xcode license prerequisite; release qualification and hosted CI are not claimed. | `c6b262d839fafa12ee0a545de496abbf4a46f944` |
+| 5. Harness | complete | [Layout, logging, commands and measured verification](harness.md); [package/check configuration](../../pyproject.toml), [CI](../../.github/workflows/tests.yml), [README](../../README.md), [.env.example](../../.env.example). Constrained install, lint, typecheck, 211 tests and demo pass in Linux; 181 native Mac tests pass (including all 26 formerly blocked workspace tests) and 30 Linux-only cases skip. | No harness setup gap. Native Xcode execution, release qualification and hosted CI are not claimed. | `c6b262d839fafa12ee0a545de496abbf4a46f944` |
 | 6. Orchestration plan | complete | [Sequential waves, dependencies, shared-file ownership and parallelism limit](orchestration-plan.md). | None. Default one implementation writer; future parallel work requires explicit isolation and serialized integration. | `c6b262d839fafa12ee0a545de496abbf4a46f944` |
 
 The read-only Level 7 inspection passed using Command Line Tools Git. Its next

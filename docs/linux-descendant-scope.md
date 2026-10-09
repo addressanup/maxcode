@@ -4,6 +4,15 @@ This slice adds opt-in descendant cleanup to the trusted diagnostic runner. A ro
 
 The subsequent [queue service](queue-service.md) adds foreground scheduling and diagnostic runtime format 5. The format-4 and 133-test evidence here records the earlier descendant-scope slice.
 
+The later [descendant lease-fencing change](artifacts/changes/descendant-lease-fencing.md)
+binds this machinery to the supervisor's original run lease, generation and root
+command. Normal discovery, pidfd control, reaping and scope confirmation reject
+stale ownership. Emergency teardown still uses only live kernel child evidence
+under the same unexpired lease; losing that lease prevents emergency control too.
+Adoption, exit, setup-failure and empty-scope records compare the expected
+generation transactionally. That change retains format 5 and this scope's
+existing deadlines, adoption cap and kernel completeness check.
+
 ## Interface and support boundary
 
 ```sh

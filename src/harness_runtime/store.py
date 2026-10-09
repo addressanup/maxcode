@@ -359,10 +359,10 @@ class TaskStore:
                    (canonical_json(scope), task_id))
         self._event(db, task_id, "execution_scope." + state)
 
-    def scope_empty(self, task_id, owner):
+    def scope_empty(self, task_id, owner, *, expected_generation=None):
         """Owner asserts an observed empty Linux child inventory, not parent exit."""
         with self.database._transaction(write=True) as db:
-            row = self._owned(db, task_id, owner)
+            row = self._owned(db, task_id, owner, expected_generation=expected_generation)
             scope = json.loads(row["execution_scope"])
             if (scope["mode"] != "linux_subreaper" or scope["state"] not in ("pending", "active", "empty") or
                     any(r["state"] not in ("exited", "not_started") for r in json.loads(row["process_resources"]))):
@@ -370,9 +370,9 @@ class TaskStore:
             if scope["state"] != "empty":
                 self._scope_write(db, task_id, scope, "empty")
 
-    def scope_unavailable(self, task_id, owner):
+    def scope_unavailable(self, task_id, owner, *, expected_generation=None):
         with self.database._transaction(write=True) as db:
-            row = self._owned(db, task_id, owner)
+            row = self._owned(db, task_id, owner, expected_generation=expected_generation)
             scope = json.loads(row["execution_scope"])
             if scope["mode"] != "linux_subreaper" or scope["state"] != "pending" or json.loads(row["process_resources"]):
                 raise Conflict("Scope setup can fail only before execution starts")
@@ -402,11 +402,11 @@ class TaskStore:
             self._process_write(db, task_id, resources, resource, "process.admitted")
             return resource["resource_id"]
 
-    def process_adopt(self, task_id, owner, origin_resource_id, pid):
+    def process_adopt(self, task_id, owner, origin_resource_id, pid, *, expected_generation=None):
         """Trusted worker records a pidfd it acquired for an unreaped child."""
         _integer(pid, 1, 2**53 - 1, "Process PID")
         with self.database._transaction(write=True) as db:
-            row = self._owned(db, task_id, owner)
+            row = self._owned(db, task_id, owner, expected_generation=expected_generation)
             scope = json.loads(row["execution_scope"])
             resources = json.loads(row["process_resources"])
             origin = next((r for r in resources if r["resource_id"] == origin_resource_id), None)
@@ -425,7 +425,8 @@ class TaskStore:
             self._process_write(db, task_id, resources, resource, "process.adopted")
             return resource["resource_id"]
 
-    def process_update(self, task_id, owner, resource_id, state, *, pid=None, exit_code=None, reason=None):
+    def process_update(self, task_id, owner, resource_id, state, *, pid=None, exit_code=None, reason=None,
+                       expected_generation=None):
         transitions = {"launching": {"running", "not_started", "exited", "unknown"},
                        "running": {"stopping", "exited", "unknown"}, "stopping": {"exited", "unknown"}}
         if state in ("running", "exited"):
@@ -439,7 +440,7 @@ class TaskStore:
         if reason is not None and (type(reason) is not str or not reason):
             raise InvalidSnapshot("Process reason must be a nonempty code")
         with self.database._transaction(write=True) as db:
-            row = self._owned(db, task_id, owner)
+            row = self._owned(db, task_id, owner, expected_generation=expected_generation)
             resources = json.loads(row["process_resources"])
             resource = next((r for r in resources if r["resource_id"] == resource_id), None)
             if (resource is None or resource["owner_token"] != owner or

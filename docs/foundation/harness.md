@@ -92,3 +92,13 @@ tests with 27 Linux-only skips; 26 workspace cases (the earlier 24 plus two new
 generation-race tests) are excluded because system Git remains blocked by the
 Xcode license. All 17 source/demo modules pass mypy. No native workspace,
 hosted CI or release qualification is inferred from the Linux result.
+
+The subsequent [Linux descendant lease-fencing verification](../artifacts/changes/descendant-lease-fencing.md#verification-and-self-review)
+reassesses the final harness: constrained installs, dependency checks, Ruff,
+mypy (17 modules) and the demo pass on both platforms. All 211 Linux tests pass
+in 82.841 seconds. The complete native Mac suite runs all 211 tests: 181 pass and
+30 Linux-only cases skip in 39.806 seconds. System Git now reports 2.54.0 (Apple
+Git-157), and all 26 native workspace tests pass; the earlier host prerequisite
+no longer blocks this suite. No license or developer setting was changed by
+this work. Native Xcode execution, hosted CI and release profiles remain separate
+qualification obligations.

@@ -15,7 +15,7 @@ Platform feasibility can change these estimates.
 | ID / priority | Feature and status | Dependencies | Effort | Acceptance criteria |
 |---|---|---|---|---|
 | F0 / P0 | Planning and development harness; existing dual-platform decision retained. | Requirements and existing diagnostic implementation. | M | All six foundation steps have current evidence; Linux and native macOS remain required; no unsupported execution claim. |
-| F1 / P0 | Live-resource broker and explicit owner-loss behavior; [fixed-counter slice](../artifacts/changes/fixed-counter-broker.md) and [Git preparation ownership](../artifacts/changes/workspace-git-broker.md) implemented; remaining resource classes/recovery pending. | F0 and existing process records/queue admission. | L; first slice M | Bind stable resource/operation identity, owner generation, and a real process handle; reject stale ownership; retain uncertainty after owner loss; release capacity only on sufficient declared-scope evidence. Test relevant AT-09/10/26 cases; no arbitrary commands. |
+| F1 / P0 | Live-resource broker and explicit owner-loss behavior; [fixed-counter slice](../artifacts/changes/fixed-counter-broker.md), [Git preparation ownership](../artifacts/changes/workspace-git-broker.md), and [Linux descendant lease fencing](../artifacts/changes/descendant-lease-fencing.md) implemented; remaining recovery qualification pending. | F0 and existing process records/queue admission. | L; first slice M | Bind stable resource/operation identity, owner generation, and a real process handle; reject stale ownership; retain uncertainty after owner loss; release capacity only on sufficient declared-scope evidence. Test relevant AT-09/10/26 cases; no arbitrary commands. |
 | F2 / P0 | Canonical task/run/session integration. | F1 ownership contract. | L | One run/session pair and active authoritative writer; consistent task-event/version references; duplicate and crash tests reject split identity. Cover Foundation portions of AT-02/03/23. |
 | F3 / P0 | Supervised fixture PTY and bounded input/attach. | F1, F2; decide platform PTY/service behavior before implementation. | L | Detach preserves terminal ownership; input provenance and output gaps are explicit; cancellation confirms the declared scope or records uncertainty. Cover AT-01/02/10/19. |
 | F4 / P0 | Workspace cleanup preview, then guarded apply. | Existing worktrees; F1 resource evidence before apply. | L; preview S | Preview deletes nothing; apply rejects stale plans, dirty/untracked changes, retained references, and active/uncertain owners; retries preserve one outcome. Cover AT-29 without damaging the originating checkout. |
@@ -32,9 +32,10 @@ Platform feasibility can change these estimates.
 | R2 / P2 | Dependency scheduling, teams and cross-agent handoff. | Stable local lifecycle; explicit coordination/ownership design. | XL | Future brief tests conflict prevention, resource limits and provenance-preserving handoff against the proposed coordination benefit. |
 | R3 / P2 | Public extensions and commercial distribution tiers. | Stable adapter contracts; explicit security, packaging and product decisions. | XL | Future brief defines extension trust/compatibility and distribution obligations before code or public promises. |
 
-Continue F1 after the counter and Git root-process slices. Adopted Linux
-descendant handles still use their separate scope owner; extending lease fencing
-to those handles and qualifying declared owner-loss behavior remain F1 work.
+Continue F1 after the counter, Git and Linux descendant slices. Their live
+handles now share lease/generation fencing and explicitly reject recovery from
+stored PIDs. Qualifying the complete declared owner-loss/recovery contract across
+the diagnostic resource classes remains F1 work before canonical F2 integration.
 Refine one bounded slice at a time; later rows need their own briefs and decision evidence. Existing
 persistence, diagnostic supervision, Git workspaces, process records, Linux
 subreaper support and queue admission are baseline capabilities, not unfinished

@@ -70,10 +70,12 @@ class ProcessOwner:
         digest = hashlib.sha256(json.dumps({"argv": argv, "cwd": str(cwd)},
                                           sort_keys=True, ensure_ascii=True).encode("utf-8")).hexdigest()
         try:
-            if expected_generation is not None:
-                return self.store.process_admit(self.task_id, self.owner, purpose, digest,
-                                                expected_generation=expected_generation)
-            return self.store.process_admit(self.task_id, self.owner, purpose, digest)
+            resource_id = self.store.process_admit(
+                self.task_id, self.owner, purpose, digest,
+                expected_generation=self.generation if expected_generation is None else expected_generation)
+            if self.scope:
+                self.scope.bind(resource_id)
+            return resource_id
         except Conflict:
             # Cancellation and admission compete in the same store transaction.
             reason = self.stop_reason()
@@ -82,7 +84,8 @@ class ProcessOwner:
             raise
 
     def update(self, resource_id, state, **fields):
-        self.store.process_update(self.task_id, self.owner, resource_id, state, **fields)
+        self.store.process_update(self.task_id, self.owner, resource_id, state,
+                                  expected_generation=self.generation, **fields)
 
 
 def signal_child(process, sig):
@@ -127,7 +130,7 @@ def run_process(argv, *, cwd, env, timeout, output_limit=None, owner=None,
 
     def record_empty_scope():
         if scope:
-            owner.store.scope_empty(owner.task_id, owner.owner)
+            scope.confirm_empty()
 
     try:
         reason = current_stop_reason()
