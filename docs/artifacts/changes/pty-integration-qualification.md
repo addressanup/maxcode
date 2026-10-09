@@ -92,6 +92,9 @@ establish a stronger termination guarantee than its recorded scope evidence.
 
 ## Verification
 
+Qualification candidate: `466d9e15ad7736864284811a725e2efd8ceaab27`.
+The subsequent foundation assessment changes only documentation.
+
 Recorded 9 October 2026 on the existing diagnostic profiles: macOS 27.0.1
 (26A434), Darwin 27.0.0 arm64, Python 3.11.15, SQLite 3.53.1, Apple Git 2.54.0;
 Linux 7.0.12-linuxkit/aarch64 in the pinned Debian Bookworm test image, Python
