@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from legacy_runtime import remove_session_bindings
+from session_assertions import assert_session_history
 
 import harness_runtime
 import jsonschema
@@ -456,6 +457,7 @@ supervise(runtime, sys.argv[2])
         self.assertIn(b"+CLI edit", base64.b64decode(diff["result"]["diff"]["data"]))
         self.assertTrue(path.exists())
         self.assertEqual(self.cli("workspace", "cleanup", task)[0], 2)
+        assert_session_history(self, self.store, task)
 
     def test_non_repository_and_invalid_base_never_start_fixture(self):
         snapshot = self.execute(repository=self.root)

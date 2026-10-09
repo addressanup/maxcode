@@ -169,3 +169,15 @@ requests, SQL faults, eleven binding process-crash boundaries and a live counter
 binding without owner transfer. A native compatibility probe confirms prior
 format-2/6 stores can read and advance the new baseline. Remaining F2 integration
 qualification, native Xcode, hosted CI and release profiles remain separate.
+
+The subsequent [diagnostic session integration qualification](../artifacts/changes/session-integration-qualification.md#verification)
+closes F2 for the single-run diagnostic scope. The full native suite passes
+236 tests with 35 Linux-only skips (271 total, 69.908 seconds); all 271 Linux
+tests pass in 154.431 seconds. The expanded crash matrix covers 68 native
+direct-child cases and 144 root cases on Linux, plus eight actual Linux
+descendant-adoption crash variants. CLI reconnect/truncation/replay and mixed
+new/legacy queue service shutdown/crash/restart preserve exact canonical links.
+Constrained packages, dependency checks, Ruff, mypy (18 modules), demo and local
+documentation checks pass. Runtime code and database formats are unchanged.
+F3 begins with its scheduled PTY/service decision; model execution, native Xcode,
+hosted CI, complete Foundation and release profiles remain separate obligations.

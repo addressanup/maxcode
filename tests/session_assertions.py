@@ -12,6 +12,27 @@ def assert_session_history(case, store, task, *, after=0):
         links = [tuple(row) for row in db.execute("""SELECT sequence, session_id, state_version
             FROM runtime_session_events WHERE task_id = ? ORDER BY sequence""", (task,))]
         case.assertEqual(links, [(e["sequence"], session_id, e["payload"]["state_version"]) for e in events])
+        stored_events = [tuple(row) for row in db.execute(
+            "SELECT sequence, state_version, kind FROM events WHERE session_id = ? ORDER BY sequence", (session_id,))]
+        case.assertEqual(stored_events, [(index + 1, event["payload"]["state_version"],
+                                          "session.created" if index == 0 else "session.updated")
+                                         for index, event in enumerate(events)])
+        receipts = [tuple(row) for row in db.execute(
+            "SELECT idempotency_key, state_version, event_sequence FROM requests WHERE session_id = ? ORDER BY event_sequence",
+            (session_id,))]
+        case.assertEqual(receipts, [(event["event_id"], event["payload"]["state_version"], index + 1)
+                                   for index, event in enumerate(events)])
+        headers = [tuple(row) for row in db.execute(
+            "SELECT session_id, run_id, writer FROM sessions WHERE task_id = ?", (task,))]
+        case.assertEqual(headers, [(session_id, current["run_id"], "diagnostic_runtime")])
+        case.assertEqual(db.execute("SELECT COUNT(*) FROM artifacts WHERE session_id = ?",
+                                    (session_id,)).fetchone()[0], len(events))
+        if after:
+            prior = [json.loads(row[0]) for row in db.execute(
+                "SELECT body FROM runtime_events WHERE task_id = ? AND sequence <= ? ORDER BY sequence", (task, after))]
+            case.assertEqual(len(prior), after)
+            case.assertTrue(all("session" not in event["payload"] for event in prior))
+            case.assertEqual(events[0]["type"], "task.session_bound")
         for event in events:
             version = event["payload"]["state_version"]
             case.assertEqual(event["payload"]["session"], {"session_id": session_id, "state_version": version})

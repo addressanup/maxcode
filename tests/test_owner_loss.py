@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from session_assertions import assert_session_history
+from legacy_runtime import remove_session_bindings
 
 from harness_state import Conflict
 from harness_runtime.broker import CounterBroker, WorkspaceGitBroker
@@ -49,7 +50,7 @@ class OwnerLossTests(unittest.TestCase):
                 {"stream": "task_control", "task_id": task, "sequence": 0}, limit=1000),
                 runtime.store.output_after(task, {"stream": "fixture_output", "task_id": task, "offset": 0}))
 
-    def crash(self, kind, scope, checkpoint, phase):
+    def crash(self, kind, scope, checkpoint, phase, *, legacy=False):
         self.serial += 1
         runtime = Runtime(self.root / str(self.serial))
         runtime.store.configure_queue(1)
@@ -58,6 +59,18 @@ class OwnerLossTests(unittest.TestCase):
                        workspace_request=workspace_request(str(self.source_repository())) if kind == "git" else None)
         receipt = runtime.store.submit(config, **request)
         task = receipt["snapshot"]["task_id"]
+        after = 0
+        if legacy:
+            with runtime.store.database._transaction(write=True) as db:
+                remove_session_bindings(db)
+                db.execute("UPDATE runtime_format SET version = 5")
+            runtime = Runtime(runtime.directory)
+            receipt = runtime.store.submit(config, **request)
+            before_binding = runtime.store.get(task)
+            after = before_binding["cursor"]["sequence"]
+            runtime.store.bind_session(task, expected_version=before_binding["state_version"],
+                                       idempotency_key="bind")
+        session = runtime.store.get(task)["session"]["session_id"]
         proof_path = runtime.directory / "crash.json"
         worker = subprocess.run([sys.executable, str(Path(__file__).with_name("owner_loss_worker.py")),
                                  str(runtime.directory), task, checkpoint, phase, str(proof_path)],
@@ -76,9 +89,11 @@ class OwnerLossTests(unittest.TestCase):
             self.assertEqual(resource["purpose"], process["purpose"])
             self.assertIn(resource["pid"], (None, process["pid"]))
         self.assert_boundary(before[0], proof, kind, checkpoint, phase)
-        assert_session_history(self, runtime.store, task)
+        self.assertEqual(before[0]["session"]["session_id"], session)
+        assert_session_history(self, runtime.store, task, after=after)
         self.assert_recovery(runtime, task, before, receipt, config, request)
-        assert_session_history(self, runtime.store, task)
+        self.assertEqual(runtime.store.get(task)["session"]["session_id"], session)
+        assert_session_history(self, runtime.store, task, after=after)
 
     def assert_boundary(self, snapshot, proof, kind, checkpoint, phase):
         after = phase == "after"
@@ -223,7 +238,7 @@ class OwnerLossTests(unittest.TestCase):
             if expected_state == "finished":
                 self.assertEqual(self.evidence(runtime, task), before)
 
-    def matrix(self, kind, scope):
+    def matrix(self, kind, scope, *, legacy=False):
         checkpoints = ["run.starting", "process.admitted", "process.running", "run.started",
                        "process.exited", "run.interrupted", "run.finished"]
         if kind == "git":
@@ -233,15 +248,21 @@ class OwnerLossTests(unittest.TestCase):
         for checkpoint in checkpoints:
             for phase in ("before", "after"):
                 with self.subTest(kind=kind, scope=scope, checkpoint=checkpoint, phase=phase):
-                    self.crash(kind, scope, checkpoint, phase)
+                    self.crash(kind, scope, checkpoint, phase, legacy=legacy)
         with self.subTest(kind=kind, scope=scope, checkpoint="spawned"):
-            self.crash(kind, scope, "spawned", "after")
+            self.crash(kind, scope, "spawned", "after", legacy=legacy)
 
     def test_counter_crash_boundaries(self):
         self.matrix("counter", "direct_child")
 
     def test_git_crash_boundaries(self):
         self.matrix("git", "direct_child")
+
+    def test_legacy_counter_session_crash_boundaries(self):
+        self.matrix("counter", "direct_child", legacy=True)
+
+    def test_legacy_git_session_crash_boundaries(self):
+        self.matrix("git", "direct_child", legacy=True)
 
     @unittest.skipUnless(sys.platform == "linux", "Linux process scope")
     def test_linux_counter_crash_boundaries(self):
@@ -250,6 +271,14 @@ class OwnerLossTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "linux", "Linux process scope")
     def test_linux_git_crash_boundaries(self):
         self.matrix("git", "linux_subreaper")
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux process scope")
+    def test_legacy_linux_counter_session_crash_boundaries(self):
+        self.matrix("counter", "linux_subreaper", legacy=True)
+
+    @unittest.skipUnless(sys.platform == "linux", "Linux process scope")
+    def test_legacy_linux_git_session_crash_boundaries(self):
+        self.matrix("git", "linux_subreaper", legacy=True)
 
 
 if __name__ == "__main__":

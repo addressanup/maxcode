@@ -425,6 +425,33 @@ class LegacySessionTests(unittest.TestCase):
             with self.assertRaises(IntegrityError):
                 project_checkpoint(checkpoint, forged)
 
+    @unittest.skipUnless(sys.platform == "linux", "Linux descendant process scope")
+    def test_bound_legacy_session_preserves_real_descendant_adoption_crash_evidence(self):
+        for scenario in ("pipe", "git_pipe"):
+            for fault in ("crash_before_adopt", "crash"):
+                with self.subTest(scenario=scenario, fault=fault):
+                    runtime, task = self.legacy(scope="linux_subreaper", workspace=scenario.startswith("git_"))
+                    store = runtime.store
+                    store.configure_queue(1)
+                    bound = self.bind(store, task)["snapshot"]
+                    (runtime.directory / task).mkdir()
+                    worker = subprocess.run([sys.executable, str(Path(__file__).with_name("scope_worker.py")),
+                                             str(runtime.directory), task, scenario, fault],
+                                            env=child_environment(), capture_output=True, timeout=60)
+                    self.assertEqual(worker.returncode, 74, worker.stderr.decode())
+                    before = store.get(task)
+                    self.assertEqual(before["session"]["session_id"], bound["session"]["session_id"])
+                    self.assertEqual(before["execution_scope"]["state"], "active")
+                    self.assertEqual(len(before["process_resources"]), 1 if fault == "crash_before_adopt" else 2)
+                    assert_session_history(self, store, task, after=1)
+                    reconciled = runtime.status(task)
+                    self.assertEqual(reconciled["run_state"], "interrupted")
+                    self.assertEqual(reconciled["execution_scope"]["state"], "unknown")
+                    self.assertTrue(all(r["state"] == "unknown" for r in reconciled["process_resources"]))
+                    self.assertEqual(store.queue_status()["available"], 0)
+                    self.assertIsNone(runtime.launch(task))
+                    assert_session_history(self, store, task, after=1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -130,7 +130,8 @@ The [Linux descendant broker](artifacts/changes/descendant-lease-fencing.md) and
 F1 for the declared diagnostic resources. All of those handles explicitly reject
 owner-loss recovery. F2 now binds new diagnostic sessions and event checkpoints
 and projects their recorded operation/resource evidence. Explicit legacy binding
-is also implemented; remaining integration qualification follows. Later PTYs,
+is also implemented. Their [integration qualification](artifacts/changes/session-integration-qualification.md)
+completes F2 for the single-run diagnostic scope. Later PTYs,
 general file/API resources and any positive recovery codec require their own
 implementation and qualification before being admitted.
 Before broadening execution, select and

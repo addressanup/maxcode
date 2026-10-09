@@ -16,7 +16,7 @@ Platform feasibility can change these estimates.
 |---|---|---|---|---|
 | F0 / P0 | Planning and development harness; existing dual-platform decision retained. | Requirements and existing diagnostic implementation. | M | All six foundation steps have current evidence; Linux and native macOS remain required; no unsupported execution claim. |
 | F1 / P0 | Complete for the declared diagnostic scope: [fixed-counter slice](../artifacts/changes/fixed-counter-broker.md), [Git preparation ownership](../artifacts/changes/workspace-git-broker.md), [Linux descendant lease fencing](../artifacts/changes/descendant-lease-fencing.md), and [owner-loss qualification](../artifacts/changes/owner-loss-qualification.md). | F0 and existing process records/queue admission. | L; first slice M | Bind stable resource/operation identity, owner generation, and a real process handle; reject stale ownership; retain uncertainty after owner loss; release capacity only on sufficient declared-scope evidence. Test relevant AT-09/10/26 cases; no arbitrary commands. |
-| F2 / P0 | Partial: [new diagnostic session checkpoints](../artifacts/changes/diagnostic-session-checkpoints.md) bind new runs and task events atomically; [execution projections](../artifacts/changes/diagnostic-resource-projection.md) expose their recorded operation/resource evidence. [Explicit legacy binding](../artifacts/changes/legacy-session-binding.md) starts checkpoints at a new event without rewriting history. Remaining integration qualification follows. | F1 ownership contract. | L | One run/session pair and active authoritative writer; consistent task-event/version references; duplicate and crash tests reject split identity. Cover Foundation portions of AT-02/03/23. |
+| F2 / P0 | Complete for the single-run diagnostic scope: [new diagnostic session checkpoints](../artifacts/changes/diagnostic-session-checkpoints.md) bind new runs and task events atomically; [execution projections](../artifacts/changes/diagnostic-resource-projection.md) expose their recorded operation/resource evidence. [Explicit legacy binding](../artifacts/changes/legacy-session-binding.md) starts checkpoints at a new event without rewriting history. [Integration qualification](../artifacts/changes/session-integration-qualification.md) covers reconnect, service restart and new/legacy owner-loss boundaries. | F1 ownership contract. | L | One run/session pair and active authoritative writer; consistent task-event/version references; duplicate and crash tests reject split identity. Cover Foundation portions of AT-02/03/23. |
 | F3 / P0 | Supervised fixture PTY and bounded input/attach. | F1, F2; decide platform PTY/service behavior before implementation. | L | Detach preserves terminal ownership; input provenance and output gaps are explicit; cancellation confirms the declared scope or records uncertainty. Cover AT-01/02/10/19. |
 | F4 / P0 | Workspace cleanup preview, then guarded apply. | Existing worktrees; F1 resource evidence before apply. | L; preview S | Preview deletes nothing; apply rejects stale plans, dirty/untracked changes, retained references, and active/uncertain owners; retries preserve one outcome. Cover AT-29 without damaging the originating checkout. |
 | F5 / P0 | Native Linux/macOS service lifecycle and enforceable resource admission. | F0 architecture; select OS/CPU, identity, isolation, service and limit mechanisms before affected builds. | XL | Queues survive service restart; intended live owners survive; unknown owners are not replaced; unavailable mandatory controls reject admission. Platform evidence covers AT-03/04/09/11. |
@@ -32,8 +32,10 @@ Platform feasibility can change these estimates.
 | R2 / P2 | Dependency scheduling, teams and cross-agent handoff. | Stable local lifecycle; explicit coordination/ownership design. | XL | Future brief tests conflict prevention, resource limits and provenance-preserving handoff against the proposed coordination benefit. |
 | R3 / P2 | Public extensions and commercial distribution tiers. | Stable adapter contracts; explicit security, packaging and product decisions. | XL | Future brief defines extension trust/compatibility and distribution obligations before code or public promises. |
 
-Continue F2 with the remaining integration qualification across the implemented
-new-run, projection and legacy-binding paths. The
+F2's [integration qualification](../artifacts/changes/session-integration-qualification.md)
+closes the declared single-run diagnostic boundary across new-run, projection
+and legacy-binding paths. F3's fixture PTY work is next, after its scheduled
+platform/service decision. The
 [legacy binding](../artifacts/changes/legacy-session-binding.md) preserves old
 events and receipts, starts canonical history at its binding event, and retains
 owner/resource uncertainty. The read-only
@@ -41,8 +43,8 @@ owner/resource uncertainty. The read-only
 preserves original operation/resource evidence without reconstructing full
 arguments or live handles. The first
 [session checkpoint slice](../artifacts/changes/diagnostic-session-checkpoints.md)
-binds new runs and task events while reserving runtime write authority; it does
-not complete F2 or add model execution. Sequential diagnostic runs remain
+binds new runs and task events while reserving runtime write authority. These
+qualified diagnostic capabilities do not add model execution. Sequential diagnostic runs remain
 unsupported. F1's
 [qualification matrix](../artifacts/changes/owner-loss-qualification.md) closes
 the ownership contract for the fixed counter, Git roots and adopted Linux

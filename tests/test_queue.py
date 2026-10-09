@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from legacy_runtime import remove_session_bindings
+from session_assertions import assert_session_history
 
 import harness_runtime
 import jsonschema
@@ -329,6 +330,63 @@ class QueueServiceTests(unittest.TestCase):
         self.store.cancel(task, idempotency_key="stop-original")
         self.wait(lambda: self.runtime.status(queued)["run_state"] == "finished")
         self.stop(restarted)
+
+    def qualify_session_restart(self, *, crash):
+        first = self.submit("legacy-live", steps=1000, interval=50)
+        second = self.submit("legacy-pending")
+        with self.store.database._transaction(write=True) as db:
+            remove_session_bindings(db)
+            db.execute("UPDATE runtime_format SET version = 5")
+        self.runtime = Runtime(self.temp.name)
+        self.store = self.runtime.store
+        original = self.store.submit(fixture_config(1000, 50), idempotency_key="legacy-live")
+        self.store.bind_session(second, expected_version=1, idempotency_key="bind-pending")
+        third = self.submit("new-pending")
+        service = self.start(1)
+        self.wait(lambda: self.runtime.status(first)["run_state"] == "running")
+        owner = self.store.get(first)
+        bound = self.store.bind_session(first, expected_version=owner["state_version"],
+                                        idempotency_key="bind-live")["snapshot"]
+        if crash:
+            service.kill()
+            service.communicate(timeout=TIMEOUT)
+        else:
+            self.stop(service)
+        self.runtime = Runtime(self.temp.name)
+        self.store = self.runtime.store
+        code, response = self.cli("status", first)
+        self.assertEqual(code, 0, response)
+        active = response["result"]["snapshot"]
+        for field in ("run_id", "launch_id", "owner_token", "owner_generation", "process_pid", "supervisor_pid"):
+            self.assertEqual(active[field], owner[field])
+        self.assertEqual(active["session"], bound["session"])
+        self.assertEqual(active["run_state"], "running")
+        self.assertEqual(self.store.queue_status()["occupied"], 1)
+        for task in (second, third):
+            self.assertEqual(self.store.get(task)["run_state"], "queued")
+        restarted = self.start(1)
+        self.cli("cancel", first, "--idempotency-key", "release-bound-owner")
+        self.wait(lambda: all(self.runtime.status(task)["run_state"] == "finished" for task in (second, third)))
+        self.stop(restarted)
+        self.assertEqual(self.store.get(first)["run_state"], "cancelled")
+        self.assertEqual(self.store.queue_status()["occupied"], 0)
+        sessions = []
+        for task, after in ((first, owner["cursor"]["sequence"]), (second, 1), (third, 0)):
+            checkpoint = assert_session_history(self, self.store, task, after=after)
+            sessions.append(checkpoint["session_id"])
+            events = self.store.events_after(task, {"stream": "task_control", "task_id": task, "sequence": 0})["events"]
+            self.assertEqual(sum(e["type"] == "run.starting" for e in events), 1)
+        self.assertEqual(len(set(sessions)), 3)
+        self.assertEqual(sessions[0], bound["session"]["session_id"])
+        self.assertEqual(self.store.submit(fixture_config(1000, 50), idempotency_key="legacy-live"), original)
+        self.assertEqual(self.store.bind_session(first, expected_version=owner["state_version"],
+                                                 idempotency_key="bind-live")["snapshot"], bound)
+
+    def test_session_identity_survives_service_shutdown_with_mixed_queue(self):
+        self.qualify_session_restart(crash=False)
+
+    def test_session_identity_survives_service_crash_with_mixed_queue(self):
+        self.qualify_session_restart(crash=True)
 
     def test_direct_run_and_attach_cannot_bypass_limit_after_service_exit(self):
         service = self.start(1)

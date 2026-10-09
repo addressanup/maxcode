@@ -19,6 +19,8 @@ from harness_state import (Conflict, IdempotencyConflict, IncompatibleStore,
 from harness_runtime.control import Runtime, child_environment, owner_lock
 from harness_runtime.store import ACTIVE, TERMINAL, TaskStore, fixture_config
 from harness_runtime.supervisor import supervise
+from legacy_runtime import remove_session_bindings
+from session_assertions import assert_session_history
 
 ROOT = Path(__file__).resolve().parents[1]
 # Positive process/startup checks allow a busy VM to schedule Python imports.
@@ -227,6 +229,79 @@ class RuntimeCase(unittest.TestCase):
         self.assertGreater(second["output"]["observed_bytes"], 0)
         self.assertEqual(self.cli("cancel", task, "--idempotency-key", "cancel", "--wait-seconds", "5")[0], 5)
 
+    def test_cli_reconnect_resolves_new_and_live_bound_legacy_checkpoints(self):
+        config = fixture_config(steps=1000, interval_ms=50, output_limit=13)
+        legacy = self.store.submit(config, idempotency_key="legacy")["snapshot"]["task_id"]
+        with self.store.database._transaction(write=True) as db:
+            remove_session_bindings(db)
+            db.execute("UPDATE runtime_format SET version = 5")
+        self.runtime = Runtime(self.directory.name)
+        self.store = self.runtime.store
+        modern = self.store.submit(config, idempotency_key="modern")["snapshot"]["task_id"]
+        for task, key in ((legacy, "legacy"), (modern, "modern")):
+            with self.subTest(key=key):
+                original = self.store.submit(config, idempotency_key=key)
+                args = ("run", "--fixture", "counter", "--steps", "1000", "--interval-ms", "50",
+                        "--output-limit", "13", "--idempotency-key", key)
+                code, response = self.cli(*args)
+                self.assertEqual(code, 0, response)
+                self.assertEqual(response["result"]["receipt"], original)
+                owner = self.wait_for(task, {"running"})
+                deadline = time.monotonic() + PROCESS_TIMEOUT
+                while not self.store.get(task)["output"]["truncated"] and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                before = self.store.get(task)
+                self.assertTrue(before["output"]["truncated"])
+                after = 0
+                if task == legacy:
+                    after = before["cursor"]["sequence"]
+                    self.store.bind_session(task, expected_version=before["state_version"], idempotency_key="bind")
+                bound = self.store.get(task)
+                code, response = self.cli("attach", task, "--wait-seconds", "0")
+                self.assertEqual(code, 0, response)
+                current = response["result"]["snapshot"]
+                self.assertEqual(current["session"], bound["session"])
+                for field in ("task_id", "run_id", "launch_id", "owner_token", "owner_generation",
+                              "supervisor_pid", "process_pid"):
+                    self.assertEqual(current[field], owner[field])
+                replay = response["result"]["replay"]
+                self.assertEqual(base64.b64decode(replay["output"]["data"]), b"tick 0001\ntic")
+                self.assertTrue(replay["output"]["truncated"])
+                self.cli("cancel", task, "--idempotency-key", "cancel-" + key)
+                self.wait_for(task, {"cancelled"})
+                code, response = self.cli("attach", task, "--wait-seconds", "0",
+                                          "--cursor", json.dumps(replay["control"]["cursor"]),
+                                          "--output-cursor", json.dumps(replay["output"]["cursor"]))
+                self.assertEqual(code, 0, response)
+                delta = response["result"]["replay"]
+                self.assertEqual(base64.b64decode(delta["output"]["data"]), b"")
+                self.assertTrue(delta["output"]["truncated"])
+                self.assertTrue(delta["control"]["events"])
+                self.assertTrue(all(e["sequence"] > replay["control"]["cursor"]["sequence"]
+                                    for e in delta["control"]["events"]))
+                checkpoint = assert_session_history(self, self.store, task, after=after)
+                self.assertEqual(checkpoint["session_id"], bound["session"]["session_id"])
+                self.assertEqual(self.cli(*args, "--enqueue")[1]["result"]["receipt"], original)
+                events, cursor = [], control_cursor(task)
+                while True:
+                    page = self.store.events_after(task, cursor, limit=2)
+                    events.extend(page["events"])
+                    cursor = page["cursor"]
+                    if not page["has_more"]:
+                        break
+                self.assertEqual(sum(e["type"] == "run.starting" for e in events), 1)
+                self.assertEqual(sum(e["type"] == "output.truncated" for e in events), 1)
+                self.assertEqual([e["sequence"] for e in events], list(range(1, len(events) + 1)))
+                canonical = self.store.database.events_after(checkpoint["session_id"], limit=1)[0]
+                self.assertEqual(canonical["sequence"], 1)
+                self.assertEqual(canonical["payload"]["state_version"],
+                                 events[after]["payload"]["state_version"])
+                for wrong in ({"stream": "session_store", "session_id": checkpoint["session_id"], "sequence": 1},
+                              output_cursor(task)):
+                    code, rejected = self.cli("attach", task, "--cursor", json.dumps(wrong))
+                    self.assertEqual(code, 2, rejected)
+
+
     def test_concurrent_duplicate_starts_execute_only_once(self):
         with ThreadPoolExecutor(max_workers=4) as pool:
             receipts = list(pool.map(lambda _: self.store.submit(fixture_config(steps=8), idempotency_key="same"), range(8)))
@@ -245,6 +320,7 @@ class RuntimeCase(unittest.TestCase):
         output = base64.b64decode(self.store.output_after(task, output_cursor(task))["data"])
         self.assertEqual(output, b"".join(("tick %04d\n" % n).encode() for n in range(1, 9)))
         self.assertEqual(len(self.store.list_tasks()), 1)
+        assert_session_history(self, self.store, task)
 
     def test_queued_cancel_prevents_launch_and_retries_return_receipt(self):
         task = self.submit()
