@@ -181,3 +181,19 @@ Constrained packages, dependency checks, Ruff, mypy (18 modules), demo and local
 documentation checks pass. Runtime code and database formats are unchanged.
 F3 begins with its scheduled PTY/service decision; model execution, native Xcode,
 hosted CI, complete Foundation and release profiles remain separate obligations.
+
+The subsequent [F3 PTY platform contract and native probes](../artifacts/changes/pty-platform-contract.md#verification)
+establish the diagnostic launch mechanism while retaining foreground dispatch.
+The full native suite passes 245 tests with 35 Linux-only skips (280 total,
+71.519 seconds); all 280 Linux tests pass in 156.742 seconds. All nine new native
+probes pass on each profile, covering controlling/foreground terminal identity,
+binary input, interrupts, resize, backpressure, descriptor isolation, EOF and
+hangup. The real descendant probe establishes different Mac/Linux terminal
+behavior after session-leader exit and preserves the need for independent
+scope-completion evidence. Dependency checks, Ruff, mypy (18 modules), demo,
+CLI capability and local documentation checks pass. Runtime source, schemas,
+dependencies and installed capabilities are unchanged; the Linux image reuses
+the previously verified constrained wheel. F3's platform decision is complete,
+but durable terminal/input/replay and actual runtime/client integration remain
+next. Installed services, release profiles and the complete Foundation gate
+remain separate work.
