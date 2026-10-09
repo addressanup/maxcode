@@ -1,6 +1,7 @@
 *
 !Dockerfile.tests
 !pyproject.toml
+!constraints.txt
 !src/
 !src/**
 !tests/

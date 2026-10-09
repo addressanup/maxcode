@@ -1,0 +1,33 @@
+# Ordered development waves
+
+Use one active implementation at a time, on a local change branch. The default
+parallelism limit is **1**; no agents or shared-worktree concurrent writers are
+required. Read-only checks may run concurrently when independent. Tests that
+launch processes use their own temporary state. Never use the user's live
+runtime database as a fixture. No automatic publication, service installation,
+protected-branch integration or release is part of this plan.
+
+| Wave | Work / dependency | Shared files and ownership | Exit evidence |
+|---|---|---|---|
+| 0 | Complete the six-step product foundation, retaining existing decisions. | One writer owns `docs/foundation/`, package/constraints, README, CI and static-check repairs. | Six current complete rows; passing install/lint/typecheck/tests; honest platform gaps. |
+| 1 | F1: first fixed-counter live-resource broker, then remaining declared resource/recovery slices. Starts only after Wave 0. | Single writer owns `processes.py`, `supervisor.py`, `control.py`, runtime store/schema if needed, process/scope/queue tests and one change brief. | Real live handle and stable owner/resource identity; stale-owner rejection, cancellation and failure tests; uncertain owner loss retains capacity. No arbitrary command/model admission. |
+| 2 | F2: canonical run/session and task-event integration after F1's ownership contract. | Serialize changes to both stores, both schemas, supervisor and state/runtime tests. | Atomic identity/event linkage and one active writer, including duplicate/crash races. |
+| 3 | F3 fixture PTY, then F4 cleanup preview/apply, then F5 native services/resource controls. Resolve each scheduled platform/data/security decision before its affected implementation. | Process/control/store/schema are shared with all three items: sequence them. Workspace module/tests belong to F4; service/queue tests belong to F5. | Bounded PTY lifecycle; guarded cleanup; declared platform controls and service behavior have evidence. |
+| 4 | F6 deterministic Foundation qualification after F1–F5. | One integrator owns CI, pinned target profiles, fault fixtures, packaging and qualification claims. | Complete platform-specific fault matrix on Linux/macOS. Resolve the Mac Git/Xcode prerequisite before native qualification. |
+| 5 | Required P1 stages: built-in agent, external adapter, distribution, then pilot. Each stage depends on the prior gates specified in the backlog. | Keep canonical schemas/stores, policy and CLI contracts serialized; split bounded briefs before implementation. | All applicable release tests, candidate acceptance/export, signed update/removal and selected pilot evidence. |
+| Deferred | P2 remote clients, teams, public extensions/commercial scope. | No files assigned until a separate product decision and scoped brief exist. | No implementation or release promise inferred from inclusion in the roadmap. |
+
+See [priorities, effort and acceptance criteria](feature-backlog.md) for every
+feature group. A wave can contain several bounded changes; completing one F1
+counter slice does not complete all resource classes or permit skipping F2/F6.
+
+If parallel implementation is explicitly chosen later, use isolated branches or
+worktrees with disjoint file ownership, declare the cap before starting, and
+serialize integration through one owner. Never run concurrent writers against
+the shared stores/schema/CI/docs files above. Rebase and rerun affected checks
+after integration; separate branch results do not prove the combined result.
+
+Each Tier 2/3 build has one brief and actual-risk checks. Solo self-review is
+the current assurance mode. A real external, destructive or release boundary
+needs the relevant authority; ordinary local implementation and verification
+continue without a new approval transition.

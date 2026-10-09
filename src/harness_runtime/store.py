@@ -250,7 +250,8 @@ class TaskStore:
                     or re.fullmatch(r"task-[0-9a-f]{32}", cursor["task_id"]) is None):
                 raise InvalidSnapshot("Expected a task_list cursor with a task ID")
         with self.database._transaction() as db:
-            predicate, parameters = "", ()
+            predicate = ""
+            parameters: tuple[object, ...] = ()
             if cursor is not None:
                 # Resolve the immutable boundary in this database. Never silently
                 # restart pagination for an unknown or foreign task ID.

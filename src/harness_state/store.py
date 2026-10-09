@@ -284,7 +284,7 @@ class SessionStore:
         # transaction. Never retain this cache across transactions or writes.
         if verified is None:
             verified = set()
-        seen = {}
+        seen: dict[str, dict] = {}
         for reference in artifact_references(document):
             artifact_id = reference["id"]
             if artifact_id in seen:
@@ -394,5 +394,5 @@ class SessionStore:
             rows = connection.execute(
                 "SELECT * FROM events WHERE session_id = ? AND sequence > ? ORDER BY sequence LIMIT ?",
                 (session_id, after, limit)).fetchall()
-            verified = set()
+            verified: set[tuple[str, str, str, str, int]] = set()
             return [self._event(connection, row, verified=verified) for row in rows]

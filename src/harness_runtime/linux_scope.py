@@ -12,6 +12,7 @@ import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 from harness_state import StateError
 
@@ -97,8 +98,8 @@ def capability():
 class Child:
     pid: int
     fd: int
-    resource_id: str = None
-    term_at: float = None
+    resource_id: Optional[str] = None
+    term_at: Optional[float] = None
     kill_sent: bool = False
 
 

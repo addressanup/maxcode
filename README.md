@@ -12,7 +12,8 @@ implemented whole-scope descendant-cleanup proof.
 
 ## Development loop
 
-Start with the [greenfield readiness and ordered backlog](docs/cli-coding-harness.md#greenfield-readiness-and-ordered-backlog).
+Start with the [six-step foundation status](docs/foundation/README.md) and
+[prioritized backlog](docs/foundation/feature-backlog.md).
 Keep product framing, acceptance criteria, architecture decisions, risks, the
 verification harness, and the next build's scope current. Resolve decisions that
 affect the next build before implementing it. Greenfield planning and the
@@ -43,10 +44,16 @@ From this checkout, upgrade the virtual environment's pip before the editable in
 ```sh
 python3 -m venv .venv
 .venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install -e .
+.venv/bin/python -m pip install -c constraints.txt -e '.[dev]'
+.venv/bin/python -m pip check
+.venv/bin/python -m ruff check src tests examples
+.venv/bin/python -m mypy
 .venv/bin/python -m unittest discover -s tests -v
 .venv/bin/python examples/session_store_demo.py
 ```
+
+The [development harness](docs/foundation/harness.md) records check scope,
+environment configuration, logging, and current verification limits.
 
 The demo uses synthetic fixture data in a temporary database. It imports a checkpoint, saves a tool result, reopens the database, and verifies the saved bytes. No model calls, project edits, network requests, or live resource recovery occur.
 

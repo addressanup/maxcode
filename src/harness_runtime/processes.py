@@ -13,6 +13,7 @@ import signal
 import subprocess
 import time
 from dataclasses import dataclass
+from typing import IO, cast
 
 from harness_state import Conflict, StateError
 from .linux_scope import ScopeUncertain
@@ -98,7 +99,7 @@ def run_process(argv, *, cwd, env, timeout, output_limit=None, owner=None,
     """
     resource_id = owner.admit(purpose, argv, cwd) if owner else None
     process = None
-    pipes = {}
+    pipes: dict[IO[bytes], bytearray] = {}
     settled = False
 
     def record(state, **fields):
@@ -128,7 +129,9 @@ def run_process(argv, *, cwd, env, timeout, output_limit=None, owner=None,
             record_empty_scope()
             settled = True
             raise ProcessLaunchFailed("Unable to start the owned process") from exc
-        pipes = {process.stdout: bytearray()}
+        # stdout is always PIPE for this runner.
+        stdout = cast(IO[bytes], process.stdout)
+        pipes = {stdout: bytearray()}
         if process.stderr is not None:
             pipes[process.stderr] = bytearray()
         record("running", pid=process.pid)
@@ -170,14 +173,14 @@ def run_process(argv, *, cwd, env, timeout, output_limit=None, owner=None,
                     else:
                         remaining = len(data) if output_limit is None else max(0, output_limit - collected)
                         kept = data[:remaining]
-                        pipes[key.fileobj].extend(kept)
+                        pipes[cast(IO[bytes], key.fileobj)].extend(kept)
                         collected += len(kept)
                         if len(kept) < len(data) and stop_reason is None:
                             stop_reason = "process_output_limit_exceeded"
                 code = process.poll()
                 if code is not None and reaped_at is None:
                     reaped_at = time.monotonic()
-                if code is not None and not scope_drained:
+                if code is not None and scope is not None and not scope_drained:
                     try:
                         scope_drained = scope.step(resource_id)
                     except (OSError, ScopeUncertain) as exc:
@@ -189,12 +192,12 @@ def run_process(argv, *, cwd, env, timeout, output_limit=None, owner=None,
                     settled = True
                     if stop_reason:
                         raise ProcessStopped(stop_reason, returncode=code)
-                    return ProcessResult(code, bytes(pipes[process.stdout]),
+                    return ProcessResult(code, bytes(pipes[stdout]),
                                          bytes(pipes[process.stderr]) if process.stderr is not None else b"")
                 if code is None and kill_at is not None and now - kill_at >= KILL_GRACE_SECONDS:
                     record("unknown", reason="process_termination_unconfirmed")
                     raise ProcessStopped("process_termination_unconfirmed", confirmed=False)
-                if (code is not None and scope_drained and selector.get_map() and
+                if (code is not None and reaped_at is not None and scope_drained and selector.get_map() and
                         time.monotonic() - reaped_at >= TERM_GRACE_SECONDS + KILL_GRACE_SECONDS):
                     # Child exit and pipe closure are separate evidence. An open
                     # pipe after exit may belong to an untracked descendant.

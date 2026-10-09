@@ -492,6 +492,9 @@ Pilot sample size, comparison workflow, observation period, and pass threshold r
 This planning checkpoint was updated on 8 October 2026. It records coverage and
 remaining decisions under the dual-platform release scope. Requirement IDs and
 release-test IDs are retained; their platform coverage now includes Linux and macOS.
+The [six-step foundation status](foundation/README.md), assessed on 9 October,
+is the current completion record and supplements this earlier readiness checkpoint
+with priorities/effort, scored decisions, static checks and ordered work waves.
 `l7-greenfield` is complete when the product framing, acceptance criteria,
 constraints, architecture, stack, verification harness, risks, and first backlog
 are sufficient for the next scoped build. A later decision can remain open when

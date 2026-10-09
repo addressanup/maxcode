@@ -1,0 +1,9 @@
+# Runtime resolution; use with pip install -c constraints.txt .
+jsonschema==4.25.1
+attrs==26.1.0
+jsonschema-specifications==2025.9.1
+referencing==0.36.2; python_version < "3.10"
+referencing==0.37.0; python_version >= "3.10"
+rpds-py==0.27.1; python_version < "3.11"
+rpds-py==2026.9.1; python_version >= "3.11"
+typing_extensions==4.16.0; python_version < "3.13"

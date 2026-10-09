@@ -150,7 +150,8 @@ def validate_snapshot(snapshot):
                 raise InvalidSnapshot("Operation and resource ownership differ")
 
     previous_sequence = -1
-    proposed, results = set(), set()
+    proposed: set[str] = set()
+    results: set[str] = set()
     for message in conversation["messages"]:
         sequence = message["event_sequence"]
         if not previous_sequence < sequence <= conversation["through_sequence"]:

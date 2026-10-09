@@ -1,0 +1,39 @@
+# Prioritized feature backlog
+
+This supplements the existing [ordered Foundation backlog](../cli-coding-harness.md#remaining-foundation-backlog)
+and [delivery stages](../cli-coding-harness.md#delivery-sequence-and-open-decisions).
+It retains their scope and dependencies. Requirement IDs and AT tests in the
+[specification](../cli-coding-harness.md) remain authoritative.
+
+P0 is the blocking deterministic runtime work; P1 is subsequent required
+first-release work and the pilot; P2 is explicitly deferred product scope.
+P1 does not waive a first-release requirement. Effort is a planning estimate for
+one developer with agent assistance, not a deadline: S = 1–3 days, M = 4–10 days,
+L = 2–4 weeks, XL = more than 4 weeks and must be split before implementation.
+Platform feasibility can change these estimates.
+
+| ID / priority | Feature and status | Dependencies | Effort | Acceptance criteria |
+|---|---|---|---|---|
+| F0 / P0 | Planning and development harness; existing dual-platform decision retained. | Requirements and existing diagnostic implementation. | M | All six foundation steps have current evidence; Linux and native macOS remain required; no unsupported execution claim. |
+| F1 / P0 | Live-resource broker and explicit owner-loss behavior; next build is one fixed counter. | F0 and existing process records/queue admission. | L; first slice M | Bind stable resource/operation identity, owner generation, and a real process handle; reject stale ownership; retain uncertainty after owner loss; release capacity only on sufficient declared-scope evidence. Test relevant AT-09/10/26 cases; no arbitrary commands. |
+| F2 / P0 | Canonical task/run/session integration. | F1 ownership contract. | L | One run/session pair and active authoritative writer; consistent task-event/version references; duplicate and crash tests reject split identity. Cover Foundation portions of AT-02/03/23. |
+| F3 / P0 | Supervised fixture PTY and bounded input/attach. | F1, F2; decide platform PTY/service behavior before implementation. | L | Detach preserves terminal ownership; input provenance and output gaps are explicit; cancellation confirms the declared scope or records uncertainty. Cover AT-01/02/10/19. |
+| F4 / P0 | Workspace cleanup preview, then guarded apply. | Existing worktrees; F1 resource evidence before apply. | L; preview S | Preview deletes nothing; apply rejects stale plans, dirty/untracked changes, retained references, and active/uncertain owners; retries preserve one outcome. Cover AT-29 without damaging the originating checkout. |
+| F5 / P0 | Native Linux/macOS service lifecycle and enforceable resource admission. | F0 architecture; select OS/CPU, identity, isolation, service and limit mechanisms before affected builds. | XL | Queues survive service restart; intended live owners survive; unknown owners are not replaced; unavailable mandatory controls reject admission. Platform evidence covers AT-03/04/09/11. |
+| F6 / P0 | Complete deterministic Foundation qualification. | F1–F5 and pinned platform profiles. | L | Run disconnect/replay, concurrency, launch/commit fault, retry, owner-loss, descendant cancellation, and cleanup matrix on both targets. All Foundation exit obligations pass before built-in agents. |
+| A1 / P1 | Provider adapters, canonical projections, inference admission and profiles. | F6; select two distinct base models, pinned protocols and counting methods. | XL | Reconstruct requests from local state; test priority mapping, malformed/stale proposals, tool pairing and prompt budgets. Cover AT-08/16/23/24/28. |
+| A2 / P1 | Policy-controlled tools, approvals/revocation and budgets. | F6, A1, enforcing identity/profile decisions. | XL | Every controlled operation crosses the runtime gate; missing/revoked authority, unsafe paths, network/credential exposure and exhausted budgets fail closed. Cover AT-05/06/08/11/12/16/19. |
+| A3 / P1 | Atomic model switching and validated context distillation. | A1, A2, F1/F2 resource/session continuity. | XL | Stable run/session identity; exactly one admitted epoch; phase failures resolve without replaying unknown effects; summaries cannot change authority and actual requests fit budgets. Cover AT-25–28. |
+| A4 / P1 | Candidate-bound checks, acceptance, artifacts and export. | A2 and candidate-capture/retention decisions. | XL | Missing/stale checks cannot complete a task; accepted exports bind the checked candidate; races invalidate acceptance; retained outputs survive cleanup. Cover AT-07/15/17/20/21/29. |
+| E1 / P1 | One external-agent adapter on both platforms. | F6 and applicable policy/lifecycle controls; choose product, version and mode first. | XL | Effective capability report and all applicable lifecycle/compatibility tests pass on Linux/macOS; external credentials/licenses are disclosed. Cover AT-01–14/16/19/22 as applicable. |
+| D1 / P1 | Installation, diagnostics, signed updates, migrations and removal. | F6, A1–A4, E1; decide signing, package architectures, backup and retention. | XL | Integrity/signature checks, migration rollback and ownership-preserving updates pass; removal preserves user work. Native Xcode diagnostic fixture passes. Cover AT-13/18/21/22. |
+| V1 / P1 | Pilot and measured product validation. | Required lifecycle implemented; select cohort, comparison, observation period and pass threshold before recruitment. | L plus observation period | Record matched-workflow resume time, reconstruction steps, restarts, accepted outcomes, repeat use, setup burden and failures. Assess against the preselected threshold; publish no invented benefit. |
+| R1 / P2 | Remote/mobile/desktop clients and hosted execution. | Stable local interface, release evidence, separate authentication/threat-model/product decision. | XL | Future brief defines authorized remote reconnect and ownership behavior, then tests it; no first-release dependency. |
+| R2 / P2 | Dependency scheduling, teams and cross-agent handoff. | Stable local lifecycle; explicit coordination/ownership design. | XL | Future brief tests conflict prevention, resource limits and provenance-preserving handoff against the proposed coordination benefit. |
+| R3 / P2 | Public extensions and commercial distribution tiers. | Stable adapter contracts; explicit security, packaging and product decisions. | XL | Future brief defines extension trust/compatibility and distribution obligations before code or public promises. |
+
+F1 is the next product build after foundation completion. Refine one bounded
+slice at a time; later rows need their own briefs and decision evidence. Existing
+persistence, diagnostic supervision, Git workspaces, process records, Linux
+subreaper support and queue admission are baseline capabilities, not unfinished
+features being rescheduled here.

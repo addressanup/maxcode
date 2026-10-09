@@ -1,0 +1,81 @@
+# Development harness
+
+The implementation is a Python package under `src/`: `harness_state` owns
+canonical snapshot/blob persistence; `harness_runtime` owns diagnostic CLI,
+queue, supervision, process tracking and Git workspaces. Each package includes
+its JSON Schema. `tests/` uses unittest with real temporary databases/processes;
+`examples/` contains a deterministic persistence demo; `schemas/examples/`
+contains canonical fixtures. Product contracts and handoffs live in `docs/`.
+
+Run the same commands as [CI](../../.github/workflows/tests.yml):
+
+```sh
+python3.11 -m venv .venv
+.venv/bin/python -m pip install --upgrade pip
+.venv/bin/python -m pip install -c constraints.txt -e '.[dev]'
+.venv/bin/python -m pip check
+.venv/bin/python -m ruff check src tests examples
+.venv/bin/python -m mypy
+.venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python examples/session_store_demo.py
+```
+
+Ruff enables import, syntax and Pyflakes correctness checks (`E4`, `E9`, `F`).
+Mypy checks all source modules and the demo, including unannotated function
+bodies. It targets Python 3.9 syntax/types and Linux stdlib declarations because
+`linux_scope.py` deliberately uses Linux-only primitives behind capability
+checks. It is incremental checking, not strict typing or proof that all dynamic
+records have static types. Tests verify behavior on each actual OS.
+
+The [pinned Linux image](../../Dockerfile.tests) installs the same constrained
+package/dev tools, runs lint/types/tests/demo as UID 10001, and stores databases
+inside the container. Reproduce from the repository root:
+
+```sh
+docker build -f Dockerfile.tests -t maxcode-foundation-tests:local .
+docker run --rm maxcode-foundation-tests:local
+```
+
+CI installs a wheel on Linux and macOS with Python 3.11 and runs the checks plus
+demo. Actions and the Linux base image are pinned by commit/digest. Moving
+hosted runners are development coverage, not pinned release OS/CPU profiles.
+Hosted CI evidence requires publication and an actual run; neither has occurred.
+
+## Configuration and logging
+
+The CLI reads `XDG_STATE_HOME` when choosing the default state directory, with
+`~/.local/state/maxcode` as the fallback; `--state-dir` overrides it. The reviewed
+[environment example](../../.env.example) contains no secrets and is not loaded
+automatically. Diagnostic children receive the runtime's fixed minimal
+environment, not provider credentials from the caller. Tests use private
+temporary directories; do not run verification against live task databases.
+
+Logging currently means durable typed task-control events, bounded fixture output
+and structured CLI result/error JSON, documented in the
+[runtime replay contract](../diagnostic-runtime.md#persistence-and-replay).
+`attach`/`status` expose those records and explicit reason codes. The detached
+supervisor's stdout/stderr are discarded; an unexpected failure is reconciled
+conservatively, not diagnosed with a retained traceback. Redaction, telemetry,
+general agent-output logs and complete release observability are future work.
+That limitation is acceptable only for the current fixed diagnostic profile.
+
+## Verification at this assessment
+
+9 October 2026: package install, `pip check`, Ruff, mypy (16 source files) and
+persistence demo pass on macOS 27.0.1 arm64, Python 3.11.15, SQLite 3.53.1.
+The full native suite ran 161 tests: 110 passed, 27 Linux-only cases skipped,
+and 24 workspace cases failed because sanitized system `/usr/bin/git` exits 69
+at the host's unaccepted Xcode license. Direct Command Line Tools Git 2.54.0
+works for repository inspection, but the runtime intentionally uses system Git
+under its own clean environment; changing the outer shell PATH cannot repair
+that prerequisite. No license agreement or machine-wide developer setting was
+changed. Re-run native workspace checks after the owner resolves that setup.
+
+The complete constrained install, dependency check, Ruff, mypy, all 161 tests
+(80.673 seconds, no skips) and persistence demo pass in the pinned Linux test
+image on Linux 7.0.12 linuxkit aarch64, Python 3.11.17, SQLite 3.40.1. This supplies
+passing harness evidence. It does not repair the native Mac Git prerequisite,
+prove hosted CI, or qualify a release platform. The final source diff received
+solo self-review; static-check repairs add type information and spell out
+existing nullability guards without changing the runtime contract. Any later
+runtime change must repeat relevant checks against its own final source.
