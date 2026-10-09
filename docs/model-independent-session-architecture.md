@@ -142,8 +142,11 @@ precede descendant completion; scope evidence stays separate. The
 [durable PTY slice](artifacts/changes/durable-pty.md) now binds the live master to
 the original run lease and owner generation, records bounded user input before
 one write, and replays output with explicit gaps. Owner loss never recovers a
-terminal or repeats unknown input. Broader F3 integration qualification is next;
-general file/API resources and any positive recovery codec require their own
+terminal or repeats unknown input. Its
+[integration qualification](artifacts/changes/pty-integration-qualification.md)
+completes F3 for the fixed diagnostic fixture, including repository-backed
+concurrency and input/replay failure boundaries. General file/API resources and
+any positive recovery codec require their own
 implementation and qualification before being admitted.
 Before broadening execution, select and
 test native filesystem/network restrictions, credential and control-state

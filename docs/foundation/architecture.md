@@ -46,8 +46,9 @@ Git preparation and their adopted Linux descendants in the trusted diagnostic pr
 supervisor-owned native PTYs through a fresh helper, retaining foreground
 dispatch for the pinned diagnostic profiles. Native probes establish mechanism
 feasibility; the [durable PTY slice](../artifacts/changes/durable-pty.md) implements
-runtime admission, terminal state, bounded input and output gaps. Broader F3
-integration qualification is next. Terminal EOF does not prove descendant termination. Native enforcement,
+runtime admission, terminal state, bounded input and output gaps. The
+[integration qualification](../artifacts/changes/pty-integration-qualification.md)
+completes F3 for this fixed fixture. Terminal EOF does not prove descendant termination. Native enforcement,
 local identity, OS service installation,
 supported OS/CPU versions, provider contracts and artifact capture have explicit
 decision points in the [requirements risk table](../cli-coding-harness.md#risks-and-decisions-by-dependency)

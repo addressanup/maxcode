@@ -31,9 +31,10 @@ covers CLI reconnect/replay, service restart and new/legacy owner-loss paths.
 F3's [platform contract](../artifacts/changes/pty-platform-contract.md) and
 [durable PTY slice](../artifacts/changes/durable-pty.md) now implement its fixed
 terminal lifecycle, bounded user input and typed output replay on both diagnostic
-profiles. F3 remains in progress; the
+profiles. Their [integration qualification](../artifacts/changes/pty-integration-qualification.md)
+completes F3 for the fixed diagnostic fixture. The
 [ordered product backlog](../cli-coding-harness.md#remaining-foundation-backlog)
-next qualifies broader terminal integration.
+continues with F4's read-only workspace cleanup preview.
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
 

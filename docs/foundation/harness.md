@@ -33,7 +33,7 @@ inside the container. Reproduce from the repository root:
 
 ```sh
 docker build -f Dockerfile.tests -t maxcode-foundation-tests:local .
-docker run --rm maxcode-foundation-tests:local
+docker run --rm --init maxcode-foundation-tests:local
 ```
 
 CI installs a wheel on Linux and macOS with Python 3.11 and runs the checks plus
@@ -215,3 +215,18 @@ Runtime format 7 adds optional terminal/input state; canonical database format 2
 and old counter history remain unchanged. Broader F3 integration qualification is
 next; installed services, native Xcode, hosted CI and the complete Foundation gate
 remain separate work.
+
+The subsequent [PTY integration qualification](../artifacts/changes/pty-integration-qualification.md#verification)
+closes F3 for the fixed diagnostic fixture. Thirteen new tests join concurrent
+repository terminals, mixed queues, dispatcher loss, separate workspace edits,
+input acknowledgment loss, real syscall counts, multi-page replay and preparation/
+dispatch/storage failures. The final Mac suite passes 281 tests with 40 Linux-only
+skips (321 total, 112.998 seconds); Linux passes all 321 in 193.606 seconds. Focused
+integration checks pass 12 plus one skip on Mac and all 13 on Linux. Install and
+dependency checks, Ruff, mypy (21 modules), demo and documentation checks pass.
+All 57 source/test/schema/config files match the tested Linux image byte-for-byte.
+The existing 30-generation cleanup stress test failed once in the first Linux
+full run, then passed unchanged in isolation and in the full rerun; its bounded
+emergency-cleanup limitation is retained in the handoff. No runtime, schema,
+dependency, deadline or capability change was needed. F4's read-only workspace
+cleanup preview is next; the complete Foundation and release gates remain open.
