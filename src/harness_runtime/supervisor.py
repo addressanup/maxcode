@@ -3,15 +3,14 @@
 import argparse
 import os
 import signal
-import sys
 import uuid
-from pathlib import Path
 
 from harness_state import StateError
-from .control import Runtime, child_environment, owner_lock
+from .broker import CounterBroker
+from .control import Runtime, owner_lock
 from .git_workspace import GitInterrupted, Workspaces
 from .linux_scope import LinuxScope, ScopeUnavailable
-from .processes import ProcessLaunchFailed, ProcessOwner, ProcessStopped, run_process
+from .processes import ProcessLaunchFailed, ProcessOwner, ProcessStopped
 
 
 def supervise(runtime, task_id, *, dedicated_worker=False):
@@ -57,16 +56,8 @@ def supervise(runtime, task_id, *, dedicated_worker=False):
                     return
             # Admission checks the durable cancellation decision before every
             # child, including the transition from ready workspace to fixture.
-            config = record["config"]
-            result = run_process(
-                [sys.executable, "-I", str(Path(__file__).with_name("fixture.py")), "--steps", str(config["steps"]),
-                 "--interval-ms", str(config["interval_ms"])],
-                cwd=working_directory, env=child_environment(),
-                timeout=config["steps"] * config["interval_ms"] / 1000 + 5,
-                owner=process_owner, purpose="fixture", merge_stderr=True,
-                on_start=lambda pid: runtime.store.started(task_id, owner, pid),
-                on_output=lambda data: runtime.store.append_output(task_id, owner, data))
-            runtime.store.finish(task_id, owner, result.returncode)
+            result = CounterBroker(process_owner, acquired).run_counter(working_directory)
+            runtime.store.finish(task_id, owner, result.returncode, expected_generation=record["owner_generation"])
         except ProcessStopped as exc:
             if not exc.confirmed:
                 runtime.store.interrupt(task_id, exc.reason)
@@ -76,11 +67,13 @@ def supervise(runtime, task_id, *, dedicated_worker=False):
                 if preparing and runtime.store.get(task_id)["process_pid"] is None:
                     runtime.store.cancel_preparation(task_id, owner)
                 else:
-                    runtime.store.finish(task_id, owner, exc.returncode)
+                    runtime.store.finish(task_id, owner, exc.returncode, expected_generation=record["owner_generation"])
             else:
-                runtime.store.finish(task_id, owner, exc.returncode, failure=exc.reason)
+                runtime.store.finish(task_id, owner, exc.returncode, failure=exc.reason,
+                                     expected_generation=record["owner_generation"])
         except ProcessLaunchFailed:
-            runtime.store.finish(task_id, owner, None, failure="fixture_launch_failed")
+            runtime.store.finish(task_id, owner, None, failure="fixture_launch_failed",
+                                 expected_generation=record["owner_generation"])
         except Exception:
             # run_process cleans up its live child before propagating failures.
             try:

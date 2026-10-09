@@ -352,7 +352,7 @@ import os, sys
 from harness_runtime.control import Runtime
 from harness_runtime.supervisor import supervise
 runtime = Runtime(sys.argv[1])
-runtime.store.started = lambda *args: os._exit(71)
+runtime.store.started = lambda *args, **kwargs: os._exit(71)
 supervise(runtime, sys.argv[2])
 """
         process = subprocess.Popen([sys.executable, "-c", script, self.directory.name, task],

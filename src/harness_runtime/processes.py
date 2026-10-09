@@ -59,7 +59,7 @@ class ProcessOwner:
             return "cancellation_requested"
         return None
 
-    def admit(self, purpose, argv, cwd):
+    def admit(self, purpose, argv, cwd, *, expected_generation=None):
         reason = self.stop_reason()
         if reason:
             raise ProcessStopped(reason)
@@ -68,6 +68,9 @@ class ProcessOwner:
         digest = hashlib.sha256(json.dumps({"argv": argv, "cwd": str(cwd)},
                                           sort_keys=True, ensure_ascii=True).encode("utf-8")).hexdigest()
         try:
+            if expected_generation is not None:
+                return self.store.process_admit(self.task_id, self.owner, purpose, digest,
+                                                expected_generation=expected_generation)
             return self.store.process_admit(self.task_id, self.owner, purpose, digest)
         except Conflict:
             # Cancellation and admission compete in the same store transaction.
@@ -91,20 +94,32 @@ def signal_child(process, sig):
 
 
 def run_process(argv, *, cwd, env, timeout, output_limit=None, owner=None,
-                purpose="workspace_git", on_start=None, on_output=None, merge_stderr=False):
+                purpose="workspace_git", on_start=None, on_output=None, merge_stderr=False, broker=None):
     """Internal fixed-command runner; never exposed as an arbitrary-command CLI.
 
     A finite read cap applies to collected output. Streaming output goes to its
     caller's bounded spool. Stops keep draining output during TERM/KILL cleanup.
     """
-    resource_id = owner.admit(purpose, argv, cwd) if owner else None
+    resource_id = (broker.admit(purpose, argv, cwd) if broker else
+                   owner.admit(purpose, argv, cwd) if owner else None)
     process = None
     pipes: dict[IO[bytes], bytearray] = {}
     settled = False
 
     def record(state, **fields):
-        if owner:
+        if broker:
+            broker.record(resource_id, state, **fields)
+        elif owner:
             owner.update(resource_id, state, **fields)
+
+    def current_stop_reason():
+        return broker.stop_reason() if broker else owner.stop_reason() if owner else None
+
+    def stop_child(sig, *, emergency=False):
+        if broker:
+            broker.signal(resource_id, sig, emergency=emergency)
+        else:
+            signal_child(process, sig)
 
     scope = owner.scope if owner else None
 
@@ -113,17 +128,20 @@ def run_process(argv, *, cwd, env, timeout, output_limit=None, owner=None,
             owner.store.scope_empty(owner.task_id, owner.owner)
 
     try:
-        reason = owner.stop_reason() if owner else None
+        reason = current_stop_reason()
         if reason:
             record("not_started", reason=reason)
             record_empty_scope()
             settled = True
             raise ProcessStopped(reason)
         try:
-            process = subprocess.Popen(argv, cwd=str(cwd), env=env,
-                                       stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
-                                       start_new_session=True, close_fds=True)
+            if broker:
+                process = broker.spawn(resource_id)
+            else:
+                process = subprocess.Popen(argv, cwd=str(cwd), env=env,
+                                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                           stderr=subprocess.STDOUT if merge_stderr else subprocess.PIPE,
+                                           start_new_session=True, close_fds=True)
         except OSError as exc:
             record("not_started", reason="process_launch_failed")
             record_empty_scope()
@@ -153,16 +171,16 @@ def run_process(argv, *, cwd, env, timeout, output_limit=None, owner=None,
                 if code is not None and reaped_at is None:
                     reaped_at = now
                 if stop_reason is None:
-                    stop_reason = owner.stop_reason() if owner else None
+                    stop_reason = current_stop_reason()
                     if stop_reason is None and code is None and now >= deadline:
                         stop_reason = "process_deadline_exceeded"
                 if stop_reason and term_at is None:
                     record("stopping", reason=stop_reason)
-                    signal_child(process, signal.SIGTERM)
+                    stop_child(signal.SIGTERM)
                     # Persistence time before the signal is not TERM grace.
                     term_at = time.monotonic()
                 if term_at is not None and kill_at is None and now - term_at >= TERM_GRACE_SECONDS:
-                    signal_child(process, signal.SIGKILL)
+                    stop_child(signal.SIGKILL)
                     kill_at = time.monotonic()
                 for key, _ in selector.select(POLL_SECONDS):
                     data = os.read(key.fd, 65536)
@@ -208,7 +226,7 @@ def run_process(argv, *, cwd, env, timeout, output_limit=None, owner=None,
     except BaseException as exc:
         if process is not None and (not settled or (scope and scope.children)):
             # Storage/consumer failures still require best-effort owned cleanup.
-            signal_child(process, signal.SIGKILL)
+            stop_child(signal.SIGKILL, emergency=True)
             try:
                 code = process.wait(timeout=KILL_GRACE_SECONDS)
             except subprocess.TimeoutExpired:

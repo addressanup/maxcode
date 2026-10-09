@@ -79,3 +79,8 @@ prove hosted CI, or qualify a release platform. The final source diff received
 solo self-review; static-check repairs add type information and spell out
 existing nullability guards without changing the runtime contract. Any later
 runtime change must repeat relevant checks against its own final source.
+
+The subsequent [fixed-counter broker verification](../artifacts/changes/fixed-counter-broker.md#verification-and-self-review)
+reassesses the harness against that runtime change: 175 Linux tests pass, 124
+native Mac tests pass with 27 Linux-only skips, and all 17 source/demo modules
+pass mypy. The same 24 native Git cases remain blocked by host setup.

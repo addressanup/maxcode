@@ -2,7 +2,7 @@
 
 The runtime owns each run session, execution loop, tools, and durable state. Each LLM invocation receives an explicitly constructed request and returns proposed content or actions. Replacing the model changes the model profile and its adapters while preserving the task and its runtime-owned resources.
 
-This is the normative architecture contract for A4, D4, D5, E4, H4, K1, K3, K4, M3, M4, S2, and T4 under the language rules in the [CLI specification](cli-coding-harness.md). It specifies proposed behavior, not completed implementation. Examples, source explanations, and implementation-status statements are informative. The [snapshot schema](../src/harness_state/session-state.v1.schema.json) and [example](../schemas/examples/session-state.v1.json) define its serialization shape. A [local persistence foundation](../README.md) implements snapshot storage and a subset of validation. Provider adapters, the resource broker, context distillation, and the switch coordinator remain unimplemented.
+This is the normative architecture contract for A4, D4, D5, E4, H4, K1, K3, K4, M3, M4, S2, and T4 under the language rules in the [CLI specification](cli-coding-harness.md). It specifies proposed behavior, not completed implementation. Examples, source explanations, and implementation-status statements are informative. The [snapshot schema](../src/harness_state/session-state.v1.schema.json) and [example](../schemas/examples/session-state.v1.json) define its serialization shape. A [local persistence foundation](../README.md) implements snapshot storage and a subset of validation. A [supervisor-local counter broker](artifacts/changes/fixed-counter-broker.md) now binds one diagnostic process to its live owner. Provider adapters, a general resource broker/recovery service, context distillation, and the switch coordinator remain unimplemented.
 
 The example shows a committed switch from epoch 3 to epoch 4 while two earlier tool operations remain owned by their original workers. Its [content-blob fixture](../schemas/examples/session-state.v1.artifacts.json) supplies the exact referenced bytes for integrity checks. Its preparation manifest is explicitly not dispatch-ready: payload digest, final counting method, and usage reservation remain null while tool results are pending. Resource and provider identities are fictional; the example does not establish a live run session or a tested recovery codec.
 
@@ -83,9 +83,12 @@ behavior to be specified and tested before installation support. Apple's
 distinguishes per-user agents from system daemons and constrains daemonization;
 the existing detached supervisor cannot simply be assumed compatible with either.
 
-The next build binds one existing fixed counter process to this broker contract
-on both platforms. It uses the current trusted diagnostic boundary and adds no
-general command or model admission. Before broadening execution, select and
+The first broker slice binds one existing fixed counter process to this contract
+through a live run-lock lease and recorded owner generation. It uses the current
+trusted diagnostic boundary and adds no general command or model admission.
+Remaining F1 work extends ownership to other declared resource classes and
+supported recovery; the counter descriptor explicitly rejects owner-loss recovery.
+Before broadening execution, select and
 test native filesystem/network restrictions, credential and control-state
 separation, descendant termination, and mandatory resource limits. Include a
 native Xcode build/check fixture in macOS qualification. Required unavailable

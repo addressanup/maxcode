@@ -11,7 +11,7 @@ from pathlib import Path
 from contextlib import contextmanager
 
 from harness_state import StateError, StorageError
-from harness_runtime import git_workspace, linux_scope, processes, supervisor
+from harness_runtime import broker, git_workspace, linux_scope, processes
 from harness_runtime.control import Runtime
 from harness_runtime.supervisor import supervise
 
@@ -130,13 +130,13 @@ elif fault == "exit_record":
 elif fault == "ignore_sigchld":
     signal.signal(signal.SIGCHLD, signal.SIG_IGN)
 elif fault == "deadline":
-    run = supervisor.run_process
+    run = broker.run_process
 
     def short_deadline(*args, **kwargs):
         kwargs["timeout"] = 0.3
         return run(*args, **kwargs)
 
-    supervisor.run_process = short_deadline
+    broker.run_process = short_deadline
     git_workspace.GIT_TIMEOUT = 0.3
     if scenario.startswith("git_"):
         def prepare(self, task, owner):

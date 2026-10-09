@@ -327,9 +327,9 @@ class TaskStore:
                 "SELECT task_id FROM runtime_tasks WHERE state = 'queued' ORDER BY created_at, task_id LIMIT ?",
                 (limit,))]
 
-    def started(self, task_id, owner, process_pid):
+    def started(self, task_id, owner, process_pid, *, expected_generation=None):
         with self.database._transaction(write=True) as db:
-            row = self._owned(db, task_id, owner)
+            row = self._owned(db, task_id, owner, expected_generation=expected_generation)
             if row["state"] not in ("starting", "stopping") or row["process_pid"] is not None:
                 raise Conflict("A process is already recorded for this launch")
             # A cancellation committed during Popen remains stopping.
@@ -338,9 +338,12 @@ class TaskStore:
                                     "cancellation_requested" if state == "stopping" else "fixture_running",
                                     "run.started", process_pid=process_pid)
 
-    def _owned(self, db, task_id, owner):
+    def _owned(self, db, task_id, owner, *, expected_generation=None):
+        if expected_generation is not None:
+            _integer(expected_generation, 1, 2**53 - 1, "Expected owner generation")
         row = self._row(db, task_id)
-        if row["owner"] != owner or row["state"] not in ACTIVE:
+        if (row["owner"] != owner or row["state"] not in ACTIVE or
+                (expected_generation is not None and row["owner_generation"] != expected_generation)):
             raise Conflict("The supervisor no longer owns this active run")
         return row
 
@@ -376,12 +379,12 @@ class TaskStore:
             self._scope_write(db, task_id, scope, "unsupported", "linux_scope_unavailable")
             return self._transition(db, task_id, "failed", "linux_scope_unavailable", "run.failed")
 
-    def process_admit(self, task_id, owner, purpose, command_digest):
+    def process_admit(self, task_id, owner, purpose, command_digest, *, expected_generation=None):
         if (purpose not in ("fixture", "workspace_git") or type(command_digest) is not str or
                 not re.fullmatch(r"[0-9a-f]{64}", command_digest)):
             raise InvalidSnapshot("Expected a supported process purpose and command digest")
         with self.database._transaction(write=True) as db:
-            row = self._owned(db, task_id, owner)
+            row = self._owned(db, task_id, owner, expected_generation=expected_generation)
             resources = json.loads(row["process_resources"])
             scope = json.loads(row["execution_scope"])
             if (row["state"] != "starting" or row["process_tracking"] not in ("direct_children", "linux_subreaper") or
@@ -519,11 +522,11 @@ class TaskStore:
             state = "interrupted" if uncertain else "failed"
             return self._transition(db, task_id, state, error_code, "run." + state)
 
-    def append_output(self, task_id, owner, data):
+    def append_output(self, task_id, owner, data, *, expected_generation=None):
         if type(data) is not bytes or len(data) > 65536:
             raise InvalidSnapshot("Output chunks must contain at most 65536 bytes")
         with self.database._transaction(write=True) as db:
-            row = self._owned(db, task_id, owner)
+            row = self._owned(db, task_id, owner, expected_generation=expected_generation)
             cap = json.loads(row["config"])["output_limit"]
             kept = row["output"] + data[:max(0, cap - len(row["output"]))]
             total = row["output_total"] + len(data)
@@ -547,9 +550,9 @@ class TaskStore:
                 snapshot = self._snapshot(row)
             return self._receipt(db, idempotency_key, digest, snapshot)
 
-    def finish(self, task_id, owner, exit_code, *, failure=None):
+    def finish(self, task_id, owner, exit_code, *, failure=None, expected_generation=None):
         with self.database._transaction(write=True) as db:
-            row = self._owned(db, task_id, owner)
+            row = self._owned(db, task_id, owner, expected_generation=expected_generation)
             self._require_settled_processes(row)
             if failure:
                 state, reason = "failed", failure

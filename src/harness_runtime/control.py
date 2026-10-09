@@ -43,13 +43,39 @@ def state_directory(path):
     return directory
 
 
+class RunLease:
+    """In-memory evidence of a held run lock, never a portable credential."""
+
+    def __init__(self, directory, run_id):
+        self.directory = directory
+        self.run_id = run_id
+        self.pid = os.getpid()
+        self._active = True
+
+    @property
+    def active(self):
+        # A fork inherits memory/descriptors, not this broker's control authority.
+        return self._active and self.pid == os.getpid()
+
+    def __bool__(self):
+        return self.active
+
+
 @contextmanager
 def owner_lock(directory, run_id):
     # IDs come from the database, but validate before constructing a filename.
     if not run_id.startswith("run-") or len(run_id) != 36 or any(c not in "0123456789abcdef" for c in run_id[4:]):
         raise StorageError("Invalid run identity for supervisor lock")
     with _file_lock(directory / (run_id + ".lock")) as acquired:
-        yield acquired
+        if not acquired:
+            yield None
+            return
+        lease = RunLease(directory, run_id)
+        try:
+            yield lease
+        finally:
+            # Invalidate in-memory authority before releasing the OS lock.
+            lease._active = False
 
 
 @contextmanager
