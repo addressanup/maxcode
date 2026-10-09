@@ -62,9 +62,11 @@ def supervise(runtime, task_id, *, dedicated_worker=False):
             runtime.store.finish(task_id, owner, result.returncode, expected_generation=record["owner_generation"])
         except ProcessStopped as exc:
             if not exc.confirmed:
-                runtime.store.interrupt(task_id, exc.reason)
+                runtime.store.interrupt_owned(task_id, owner, exc.reason,
+                                              expected_generation=record["owner_generation"])
             elif exc.reason == "supervisor_shutdown":
-                runtime.store.interrupt(task_id, "supervisor_shutdown_child_stopped")
+                runtime.store.interrupt_owned(task_id, owner, "supervisor_shutdown_child_stopped",
+                                              expected_generation=record["owner_generation"])
             elif exc.reason == "cancellation_requested":
                 if preparing and runtime.store.get(task_id)["process_pid"] is None:
                     runtime.store.cancel_preparation(task_id, owner, expected_generation=record["owner_generation"])
@@ -79,7 +81,8 @@ def supervise(runtime, task_id, *, dedicated_worker=False):
         except Exception:
             # run_process cleans up its live child before propagating failures.
             try:
-                runtime.store.interrupt(task_id, "supervisor_failure")
+                runtime.store.interrupt_owned(task_id, owner, "supervisor_failure",
+                                              expected_generation=record["owner_generation"])
             except Exception:
                 pass
             raise

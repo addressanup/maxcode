@@ -38,7 +38,11 @@ stored PIDs. The [fork ownership repair](../artifacts/changes/fork-lock-ownershi
 also prevents inherited lock-context cleanup from falsely releasing a live
 owner's run or service lock. Qualifying the complete declared owner-loss/recovery
 contract across the diagnostic resource classes remains F1 work before canonical
-F2 integration.
+F2 integration. The [supervisor interruption repair](../artifacts/changes/supervisor-interruption-fencing.md)
+also fences shutdown and failure writes by the original claim, including the
+fallback after a broker rejects stale ownership. Lock-based owner-loss
+reconciliation remains a separate operation after the supervisor releases its
+lock; it does not authorize resource recovery or reservation release.
 Refine one bounded slice at a time; later rows need their own briefs and decision evidence. Existing
 persistence, diagnostic supervision, Git workspaces, process records, Linux
 subreaper support and queue admission are baseline capabilities, not unfinished

@@ -143,6 +143,9 @@ class GitBrokerTests(unittest.TestCase):
                         with self.assertRaises(Conflict):
                             supervise(runtime, task)
                         spawn.assert_not_called()
+                # The stale supervisor must not interrupt the changed claim.
+                # Read directly: status() will legitimately reconcile after unlock.
+                self.assertEqual(runtime.store.get(task)["run_state"], "starting")
                 snapshot = runtime.status(task)
                 self.assertEqual(snapshot["run_state"], "interrupted")
                 self.assertEqual(snapshot["process_resources"], [])

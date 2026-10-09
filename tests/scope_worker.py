@@ -236,6 +236,7 @@ finally:
                                                             "signals": signals, "emergencies": emergencies,
                                                             "descriptors": descriptors,
                                                             "drain_started": drain_started,
+                                                            "snapshot_after_supervise": runtime.store.get(task),
                                                             "failure": failure}))
     # Fault cases can deliberately leave uncertain finite children. The test
     # worker still owns these actual children and waits, without PID signalling.

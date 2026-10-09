@@ -566,18 +566,29 @@ class TaskStore:
             return self._transition(db, task_id, state, reason, "run." + state, exit_code=exit_code)
 
     def interrupt(self, task_id, reason="supervisor_owner_lost"):
-        """Caller holds the per-run lock and has no live child ownership to resume."""
+        """Reconcile owner loss after acquiring the run lock, before any claim."""
         with self.database._transaction(write=True) as db:
             row = self._row(db, task_id)
-            if row["state"] in ACTIVE:
-                self._interrupt_processes(db, task_id, row, reason)
-                workspace = json.loads(row["workspace"]) if row["workspace"] else None
-                if workspace and workspace["state"] == "preparing":
-                    workspace.update(state="interrupted", error_code=reason,
-                                     error_message="Workspace preparation lost its supervisor; automatic replay is blocked")
-                    self._workspace_update(db, task_id, workspace, "workspace.interrupted")
-                return self._transition(db, task_id, "interrupted", reason, "run.interrupted")
-            return self._snapshot(row)
+            return self._interrupt(db, task_id, row, reason)
+
+    def interrupt_owned(self, task_id, owner, reason, *, expected_generation):
+        """A claimed supervisor may interrupt only its original active ownership."""
+        # Unlike observer reconciliation, this path must never omit fencing.
+        _integer(expected_generation, 1, 2**53 - 1, "Expected owner generation")
+        with self.database._transaction(write=True) as db:
+            row = self._owned(db, task_id, owner, expected_generation=expected_generation)
+            return self._interrupt(db, task_id, row, reason)
+
+    def _interrupt(self, db, task_id, row, reason):
+        if row["state"] in ACTIVE:
+            self._interrupt_processes(db, task_id, row, reason)
+            workspace = json.loads(row["workspace"]) if row["workspace"] else None
+            if workspace and workspace["state"] == "preparing":
+                workspace.update(state="interrupted", error_code=reason,
+                                 error_message="Workspace preparation lost its supervisor; automatic replay is blocked")
+                self._workspace_update(db, task_id, workspace, "workspace.interrupted")
+            return self._transition(db, task_id, "interrupted", reason, "run.interrupted")
+        return self._snapshot(row)
 
     def events_after(self, task_id, cursor, limit=100):
         self._cursor(cursor, task_id, "task_control", "sequence")

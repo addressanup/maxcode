@@ -111,3 +111,14 @@ Linux-only cases skip in 36.018 seconds. Four new test methods cover ten real
 fork/release/crash variants. This supplies local diagnostic ownership evidence;
 complete F1 recovery, native Xcode, hosted CI and release qualification remain
 separate work.
+
+The subsequent [supervisor interruption repair](../artifacts/changes/supervisor-interruption-fencing.md#verification-and-self-review)
+reassesses the current harness: constrained installs, dependency checks, Ruff,
+mypy (17 modules) and the demo pass on both platforms. All 222 Linux tests pass
+in 86.814 seconds. The complete native macOS suite runs 222 tests: 192 pass and
+30 Linux-only cases skip in 35.698 seconds. Seven new test methods exercise
+stale supervisor failure paths, matching-owner reporting, transactional races
+and rollback, invalid generations, terminal records and failed error reporting.
+Existing real Linux descendant tests now inspect state before reconciliation.
+This remains local diagnostic evidence; full F1 recovery, native Xcode, hosted
+CI and release qualification remain separate work.

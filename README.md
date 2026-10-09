@@ -153,6 +153,12 @@ explicitly unlocks it; forked copies close their own descriptors. The
 false owner-loss reconciliation and preserves the existing no-replay behavior
 after an actual owner crash.
 
+Supervisor shutdown and failure reporting now check the original owner token
+and generation in the same transaction as the interruption records. A stale
+supervisor cannot interrupt a changed claim; after it releases the run lock,
+normal reconciliation records any owner loss and retains uncertain capacity.
+See the [supervisor interruption repair](docs/artifacts/changes/supervisor-interruption-fencing.md).
+
 ## Implemented boundary
 
 `harness_state.SessionStore` provides a trusted, in-process runtime API:

@@ -239,6 +239,15 @@ class LinuxScopeTests(unittest.TestCase):
                     self.assertEqual(proof["failure"], "state_conflict")
                     self.assertEqual(proof["live_members"], [])
                     self.assertTrue(proof["kernel_has_no_children"])
+                    before_reconcile = proof["snapshot_after_supervise"]
+                    if fault == "generation_after_adopt":
+                        self.assertEqual(before_reconcile["run_state"],
+                                         "starting" if scenario.startswith("git_") else "running")
+                        self.assertEqual(before_reconcile["execution_scope"]["state"], "active")
+                        self.assertTrue(all(r["state"] == "running"
+                                            for r in before_reconcile["process_resources"]))
+                    else:
+                        self.assertEqual(before_reconcile["run_state"], "interrupted")
                     self.assertEqual(snapshot["run_state"], "interrupted")
                     self.assertEqual(snapshot["execution_scope"]["state"], "unknown")
                     self.assertTrue(all(r["state"] == "unknown" for r in snapshot["process_resources"]))
@@ -264,6 +273,11 @@ class LinuxScopeTests(unittest.TestCase):
                 self.assertEqual(proof["failure"], "state_conflict")
                 self.assertEqual(proof["live_members"], [])
                 self.assertTrue(proof["kernel_has_no_children"])
+                before_reconcile = proof["snapshot_after_supervise"]
+                self.assertEqual(before_reconcile["run_state"],
+                                 "starting" if fault == "initial_scope_generation" else "running")
+                self.assertEqual(before_reconcile["execution_scope"]["state"],
+                                 "pending" if fault == "initial_scope_generation" else "active")
                 self.assertEqual(snapshot["run_state"], "interrupted")
                 self.assertEqual(snapshot["execution_scope"]["state"], "unknown")
                 if fault == "initial_scope_generation":
