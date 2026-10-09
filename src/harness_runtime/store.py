@@ -12,7 +12,7 @@ import re
 import uuid
 from datetime import datetime, timezone
 
-from harness_state import (Conflict, IdempotencyConflict, IncompatibleStore,
+from harness_state import (Artifact, Conflict, IdempotencyConflict, IncompatibleStore,
                            InvalidSnapshot, NotFound, SessionStore)
 from harness_state.validation import canonical_json
 from .git_workspace import workspace_request as normalize_workspace_request
@@ -20,7 +20,19 @@ from .git_workspace import workspace_request as normalize_workspace_request
 ACTIVE = frozenset(("starting", "running", "stopping"))
 TERMINAL = frozenset(("finished", "failed", "cancelled", "interrupted"))
 PROCESS_FINAL = frozenset(("exited", "not_started", "unknown"))
-RUNTIME_FORMAT = 5
+RUNTIME_FORMAT = 6
+SESSION_COLUMN = "session_id TEXT REFERENCES sessions(session_id) DEFERRABLE INITIALLY DEFERRED"
+SESSION_DDL = (
+    "CREATE UNIQUE INDEX runtime_session_identity ON runtime_tasks (session_id)",
+    """CREATE TABLE runtime_session_events (
+        task_id TEXT NOT NULL, sequence INTEGER NOT NULL,
+        session_id TEXT NOT NULL, state_version INTEGER NOT NULL,
+        PRIMARY KEY (task_id, sequence),
+        UNIQUE (session_id, state_version),
+        FOREIGN KEY (task_id, sequence) REFERENCES runtime_events(task_id, sequence),
+        FOREIGN KEY (session_id, state_version) REFERENCES snapshots(session_id, state_version)
+    )""",
+)
 QUEUE_DDL = (
     """CREATE TABLE runtime_queue (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -32,7 +44,7 @@ QUEUE_DDL = (
 )
 DDL = (
     "CREATE TABLE runtime_format (version INTEGER NOT NULL)",
-    "INSERT INTO runtime_format VALUES (5)",
+    "INSERT INTO runtime_format VALUES (6)",
     """CREATE TABLE runtime_tasks (
         task_id TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE,
         launch_id TEXT NOT NULL UNIQUE, config TEXT NOT NULL,
@@ -43,8 +55,9 @@ DDL = (
         workspace TEXT, owner_generation INTEGER NOT NULL DEFAULT 0,
         process_tracking TEXT NOT NULL DEFAULT 'direct_children',
         process_resources TEXT NOT NULL DEFAULT '[]',
-        execution_scope TEXT NOT NULL DEFAULT '{"mode":"direct_child","state":"untracked","reason_code":null}'
-    )""",
+        execution_scope TEXT NOT NULL DEFAULT '{"mode":"direct_child","state":"untracked","reason_code":null}',
+        %s
+    )""" % SESSION_COLUMN,
     """CREATE TABLE runtime_events (
         task_id TEXT NOT NULL REFERENCES runtime_tasks(task_id),
         sequence INTEGER NOT NULL, body TEXT NOT NULL,
@@ -53,7 +66,7 @@ DDL = (
     """CREATE TABLE runtime_requests (
         key TEXT PRIMARY KEY, digest TEXT NOT NULL, receipt TEXT NOT NULL
     )""",
-) + QUEUE_DDL
+) + QUEUE_DDL + SESSION_DDL
 
 
 def _now():
@@ -113,7 +126,13 @@ class TaskStore:
                 if versions == [4]:
                     for statement in QUEUE_DDL:
                         db.execute(statement)
-                    db.execute("UPDATE runtime_format SET version = 5")
+                    versions = [5]
+                if versions == [5]:
+                    # Keep legacy runs unbound; never manufacture old snapshots.
+                    db.execute("ALTER TABLE runtime_tasks ADD COLUMN " + SESSION_COLUMN)
+                    for statement in SESSION_DDL:
+                        db.execute(statement)
+                    db.execute("UPDATE runtime_format SET version = 6")
                 elif versions != [RUNTIME_FORMAT]:
                     raise IncompatibleStore("Unsupported diagnostic runtime format")
 
@@ -134,6 +153,8 @@ class TaskStore:
             actions.append("cancel")
         return {
             "task_id": row["task_id"], "run_id": row["run_id"], "launch_id": row["launch_id"],
+            "session": ({"session_id": row["session_id"], "state_version": row["version"]}
+                        if row["session_id"] is not None else None),
             "kind": "diagnostic", "execution_profile": "trusted_counter_fixture",
             "task_state": task_state, "run_state": state,
             "verification_state": "unchecked", "acceptance_state": "unaccepted",
@@ -165,8 +186,25 @@ class TaskStore:
                              "reason_code": row["reason"]}}
         if resource_id is not None:
             event["payload"]["resource_id"] = resource_id
+        if row["session_id"] is not None:
+            event["payload"]["session"] = {"session_id": row["session_id"], "state_version": row["version"]}
         db.execute("INSERT INTO runtime_events VALUES (?, ?, ?)",
                    (task_id, sequence, canonical_json(event)))
+        if row["session_id"] is not None:
+            state = self._snapshot(self._row(db, task_id))
+            artifact = Artifact("state-" + event["event_id"], "application/json",
+                                canonical_json(state).encode("utf-8"))
+            document = {
+                "schema_version": 2, "session_id": row["session_id"], "task_id": task_id,
+                "run_id": row["run_id"], "state_version": row["version"], "model_epoch": 0,
+                "instructions": [], "conversation": {"through_sequence": 0, "messages": [], "summary": None},
+                "metadata": {"kind": "diagnostic", "model_profile_ref": None,
+                             "runtime_state_ref": artifact.reference,
+                             "task_control_cursor": state["cursor"], "task_event_id": event["event_id"]},
+            }
+            self.database._save_diagnostic_checkpoint(db, document, artifact)
+            db.execute("INSERT INTO runtime_session_events VALUES (?, ?, ?, ?)",
+                       (task_id, sequence, row["session_id"], row["version"]))
 
     def _transition(self, db, task_id, state, reason, kind, **fields):
         # Column names originate only from this module, never a request.
@@ -215,20 +253,20 @@ class TaskStore:
             digest, receipt = self._request(db, idempotency_key, request)
             if receipt is not None:
                 return receipt
-            task_id, run_id, launch_id = _id("task"), _id("run"), _id("launch")
+            task_id, run_id, launch_id, session_id = _id("task"), _id("run"), _id("launch"), _id("session")
             now = _now()
             workspace = None if workspace_request is None else canonical_json({
                 "workspace_id": _id("workspace"), "state": "requested", "request": workspace_request,
                 "plan": None, "identity": None, "error_code": None, "error_message": None})
             db.execute("""INSERT INTO runtime_tasks
                 (task_id, run_id, launch_id, config, state, version, sequence, reason, created_at, updated_at,
-                 workspace, process_tracking, execution_scope)
-                VALUES (?, ?, ?, ?, 'queued', 1, 0, 'pending_fixture_start', ?, ?, ?, ?, ?)""",
+                 workspace, process_tracking, execution_scope, session_id)
+                VALUES (?, ?, ?, ?, 'queued', 1, 0, 'pending_fixture_start', ?, ?, ?, ?, ?, ?)""",
                        (task_id, run_id, launch_id, canonical_json(config), now, now, workspace,
                         "linux_subreaper" if process_scope == "linux_subreaper" else "direct_children",
                         canonical_json({"mode": process_scope,
                                         "state": "pending" if process_scope == "linux_subreaper" else "untracked",
-                                        "reason_code": None})))
+                                        "reason_code": None}), session_id))
             self._event(db, task_id, "task.submitted")
             return self._receipt(db, idempotency_key, digest, self._snapshot(self._row(db, task_id)))
 

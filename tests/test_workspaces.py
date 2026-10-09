@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from legacy_runtime import remove_session_bindings
+
 import harness_runtime
 import jsonschema
 
@@ -425,8 +427,9 @@ supervise(runtime, sys.argv[2])
 
     def test_format_one_migration_preserves_task_and_original_receipt(self):
         receipt = self.store.submit(fixture_config(), idempotency_key="legacy")
-        old_receipt = dict(receipt, snapshot={k: v for k, v in receipt["snapshot"].items() if k not in ("workspace", "owner_generation", "process_tracking", "process_resources", "execution_scope")})
+        old_receipt = dict(receipt, snapshot={k: v for k, v in receipt["snapshot"].items() if k not in ("session", "workspace", "owner_generation", "process_tracking", "process_resources", "execution_scope")})
         with self.store.database._transaction(write=True) as db:
+            remove_session_bindings(db)
             for column in ("workspace", "owner_generation", "process_tracking", "process_resources", "execution_scope"):
                 db.execute("ALTER TABLE runtime_tasks DROP COLUMN " + column)
             db.execute("DROP TABLE runtime_queue")
@@ -437,7 +440,7 @@ supervise(runtime, sys.argv[2])
         self.assertEqual(migrated.submit(fixture_config(), idempotency_key="legacy"), old_receipt)
         self.assertIsNone(migrated.get(receipt["snapshot"]["task_id"])["workspace"])
         with migrated.database._transaction() as db:
-            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 5)
+            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 6)
 
     def test_cli_repository_task_and_diff_contract(self):
         code, response = self.cli("run", "--fixture", "counter", "--steps", "1", "--interval-ms", "1",

@@ -22,15 +22,20 @@ from .validation import (MAX_COUNTER, artifact_references, canonical_json,
                          validate_reference, validate_snapshot, validate_transition)
 
 APPLICATION_ID = 0x48524E53
-DATABASE_VERSION = 1
+DATABASE_VERSION = 2
+
+WRITER_COLUMN = "writer TEXT NOT NULL DEFAULT 'standalone' CHECK (writer IN ('standalone', 'diagnostic_runtime'))"
+TASK_INDEX = "CREATE INDEX sessions_task_identity ON sessions (task_id)"
 
 DDL = (
     """CREATE TABLE sessions (
         session_id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL,
         run_id TEXT NOT NULL UNIQUE,
-        latest_version INTEGER NOT NULL
-    )""",
+        latest_version INTEGER NOT NULL,
+        %s
+    )""" % WRITER_COLUMN,
+    TASK_INDEX,
     """CREATE TABLE snapshots (
         session_id TEXT NOT NULL REFERENCES sessions(session_id),
         state_version INTEGER NOT NULL,
@@ -166,7 +171,11 @@ class SessionStore:
                 "SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'"
             ).fetchall()
             if app == APPLICATION_ID:
-                if version != DATABASE_VERSION:
+                if version == 1:
+                    connection.execute("ALTER TABLE sessions ADD COLUMN " + WRITER_COLUMN)
+                    connection.execute(TASK_INDEX)
+                    connection.execute("PRAGMA user_version = " + str(DATABASE_VERSION))
+                elif version != DATABASE_VERSION:
                     raise IncompatibleStore("Unsupported database version; no migration was attempted")
             elif app == 0 and version == 0 and not tables:
                 for statement in DDL:
@@ -197,6 +206,8 @@ class SessionStore:
 
     def _save(self, snapshot, artifacts, key, expected_version, expected_epoch):
         document = validate_snapshot(snapshot)
+        if document["schema_version"] == 2:
+            raise Conflict("Diagnostic checkpoints are written only through task control")
         if type(key) is not str or not 1 <= len(key) <= 256:
             raise InvalidSnapshot("An idempotency key of 1–256 characters is required")
         bundle = tuple(artifacts)
@@ -214,6 +225,10 @@ class SessionStore:
         session_id = document["session_id"]
 
         with self._transaction(write=True) as connection:
+            if connection.execute("""SELECT 1 FROM sessions WHERE writer = 'diagnostic_runtime'
+                AND (session_id = ? OR task_id = ? OR run_id = ?)""",
+                                  (session_id, document["task_id"], document["run_id"])).fetchone():
+                raise Conflict("Task/run session is owned by diagnostic task control")
             recorded = connection.execute(
                 "SELECT * FROM requests WHERE session_id = ? AND idempotency_key = ?",
                 (session_id, key)).fetchone()
@@ -232,7 +247,8 @@ class SessionStore:
                     if connection.execute("SELECT 1 FROM sessions WHERE run_id = ?",
                                           (document["run_id"],)).fetchone():
                         raise Conflict("Run already belongs to a session")
-                    connection.execute("INSERT INTO sessions VALUES (?, ?, ?, ?)",
+                    connection.execute("""INSERT INTO sessions
+                        (session_id, task_id, run_id, latest_version) VALUES (?, ?, ?, ?)""",
                                        (session_id, document["task_id"], document["run_id"],
                                         document["state_version"]))
                     kind = "session.created"
@@ -253,6 +269,61 @@ class SessionStore:
                 event_sequence = self._write_revision(connection, document, kind, key, digest)
                 result = self._result(connection, session_id, document["state_version"], event_sequence)
         return result
+
+    def _save_diagnostic_checkpoint(self, connection, snapshot, artifact):
+        """Internal task-control write using its already-fenced SQLite transaction.
+
+        No independent connection/commit and no public import or owner takeover.
+        TaskStore writes the matching task event and FK correspondence before
+        the surrounding transaction can commit.
+        """
+        document = validate_snapshot(snapshot)
+        if document["schema_version"] != 2 or artifact.reference != document["metadata"]["runtime_state_ref"]:
+            raise InvalidSnapshot("Expected a diagnostic checkpoint and its state blob")
+        session_id = document["session_id"]
+        head = connection.execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+        if head is None:
+            if document["state_version"] != 1 or document["metadata"]["task_control_cursor"]["sequence"] != 1:
+                raise Conflict("Diagnostic binding must begin with task submission")
+            if connection.execute("SELECT 1 FROM sessions WHERE task_id = ? OR run_id = ?",
+                                  (document["task_id"], document["run_id"])).fetchone():
+                raise Conflict("Diagnostic task/run already has a canonical session")
+            connection.execute("""INSERT INTO sessions
+                (session_id, task_id, run_id, latest_version, writer)
+                VALUES (?, ?, ?, ?, 'diagnostic_runtime')""",
+                               (session_id, document["task_id"], document["run_id"], document["state_version"]))
+            kind = "session.created"
+        else:
+            if head["writer"] != "diagnostic_runtime":
+                raise Conflict("Diagnostic task cannot take over a standalone session")
+            previous = self._load_snapshot(connection, session_id)
+            validate_transition(previous, document)
+            kind = "session.updated"
+        self._insert_artifact(connection, session_id, artifact)
+        # V2 has exactly one state blob. Its identity check includes byte/hash
+        # verification; do not read and hash it again through the v1 walker.
+        self._check_diagnostic_state(connection, document)
+        key = document["metadata"]["task_event_id"]
+        digest = _digest(canonical_json(document).encode("utf-8"))
+        self._write_revision(connection, document, kind, key, digest)
+
+    def _check_diagnostic_state(self, connection, document):
+        if document["schema_version"] != 2:
+            return
+        metadata = document["metadata"]
+        reference = metadata["runtime_state_ref"]
+        row = connection.execute("SELECT * FROM artifacts WHERE session_id = ? AND artifact_id = ?",
+                                 (document["session_id"], reference["id"])).fetchone()
+        try:
+            state = json.loads(self._checked_bytes(row, reference))
+            if (state["task_id"] != document["task_id"] or state["run_id"] != document["run_id"]
+                    or state["state_version"] != document["state_version"]
+                    or state["session"] != {"session_id": document["session_id"],
+                                            "state_version": document["state_version"]}
+                    or state["cursor"] != metadata["task_control_cursor"]):
+                raise IntegrityError("Diagnostic state and canonical checkpoint identity differ")
+        except (ValueError, KeyError, TypeError) as exc:
+            raise IntegrityError("Diagnostic state blob is invalid") from exc
 
     def _insert_artifact(self, connection, session_id, artifact):
         existing = connection.execute(
@@ -340,13 +411,16 @@ class SessionStore:
         if (document["session_id"], document["task_id"], document["run_id"], document["state_version"]) != (
                 session_id, head["task_id"], head["run_id"], target):
             raise IntegrityError("Snapshot ownership or version differs from its index")
-        self._verify_artifacts(connection, document, verified)
+        if document["schema_version"] == 2:
+            self._check_diagnostic_state(connection, document)
+        else:
+            self._verify_artifacts(connection, document, verified)
         return document
 
     def _event(self, connection, row, document=None, verified=None):
         if document is None:
             document = self._load_snapshot(connection, row["session_id"], row["state_version"], verified)
-        return {"schema_version": 1, "event_id": row["event_id"], "session_id": row["session_id"],
+        return {"schema_version": 1, "stream": "session_store", "event_id": row["event_id"], "session_id": row["session_id"],
                 "task_id": document["task_id"], "run_id": document["run_id"],
                 "sequence": row["sequence"], "type": row["kind"], "timestamp": row["created_at"],
                 "payload": {"state_version": document["state_version"], "model_epoch": document["model_epoch"]}}

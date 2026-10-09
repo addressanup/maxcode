@@ -8,6 +8,8 @@ import time
 import unittest
 from unittest.mock import patch
 
+from legacy_runtime import remove_session_bindings
+
 from harness_state import Conflict, StorageError
 from harness_runtime.control import Runtime, child_environment, owner_lock
 from harness_runtime.processes import ProcessOwner, ProcessStopped, run_process, signal_child
@@ -254,8 +256,9 @@ time.sleep(5)
     def test_format_two_migration_preserves_receipts_and_marks_legacy_tracking(self):
         original = self.store.submit(fixture_config(), idempotency_key="legacy")
         original["snapshot"] = {k: v for k, v in original["snapshot"].items()
-                                if k not in ("owner_generation", "process_tracking", "process_resources", "execution_scope")}
+                                if k not in ("session", "owner_generation", "process_tracking", "process_resources", "execution_scope")}
         with self.store.database._transaction(write=True) as db:
+            remove_session_bindings(db)
             for column in ("owner_generation", "process_tracking", "process_resources", "execution_scope"):
                 db.execute("ALTER TABLE runtime_tasks DROP COLUMN " + column)
             db.execute("DROP TABLE runtime_queue")

@@ -8,7 +8,14 @@ The subsequent [Git workspace slice](git-workspaces.md) adds repository-backed p
 
 The `harness` entry point supports `run --fixture counter`, `tasks`, `status`, `attach`, `cancel`, `doctor`, `workspace inspect`, `diff`, and `service run/status`. Every subcommand has help and an example. Normal responses, including invalid requests, use the packaged [diagnostic CLI schema](../src/harness_runtime/diagnostic-cli.v1.schema.json). Help and version requests produce human-readable text. `service run` is long-lived and returns one JSON response when it stops or fails.
 
-A diagnostic task has one run and one durable launch ID. It is not a full D1 coding task: a repository workspace is optional, and there is no agent, model, completion contract, or canonical LLM session yet. No fabricated model configuration is inserted into the session-state schema. This fixture-only restriction is enforced by the command parser and configuration validator; the CLI accepts no shell command, plugin, or model response.
+A diagnostic task has one run and one durable launch ID. New submissions also
+have one canonical session with an immutable checkpoint for each task-control
+event, through the [first F2 slice](artifacts/changes/diagnostic-session-checkpoints.md).
+It is not a full D1 coding task: a repository workspace is optional, and there is
+no agent, model or completion contract. The separate diagnostic v2 envelope
+records model absence without fabricating configuration. This fixture-only
+restriction is enforced by the command parser and configuration validator; the
+CLI accepts no shell command, plugin, or model response.
 
 The fixed counter emits `tick 0001` through the configured number of steps. Defaults are 10 steps, 100 milliseconds per step, and a 64 KiB output cap. Steps and interval each range from 1 to 1000; their product cannot exceed 60 seconds. The maximum output cap is 1 MiB. A run deadline allows five seconds beyond the configured counter duration before termination begins. These are diagnostic bounds, not CPU, memory, disk, or concurrency isolation.
 
@@ -54,7 +61,7 @@ these are local checks, with no PR or release qualification.
 
 ## Ownership and launch protocol
 
-1. Submission commits the diagnostic task, run/launch identity, first task event, and idempotency receipt in one SQLite transaction.
+1. Submission commits the diagnostic task, run/launch/session identity, first task event, canonical checkpoint/blob and correspondence, and idempotency receipt in one SQLite transaction. Later control mutations update the same session's checkpoint history in their existing transactions.
 2. The client asks a detached supervisor to start. A client crash between these steps leaves a durable queued task. `attach` or a repeated `run` submission can dispatch that same queued task.
 3. A supervisor acquires the run's exclusive nonblocking `flock`. Duplicate supervisors exit if another owner holds it. Lock files are retained permanently; unlinking/replacing an active lock file is unsupported.
 4. While holding the lock, the supervisor records `starting`, its generation token, and its PID before spawning the counter. Only a queued record can be claimed. This commit is the launch admission point.
@@ -87,11 +94,39 @@ A normal supervisor shutdown stops its known child and records an interruption r
 
 ## Persistence and replay
 
-Diagnostic tables share the same logical SQLite database, transactions, WAL, and FULL synchronization setting as `SessionStore`. The `runtime_format` marker now identifies diagnostic schema version 5. Initialization applies additive migrations from versions 1–4, preserving existing canonical-session tables and mutation receipts; unknown versions are rejected. Format-1/2 runs retain an explicit legacy-untracked process marker; formats 1–3 migrate to untracked direct-child scope, while format-4 scope records are preserved. New queue configuration starts without a concurrency limit until explicitly configured by the service. These internal table interfaces are draft APIs. Consistent backup tooling and general migrations remain unimplemented.
+Diagnostic tables share the same logical SQLite database, transactions, WAL, and
+FULL synchronization setting as `SessionStore`. Database format 2 adds an explicit
+session writer, and runtime format 6 adds session identity and event/checkpoint
+correspondence. Their additive migrations preserve canonical v1 rows and runtime
+formats 1–5 histories. Each format migration is its own transaction: a failed
+runtime migration can leave the completed canonical-format upgrade in place.
+Unknown formats are rejected. Format-1/2 runs retain legacy-untracked process
+records; formats 1–3 migrate to untracked direct-child scope, while later scope
+records are preserved. New queue configuration remains unlimited until explicitly
+configured. Stop all runtime processes before upgrading; older binaries reject
+the new formats. Code rollback requires a consistent pre-upgrade backup and the
+matching code. Backup/restore tooling and general migrations remain unimplemented.
+
+New snapshots expose `session={session_id,state_version}`; each task event carries
+the matching reference in its payload. `SessionStore.get(session_id, version=...)`
+reads that exact diagnostic v2 checkpoint, checking its blob integrity and task,
+run, session, version and cursor identity. The checkpoint contains a typed
+task-control cursor and event ID. Its `runtime_state_ref` resolves through
+`SessionStore.get_artifact` to the diagnostic state observed at the event.
+The public `SessionStore.create/commit` methods cannot write diagnostic sessions
+or claim their task/run under a different session. They still support standalone
+v1 fixtures. This is a trusted in-process boundary, not isolation from hostile
+same-user database access.
+
+Preexisting runs remain visibly unbound (`session=null` in current status).
+Their old receipts and events are preserved byte-for-byte, so historical objects
+may omit the field. Their subsequent control events remain unbound. No historical
+checkpoint or recovered authority is invented. Legacy binding, canonical
+operation/resource projection and sequential runs remain later F2 slices.
 
 `run` and `cancel` keys are scoped to the trusted local runtime and bind the operation and complete request content. Repetition returns the original operation ID and receipt even after state advances. The CLI returns current state separately as `result.snapshot`. Changing a key's content produces exit 11. Keys and task events are retained indefinitely in this slice.
 
-Task-control cursors contain `stream=task_control`, `task_id`, and `sequence`. Events have stable IDs and consecutive per-task sequences starting at 1. Replay reads at most 100 events by default (API maximum 1000) and returns a continuation cursor and `has_more`. It rejects another task's cursor, another namespace, negative/noninteger positions, and positions ahead of history. Canonical session-store events remain a separate sequence space. Connecting actual LLM conversation records to task events is future work.
+Task-control cursors contain `stream=task_control`, `task_id`, and `sequence`. Events have stable IDs and consecutive per-task sequences starting at 1. Replay reads at most 100 events by default (API maximum 1000) and returns a continuation cursor and `has_more`. It rejects another task's cursor, another namespace, negative/noninteger positions, and positions ahead of history. Canonical session-store events (`stream=session_store`) remain a separate sequence space even when their numeric values happen to agree. Connecting actual LLM conversation records to task events is future work.
 
 Output uses `stream=fixture_output`, task ID, and a byte `offset`. It is not a PTY session. Replay returns up to 64 KiB of base64 bytes per page. The spool retains a prefix up to its cap and continues draining/discarding later bytes so overflow cannot block the child. The first overflow records `output.truncated`; responses retain a truncation flag and observed/retained byte counts. Output offsets refer only to retained bytes. Observed bytes can increase without retained offsets advancing. Unread bytes lost with a supervisor crash are unknown and are not included in observed counts.
 

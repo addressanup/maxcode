@@ -9,6 +9,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from session_assertions import assert_session_history
+
 from harness_state import Conflict
 from harness_runtime.broker import CounterBroker, WorkspaceGitBroker
 from harness_runtime.control import Runtime, child_environment, owner_lock
@@ -74,7 +76,9 @@ class OwnerLossTests(unittest.TestCase):
             self.assertEqual(resource["purpose"], process["purpose"])
             self.assertIn(resource["pid"], (None, process["pid"]))
         self.assert_boundary(before[0], proof, kind, checkpoint, phase)
+        assert_session_history(self, runtime.store, task)
         self.assert_recovery(runtime, task, before, receipt, config, request)
+        assert_session_history(self, runtime.store, task)
 
     def assert_boundary(self, snapshot, proof, kind, checkpoint, phase):
         after = phase == "after"

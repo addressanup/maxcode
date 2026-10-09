@@ -11,6 +11,8 @@ from pathlib import Path
 
 from harness_state import (Conflict, IncompatibleStore, InvalidSnapshot,
                            NotFound, StateError)
+from harness_state.store import DATABASE_VERSION
+
 from . import VERSION
 from .control import Runtime, state_directory
 from .git_workspace import GitInterrupted, Git, Workspaces, WorkspaceError, WorkspaceUnsupported, workspace_request
@@ -116,7 +118,7 @@ def dispatch(args):
             git = {"available": False, "version": None, "error_code": getattr(exc, "code", "git_unavailable")}
         return None, {
             "version": VERSION, "platform": platform.system(), "python": platform.python_version(),
-            "sqlite": sqlite3.sqlite_version, "database_format": 1, "diagnostic_runtime_format": RUNTIME_FORMAT,
+            "sqlite": sqlite3.sqlite_version, "database_format": DATABASE_VERSION, "diagnostic_runtime_format": RUNTIME_FORMAT,
             "state_directory": str(state_directory(args.state_dir)), "remote_listener": False,
             "git": git, "linux_subreaper": linux_scope,
             "capabilities": {"counter_fixture": True, "durable_submission": True,

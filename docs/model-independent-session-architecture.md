@@ -8,11 +8,38 @@ The example shows a committed switch from epoch 3 to epoch 4 while two earlier t
 
 ## Identity and sequencing
 
+The first [F2 slice](artifacts/changes/diagnostic-session-checkpoints.md) binds
+new diagnostic submissions to canonical sessions. Its separate
+[v2 diagnostic envelope](../src/harness_state/session-state.v2.schema.json)
+records model absence explicitly: epoch zero, no instructions or conversation,
+and a null model profile. The v1 model snapshot and synthetic switch example
+above remain unchanged. Neither importing v1 nor storing v2 admits inference.
+
 A run session (`session_id`) contains canonical state for exactly one run (`run_id`) and task (`task_id`). This store uses a one-to-one run/session mapping; a task can have sequential runs. Model epochs are scoped to the run/session pair and can start again for a new run. A PTY session, API session, or external agent's native session is a separate resource or adapter identity, never an alternative meaning for `session_id`.
 
 A task-targeted switch request resolves and binds the expected active run ID, session ID, and epoch. Admission rejects a changed active run even if the new run happens to have the same numeric epoch. Only one active built-in run controls a task's workspace, and only one switch holds that run session's transition slot.
 
-Task-control events use a per-task sequence. `conversation.event_sequence`, `conversation.through_sequence`, and summary source ranges reference that sequence; they are a sparse view of task history. The current store's per-session event sequence is a separate mutation-receipt cursor. It is not a task-event cursor and cannot drive R1 replay or K4 context deltas. A future task-event service records the correspondence between a snapshot version and task-control events. Control events, store receipts, and PTY byte offsets have explicitly typed cursor namespaces at the runtime/client boundary.
+Task-control events use a per-task sequence. `conversation.event_sequence`, `conversation.through_sequence`, and summary source ranges reference that sequence; they are a sparse view of task history. The store's per-session event sequence is a separate mutation-receipt cursor (`stream=session_store`). It is not a task-event cursor and cannot drive R1 replay or K4 context deltas. New diagnostic runs now record the correspondence between every task-control event and its canonical snapshot version atomically. Linking actual conversation records and context deltas remains future work. Control events, store receipts, and PTY byte offsets have explicitly typed cursor namespaces at the runtime/client boundary.
+
+Diagnostic status and task events expose `session={session_id,state_version}`.
+The v2 checkpoint references that task event ID and typed cursor plus an immutable,
+integrity-checked blob of the diagnostic state at that event. The runtime's task
+row is its current control state; checkpoints are historical evidence written
+only by that same control boundary, never a second independently mutable ledger.
+Owner/generation fences still apply before supervisor writes. Public session
+import/commit rejects these sessions and any competing session for their task or
+run. The database transaction includes the task mutation, event, snapshot/blob,
+foreign-key-backed correspondence, and any request receipt.
+
+Output bytes and observed counts keep their independent stream; counts in a
+checkpoint describe its event instant and may lag later output. V2 retains the
+existing diagnostic resource evidence inside its state blob, without claiming
+v1 canonical operation/resource projection or a recovery codec. Those mappings,
+legacy-run binding and sequential-run support remain F2 work. Preexisting
+diagnostic runs stay explicitly unbound (`session=null`), retaining their original
+events and receipts. Schema conversion and diagnostic-to-model activation are
+unsupported. Database format 2/runtime format 6 require stopped runtime processes
+and a consistent pre-upgrade backup for rollback to older code.
 
 An operation is an identified requested action. A tool operation belongs to the execution ledger. A model switch is a control operation with a separate lifecycle; `swap` and `swap_id` are v1 wire names for that same model-switch concept. An unqualified profile in the switch protocol means a model profile, not an execution or permission profile.
 
@@ -91,7 +118,8 @@ diagnostic boundary and add no general command or model admission.
 The [Linux descendant broker](artifacts/changes/descendant-lease-fencing.md) and
 [owner-loss qualification](artifacts/changes/owner-loss-qualification.md) complete
 F1 for the declared diagnostic resources. All of those handles explicitly reject
-owner-loss recovery. F2 binds canonical operations/sessions next; later PTYs,
+owner-loss recovery. F2 now binds new diagnostic sessions and event checkpoints;
+canonical operation/resource projection remains next. Later PTYs,
 general file/API resources and any positive recovery codec require their own
 implementation and qualification before being admitted.
 Before broadening execution, select and
@@ -113,7 +141,14 @@ builds and release qualification; none can be inferred from a moving CI runner.
 
 ## Canonical state contract
 
-The envelope identifies `schema_version`, `session_id`, `task_id`, `run_id`, `state_version`, and `model_epoch`. Three separate sections carry the state:
+The envelope identifies `schema_version`, `session_id`, `task_id`, `run_id`, `state_version`, and `model_epoch`. Three separate sections carry the state.
+
+The table below describes the v1 model-bearing contract. The diagnostic v2
+envelope uses the same identity fields and three sections, with empty instruction
+and conversation sections and the diagnostic event/state references described
+above. It deliberately has no invented policy, workspace, budget, completion,
+tool-registry or model-profile records. Its state blob records the actual
+diagnostic profile, fixture configuration, workspace and ownership evidence.
 
 | Section | Contents | Authority |
 |---|---|---|

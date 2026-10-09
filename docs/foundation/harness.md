@@ -133,3 +133,15 @@ both platforms after the full suites. Package/dependency checks, Ruff, mypy
 (17 source/demo modules) and the demo pass. Runtime source is unchanged.
 F2 is next; the complete Foundation, native Xcode, hosted CI and release profiles
 remain separate obligations.
+
+The subsequent [diagnostic session checkpoint slice](../artifacts/changes/diagnostic-session-checkpoints.md#verification)
+starts F2. On 9 October 2026 the final full suite passes all 240 Linux tests in
+112.603 seconds; native macOS passes 208 with 32 Linux-only skips in 48.081 seconds.
+The final Linux focused integration/deep-chain run passes 15 tests in 13.703
+seconds. Constrained editable/wheel installs, dependency checks, Ruff, mypy
+(17 source/demo modules), demo and local document links pass. The brief records
+two earlier Linux deep-chain deadline misses, their isolated rerun, removal of
+redundant blob verification, and final complete reruns with unchanged cleanup
+deadlines. These results preserve the diagnostic boundary; they do not qualify
+arbitrary execution, native Xcode or a release platform. F2's operation/resource
+projection and legacy binding remain next.

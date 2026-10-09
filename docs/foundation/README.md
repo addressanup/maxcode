@@ -18,7 +18,10 @@ The [owner-loss qualification](../artifacts/changes/owner-loss-qualification.md)
 completes F1 for these diagnostic resources: retained-by-owner continuity,
 nonrecoverable handles after owner loss, conservative reconciliation and retained
 uncertain capacity. All six foundation rows were reassessed complete at the
-commit below. F2 canonical task/run/session integration is next in the
+commit below. F2 is now partial: the
+[diagnostic session checkpoint slice](../artifacts/changes/diagnostic-session-checkpoints.md)
+binds new runs and task-control events atomically. Canonical operation/resource
+projection and legacy binding remain next in the
 [ordered product backlog](../cli-coding-harness.md#remaining-foundation-backlog).
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.

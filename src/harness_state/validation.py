@@ -42,10 +42,15 @@ def canonical_json(value):
         raise InvalidSnapshot("Record cannot be encoded as canonical UTF-8 JSON") from exc
 
 
-@lru_cache(maxsize=1)
-def schema_validator():
+@lru_cache(maxsize=2)
+def schema_validator(version=1):
+    if type(version) is not int or version not in (1, 2):
+        raise InvalidSnapshot("Unsupported snapshot schema version")
     schema = json.loads(files("harness_state").joinpath(
-        "session-state.v1.schema.json").read_text(encoding="utf-8"))
+        "session-state.v%d.schema.json" % version).read_text(encoding="utf-8"))
+    if version == 2:
+        Draft202012Validator.check_schema(schema)
+        return Draft202012Validator(schema)
     checker = FormatChecker()
     timestamp_pattern = re.compile(schema["$defs"]["timestamp"]["pattern"])
 
@@ -113,7 +118,12 @@ def _error_leaves(error):
 def validate_snapshot(snapshot):
     """Return a detached snapshot after shape and local semantic validation."""
     document = json.loads(canonical_json(snapshot))
-    error = next(schema_validator().iter_errors(document), None)
+    if type(document) is not dict:
+        raise InvalidSnapshot("Expected a snapshot object")
+    version = document.get("schema_version")
+    if type(version) is not int or version not in (1, 2):
+        raise InvalidSnapshot("Unsupported snapshot schema version")
+    error = next(schema_validator(version).iter_errors(document), None)
     if error is not None:
         # Nullable objects use oneOf. Report the actual failing field, not the
         # parent union or the alternative branch's "not null" diagnostic.
@@ -123,6 +133,10 @@ def validate_snapshot(snapshot):
         raise InvalidSnapshot("Schema violation at " + path + " (" + error.validator + ")")
     metadata = document["metadata"]
     conversation = document["conversation"]
+    if document["schema_version"] == 2:
+        if metadata["task_control_cursor"]["task_id"] != document["task_id"]:
+            raise InvalidSnapshot("Diagnostic checkpoint references another task")
+        return document
     _unique(document["instructions"], "instruction_id")
     _unique(conversation["messages"], "message_id")
     operations = _unique(metadata["operations"], "operation_id")
@@ -220,7 +234,14 @@ def validate_transition(previous, current):
             raise InvalidSnapshot("A session cannot change " + key)
     if current["state_version"] != previous["state_version"] + 1:
         raise InvalidSnapshot("A commit must advance exactly one state version")
+    if previous["schema_version"] != current["schema_version"]:
+        raise InvalidSnapshot("Snapshot schema changes require a migration; not implemented")
     old, new = previous["metadata"], current["metadata"]
+    if current["schema_version"] == 2:
+        if (new["task_control_cursor"]["sequence"] != old["task_control_cursor"]["sequence"] + 1
+                or new["task_event_id"] == old["task_event_id"]):
+            raise InvalidSnapshot("A diagnostic checkpoint must follow its next task event")
+        return
     if (previous["model_epoch"] != current["model_epoch"] or
             old["model_profile_ref"] != new["model_profile_ref"] or old["swap"] != new["swap"]):
         raise InvalidSnapshot("Model binding changes require a swap coordinator; not implemented")

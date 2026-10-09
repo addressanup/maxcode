@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:schema:session-state:2",
+  "title": "Harness diagnostic session checkpoint version 2",
+  "description": "Diagnostic-only envelope. The immutable runtime-state blob records control state at one task event; it is not a model projection or recoverable handle.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "session_id", "task_id", "run_id", "state_version", "model_epoch", "instructions", "conversation", "metadata"],
+  "properties": {
+    "schema_version": { "const": 2 },
+    "session_id": { "$ref": "#/$defs/id" },
+    "task_id": { "$ref": "#/$defs/id" },
+    "run_id": { "$ref": "#/$defs/id" },
+    "state_version": { "$ref": "#/$defs/positiveCounter" },
+    "model_epoch": { "const": 0 },
+    "instructions": { "type": "array", "maxItems": 0 },
+    "conversation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["through_sequence", "messages", "summary"],
+      "properties": {
+        "through_sequence": { "const": 0 },
+        "messages": { "type": "array", "maxItems": 0 },
+        "summary": { "type": "null" }
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "model_profile_ref", "runtime_state_ref", "task_control_cursor", "task_event_id"],
+      "properties": {
+        "kind": { "const": "diagnostic" },
+        "model_profile_ref": { "type": "null" },
+        "runtime_state_ref": { "$ref": "#/$defs/artifactRef" },
+        "task_event_id": { "$ref": "#/$defs/id" },
+        "task_control_cursor": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["stream", "task_id", "sequence"],
+          "properties": {
+            "stream": { "const": "task_control" },
+            "task_id": { "$ref": "#/$defs/id" },
+            "sequence": { "$ref": "#/$defs/positiveCounter" }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$" },
+    "positiveCounter": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "artifactRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "sha256", "media_type", "byte_length"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+        "media_type": { "const": "application/json" },
+        "byte_length": { "$ref": "#/$defs/positiveCounter" }
+      }
+    }
+  }
+}

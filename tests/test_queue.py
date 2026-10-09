@@ -12,6 +12,8 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
+from legacy_runtime import remove_session_bindings
+
 import harness_runtime
 import jsonschema
 from harness_state import Artifact, InvalidSnapshot, SessionStore, StorageError
@@ -116,7 +118,10 @@ class QueueStoreTests(unittest.TestCase):
         task = receipt["snapshot"]["task_id"]
         self.store.claim(task, "old-owner", 123)
         before = self.store.get(task)
+        before["session"] = None
+        receipt["snapshot"].pop("session")
         with self.store.database._transaction(write=True) as db:
+            remove_session_bindings(db)
             db.execute("DROP TABLE runtime_queue")
             db.execute("DROP INDEX runtime_queue_order")
             db.execute("UPDATE runtime_format SET version = 4")
@@ -129,19 +134,22 @@ class QueueStoreTests(unittest.TestCase):
         self.assertEqual(reopened.submit(config, idempotency_key="old"), receipt)
         self.assertEqual(reopened.configure_queue(1)["available"], 0)
         with reopened.database._transaction() as db:
-            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 5)
+            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 6)
             self.assertEqual(db.execute("SELECT receipt FROM runtime_requests WHERE key = 'old'").fetchone()[0], receipt_bytes)
 
     def test_migration_fault_rolls_back_new_objects_and_version(self):
         with self.store.database._transaction(write=True) as db:
+            remove_session_bindings(db)
             db.execute("DROP TABLE runtime_queue")
             db.execute("DROP INDEX runtime_queue_order")
             db.execute("UPDATE runtime_format SET version = 4")
             db.execute("""CREATE TRIGGER reject_format BEFORE UPDATE ON runtime_format
                 BEGIN SELECT RAISE(ABORT, 'test fault'); END""")
+            before = list(db.iterdump())
         with self.assertRaises(StorageError):
             TaskStore(self.runtime.directory / "state.sqlite3")
         with self.store.database._transaction() as db:
+            self.assertEqual(list(db.iterdump()), before)
             self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 4)
             self.assertEqual(db.execute("SELECT name FROM sqlite_master WHERE name IN ('runtime_queue', 'runtime_queue_order')").fetchall(), [])
 
@@ -413,6 +421,7 @@ class QueueServiceTests(unittest.TestCase):
 
     def test_invalid_limit_and_doctor_do_not_migrate_format_four(self):
         with self.store.database._transaction(write=True) as db:
+            remove_session_bindings(db)
             db.execute("DROP TABLE runtime_queue")
             db.execute("DROP INDEX runtime_queue_order")
             db.execute("UPDATE runtime_format SET version = 4")

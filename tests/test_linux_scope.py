@@ -12,6 +12,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from legacy_runtime import remove_session_bindings
+
 import harness_runtime
 import jsonschema
 from harness_state import Conflict, IdempotencyConflict, InvalidSnapshot
@@ -95,8 +97,10 @@ class ScopeStoreTests(unittest.TestCase):
         root = self.store.process_admit(task, self.owner, "fixture", "a" * 64)
         self.store.process_update(task, self.owner, root, "exited", pid=123, exit_code=0)
         before = self.store.get(task)["process_resources"]
+        receipt["snapshot"].pop("session")
         receipt["snapshot"].pop("execution_scope")
         with self.store.database._transaction(write=True) as db:
+            remove_session_bindings(db)
             db.execute("ALTER TABLE runtime_tasks DROP COLUMN execution_scope")
             db.execute("DROP TABLE runtime_queue")
             db.execute("DROP INDEX runtime_queue_order")
@@ -109,7 +113,7 @@ class ScopeStoreTests(unittest.TestCase):
                          {"mode": "direct_child", "state": "untracked", "reason_code": None})
         validate_snapshot(receipt["snapshot"])
         with migrated.database._transaction() as db:
-            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 5)
+            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 6)
 
     def test_unavailable_cli_mode_rejects_without_creating_a_task(self):
         stdout = io.StringIO()
@@ -123,6 +127,7 @@ class ScopeStoreTests(unittest.TestCase):
 
     def test_doctor_and_rejected_mode_do_not_migrate_format_three(self):
         with self.store.database._transaction(write=True) as db:
+            remove_session_bindings(db)
             db.execute("ALTER TABLE runtime_tasks DROP COLUMN execution_scope")
             db.execute("DROP TABLE runtime_queue")
             db.execute("DROP INDEX runtime_queue_order")

@@ -322,6 +322,16 @@
         },
         "execution_scope": {
           "$ref": "#/$defs/executionScope"
+        },
+        "session": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sessionRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -406,6 +416,9 @@
             "resource_id": {
               "type": "string",
               "pattern": "^[a-z]+-[0-9a-f]{32}$"
+            },
+            "session": {
+              "$ref": "#/$defs/sessionRef"
             }
           },
           "required": [
@@ -595,10 +608,16 @@
               "type": "string"
             },
             "database_format": {
-              "const": 1
+              "enum": [
+                1,
+                2
+              ]
             },
             "diagnostic_runtime_format": {
-              "const": 5
+              "enum": [
+                5,
+                6
+              ]
             },
             "state_directory": {
               "type": "string"
@@ -1360,6 +1379,25 @@
         "available"
       ],
       "additionalProperties": false
+    },
+    "sessionRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "session_id",
+        "state_version"
+      ],
+      "properties": {
+        "session_id": {
+          "type": "string",
+          "pattern": "^session-[0-9a-f]{32}$"
+        },
+        "state_version": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
     }
   }
 }
