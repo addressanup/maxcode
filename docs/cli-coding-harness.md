@@ -566,13 +566,13 @@ feasibility result requires a material product or architecture change.
 The implemented baseline includes persistence, diagnostic supervision, retained
 Git workspaces and diffs, process records, opt-in Linux descendant draining,
 replay/cancellation, pagination, and queue admission. The following items cover
-the outstanding Foundation work. Each row can require several bounded builds;
-none is marked complete by this planning pass.
+the ordered Foundation work. Each row can require several bounded builds;
+completed rows cite their subsequent implementation and qualification evidence.
 
 | Order | Work | Acceptance and dependencies |
 |---|---|---|
 | F0 | Greenfield planning for the next diagnostic build — recorded. | Both runtime targets and native Mac tool support are selected. The [platform architecture boundary](model-independent-session-architecture.md#linux-and-macos-execution-boundary) defines shared authority, OS-specific ownership, stop evidence, service constraints, and feasibility checks. Mechanism/version decisions are scheduled before their affected builds; no enforcement backend is claimed complete. |
-| F1 | Broker ownership and explicit recovery for existing diagnostic resources. The [fixed counter](artifacts/changes/fixed-counter-broker.md), [Git preparation root processes](artifacts/changes/workspace-git-broker.md), and [adopted Linux descendants](artifacts/changes/descendant-lease-fencing.md) have live-lease ownership; complete owner-loss/recovery qualification is pending. | Define the broker boundary and ownership generation; retain real control handles; reject stale owners; preserve uncertainty on owner loss; release reservations only with sufficient stop/fencing evidence. Map to D5, J2, R3, and the Foundation portions of AT-09/10/26. Do not add arbitrary command execution. |
+| F1 | Complete for existing diagnostic resources: the [fixed counter](artifacts/changes/fixed-counter-broker.md), [Git preparation roots](artifacts/changes/workspace-git-broker.md), and [adopted Linux descendants](artifacts/changes/descendant-lease-fencing.md), with [owner-loss qualification](artifacts/changes/owner-loss-qualification.md). Handles are retained by a live owner and nonrecoverable after owner loss. | Define the broker boundary and ownership generation; retain real control handles; reject stale owners; preserve uncertainty on owner loss; release reservations only with sufficient stop/fencing evidence. Map to D5, J2, R3, and the Foundation portions of AT-09/10/26. Do not add arbitrary command execution. |
 | F2 | Bind each diagnostic task/run to canonical session state and task-control events. | One active runtime-controlled writer; one run/session pair; consistent version/event references; duplicate and crash tests cannot create split identity or conflicting authoritative state. Depends on F1's ownership contract; covers A4, D4, J1, and the Foundation portions of AT-02/03/23. |
 | F3 | Supervised PTYs and bounded attach/input for a deterministic fixture. | Terminal identity and ownership survive client detach; input origin and output gaps are explicit; cancellation proves the declared scope stopped or reports uncertainty. Depends on broker ownership and run/session binding; covers T1–T3 and Foundation portions of AT-01/02/10/19. |
 | F4 | Workspace cleanup, starting with a read-only preview and then guarded apply. | Preview deletes nothing; stale plans, dirty/untracked work, retained references, and active/uncertain ownership block apply; repeated requests preserve one outcome. Apply depends on broker/resource evidence. Cover AT-29 and retain user checkout data. |
@@ -580,10 +580,13 @@ none is marked complete by this planning pass.
 | F6 | Run the complete deterministic Foundation scenario and fault matrix on both Linux and macOS. | Verify all Foundation exit obligations with exact candidate/environment evidence, including disconnect, replay, concurrent workspaces, launch/commit failures, duplicate requests, owner loss, descendant cancellation, and cleanup. Resolve failures on both platforms before starting the Built-in agent stage; passing fixture tests does not qualify arbitrary agent execution. |
 
 The [fork ownership repair](artifacts/changes/fork-lock-ownership.md) preserves
-live run and service locks across inherited child-context cleanup. Broader F1
-owner-loss/recovery qualification remains pending.
+live run and service locks across inherited child-context cleanup. The
+[supervisor interruption repair](artifacts/changes/supervisor-interruption-fencing.md)
+fences post-claim failure reporting. F1's [qualification matrix](artifacts/changes/owner-loss-qualification.md)
+covers the declared diagnostic scope; unknown outcomes retain capacity and no
+owner-loss recovery or force-release mechanism is introduced.
 
-Continue with F1's remaining resource ownership/recovery work in bounded slices. A live-resource
+Continue with F2's canonical run/session integration in a bounded slice. A live-resource
 ownership change needs a Tier 3 brief, focused failure tests, compatibility and
 rollback analysis, and honest self-review. That implementation brief is created
 when the build begins; this readiness checkpoint adds no approval or independent

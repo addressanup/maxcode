@@ -88,8 +88,12 @@ The [counter](artifacts/changes/fixed-counter-broker.md) and
 existing diagnostic root processes to this contract through a live run-lock
 lease and the original claimed owner generation. They use the current trusted
 diagnostic boundary and add no general command or model admission.
-Remaining F1 work extends ownership to other declared resource classes and
-supported recovery; the counter descriptor explicitly rejects owner-loss recovery.
+The [Linux descendant broker](artifacts/changes/descendant-lease-fencing.md) and
+[owner-loss qualification](artifacts/changes/owner-loss-qualification.md) complete
+F1 for the declared diagnostic resources. All of those handles explicitly reject
+owner-loss recovery. F2 binds canonical operations/sessions next; later PTYs,
+general file/API resources and any positive recovery codec require their own
+implementation and qualification before being admitted.
 Before broadening execution, select and
 test native filesystem/network restrictions, credential and control-state
 separation, descendant termination, and mandatory resource limits. Include a

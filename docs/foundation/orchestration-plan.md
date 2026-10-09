@@ -10,7 +10,7 @@ protected-branch integration or release is part of this plan.
 | Wave | Work / dependency | Shared files and ownership | Exit evidence |
 |---|---|---|---|
 | 0 | Complete the six-step product foundation, retaining existing decisions. | One writer owns `docs/foundation/`, package/constraints, README, CI and static-check repairs. | Six current complete rows; passing install/lint/typecheck/tests; honest platform gaps. |
-| 1 | F1: counter, Git preparation and Linux descendant lease fencing implemented; continue with declared owner-loss/recovery qualification before F2. Starts only after Wave 0. | Single writer owns `broker.py`, `linux_scope.py`, `processes.py`, `supervisor.py`, `control.py`, `git_workspace.py`, runtime store/schema if needed, broker/process/workspace/scope/queue tests and one change brief per slice. | Real live handle and stable owner/resource identity; stale-owner rejection, cancellation and failure tests; uncertain owner loss retains capacity. No arbitrary command/model admission. |
+| 1 | F1 complete for the diagnostic counter, Git roots and Linux descendants; [owner-loss qualification](../artifacts/changes/owner-loss-qualification.md) closes this wave after Wave 0. | Single writer owns `broker.py`, `linux_scope.py`, `processes.py`, `supervisor.py`, `control.py`, `git_workspace.py`, runtime store/schema if needed, broker/process/workspace/scope/queue tests and one change brief per slice. | Real live handle and stable owner/resource identity; stale-owner rejection, cancellation and failure tests; uncertain owner loss retains capacity. No arbitrary command/model admission. |
 | 2 | F2: canonical run/session and task-event integration after F1's ownership contract. | Serialize changes to both stores, both schemas, supervisor and state/runtime tests. | Atomic identity/event linkage and one active writer, including duplicate/crash races. |
 | 3 | F3 fixture PTY, then F4 cleanup preview/apply, then F5 native services/resource controls. Resolve each scheduled platform/data/security decision before its affected implementation. | Process/control/store/schema are shared with all three items: sequence them. Workspace module/tests belong to F4; service/queue tests belong to F5. | Bounded PTY lifecycle; guarded cleanup; declared platform controls and service behavior have evidence. |
 | 4 | F6 deterministic Foundation qualification after F1–F5. | One integrator owns CI, pinned target profiles, fault fixtures, packaging and qualification claims. | Complete platform-specific fault matrix on Linux/macOS, including the selected native toolchain and execution profile. |
@@ -18,8 +18,8 @@ protected-branch integration or release is part of this plan.
 | Deferred | P2 remote clients, teams, public extensions/commercial scope. | No files assigned until a separate product decision and scoped brief exist. | No implementation or release promise inferred from inclusion in the roadmap. |
 
 See [priorities, effort and acceptance criteria](feature-backlog.md) for every
-feature group. A wave can contain several bounded changes; completing one F1
-counter slice does not complete all resource classes or permit skipping F2/F6.
+feature group. Wave 2 is next. F1 qualification covers its declared diagnostic
+resources; it does not complete later resource classes or permit skipping F2/F6.
 
 If parallel implementation is explicitly chosen later, use isolated branches or
 worktrees with disjoint file ownership, declare the cap before starting, and

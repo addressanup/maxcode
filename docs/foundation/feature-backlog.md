@@ -15,7 +15,7 @@ Platform feasibility can change these estimates.
 | ID / priority | Feature and status | Dependencies | Effort | Acceptance criteria |
 |---|---|---|---|---|
 | F0 / P0 | Planning and development harness; existing dual-platform decision retained. | Requirements and existing diagnostic implementation. | M | All six foundation steps have current evidence; Linux and native macOS remain required; no unsupported execution claim. |
-| F1 / P0 | Live-resource broker and explicit owner-loss behavior; [fixed-counter slice](../artifacts/changes/fixed-counter-broker.md), [Git preparation ownership](../artifacts/changes/workspace-git-broker.md), and [Linux descendant lease fencing](../artifacts/changes/descendant-lease-fencing.md) implemented; remaining recovery qualification pending. | F0 and existing process records/queue admission. | L; first slice M | Bind stable resource/operation identity, owner generation, and a real process handle; reject stale ownership; retain uncertainty after owner loss; release capacity only on sufficient declared-scope evidence. Test relevant AT-09/10/26 cases; no arbitrary commands. |
+| F1 / P0 | Complete for the declared diagnostic scope: [fixed-counter slice](../artifacts/changes/fixed-counter-broker.md), [Git preparation ownership](../artifacts/changes/workspace-git-broker.md), [Linux descendant lease fencing](../artifacts/changes/descendant-lease-fencing.md), and [owner-loss qualification](../artifacts/changes/owner-loss-qualification.md). | F0 and existing process records/queue admission. | L; first slice M | Bind stable resource/operation identity, owner generation, and a real process handle; reject stale ownership; retain uncertainty after owner loss; release capacity only on sufficient declared-scope evidence. Test relevant AT-09/10/26 cases; no arbitrary commands. |
 | F2 / P0 | Canonical task/run/session integration. | F1 ownership contract. | L | One run/session pair and active authoritative writer; consistent task-event/version references; duplicate and crash tests reject split identity. Cover Foundation portions of AT-02/03/23. |
 | F3 / P0 | Supervised fixture PTY and bounded input/attach. | F1, F2; decide platform PTY/service behavior before implementation. | L | Detach preserves terminal ownership; input provenance and output gaps are explicit; cancellation confirms the declared scope or records uncertainty. Cover AT-01/02/10/19. |
 | F4 / P0 | Workspace cleanup preview, then guarded apply. | Existing worktrees; F1 resource evidence before apply. | L; preview S | Preview deletes nothing; apply rejects stale plans, dirty/untracked changes, retained references, and active/uncertain owners; retries preserve one outcome. Cover AT-29 without damaging the originating checkout. |
@@ -32,17 +32,16 @@ Platform feasibility can change these estimates.
 | R2 / P2 | Dependency scheduling, teams and cross-agent handoff. | Stable local lifecycle; explicit coordination/ownership design. | XL | Future brief tests conflict prevention, resource limits and provenance-preserving handoff against the proposed coordination benefit. |
 | R3 / P2 | Public extensions and commercial distribution tiers. | Stable adapter contracts; explicit security, packaging and product decisions. | XL | Future brief defines extension trust/compatibility and distribution obligations before code or public promises. |
 
-Continue F1 after the counter, Git and Linux descendant slices. Their live
-handles now share lease/generation fencing and explicitly reject recovery from
-stored PIDs. The [fork ownership repair](../artifacts/changes/fork-lock-ownership.md)
-also prevents inherited lock-context cleanup from falsely releasing a live
-owner's run or service lock. Qualifying the complete declared owner-loss/recovery
-contract across the diagnostic resource classes remains F1 work before canonical
-F2 integration. The [supervisor interruption repair](../artifacts/changes/supervisor-interruption-fencing.md)
-also fences shutdown and failure writes by the original claim, including the
-fallback after a broker rejects stale ownership. Lock-based owner-loss
-reconciliation remains a separate operation after the supervisor releases its
-lock; it does not authorize resource recovery or reservation release.
+Continue with F2 canonical task/run/session and task-event integration. F1's
+[qualification matrix](../artifacts/changes/owner-loss-qualification.md) closes
+the ownership contract for the fixed counter, Git roots and adopted Linux
+descendants. The [fork](../artifacts/changes/fork-lock-ownership.md) and
+[supervisor interruption](../artifacts/changes/supervisor-interruption-fencing.md)
+repairs preserve live authority and reject stale writes. All declared handles
+remain nonrecoverable after owner loss; uncertain runs retain capacity.
+This completion does not supply a force-release protocol, PTYs, general
+file/API resources, native enforcement, or the complete Foundation gate.
+
 Refine one bounded slice at a time; later rows need their own briefs and decision evidence. Existing
 persistence, diagnostic supervision, Git workspaces, process records, Linux
 subreaper support and queue admission are baseline capabilities, not unfinished

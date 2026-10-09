@@ -549,14 +549,23 @@ class LinuxScopeTests(unittest.TestCase):
         self.assertEqual(snapshot["run_state"], "interrupted")
 
     def test_supervisor_crash_does_not_reconstruct_pidfd_ownership(self):
-        task, worker = self.launch("pipe", "crash")
-        _, error = worker.communicate(timeout=60)
-        self.assertEqual(worker.returncode, 74, error)
-        snapshot = self.runtime.status(task)
-        self.assertIsNone(self.runtime.launch(task))
-        self.assertEqual(snapshot["execution_scope"]["state"], "unknown")
-        self.assertEqual(snapshot["run_state"], "interrupted")
-        self.assertEqual(snapshot["process_resources"][1]["state"], "unknown")
+        for scenario in ("pipe", "git_pipe"):
+            for fault in ("crash_before_adopt", "crash"):
+                with self.subTest(scenario=scenario, fault=fault):
+                    self.store.configure_queue(len(self.workers) + 1)
+                    task, worker = self.launch(scenario, fault)
+                    _, error = worker.communicate(timeout=60)
+                    self.assertEqual(worker.returncode, 74, error)
+                    before = self.store.get(task)
+                    self.assertEqual(before["execution_scope"]["state"], "active")
+                    self.assertEqual(len(before["process_resources"]), 1 if fault == "crash_before_adopt" else 2)
+                    snapshot = self.runtime.status(task)
+                    self.assertIsNone(self.runtime.launch(task))
+                    self.assertEqual(snapshot["execution_scope"]["state"], "unknown")
+                    self.assertEqual(snapshot["run_state"], "interrupted")
+                    self.assertTrue(all(r["state"] == "unknown" for r in snapshot["process_resources"]))
+                    self.assertEqual(self.runtime.status(task), snapshot)
+                    self.assertEqual(self.store.queue_status()["available"], 0)
 
 
 if __name__ == "__main__":

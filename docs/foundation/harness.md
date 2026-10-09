@@ -122,3 +122,14 @@ and rollback, invalid generations, terminal records and failed error reporting.
 Existing real Linux descendant tests now inspect state before reconciliation.
 This remains local diagnostic evidence; full F1 recovery, native Xcode, hosted
 CI and release qualification remain separate work.
+
+The subsequent [owner-loss qualification](../artifacts/changes/owner-loss-qualification.md#verification-and-self-review)
+closes F1 for the declared diagnostic resources. The complete suite runs 226
+tests: all pass on Linux in 103.587 seconds; 194 pass and 32 Linux-only tests skip
+on native macOS in 42.744 seconds. The new matrix covers 34 native direct-child
+crash cases and 72 Linux cases, with four real descendant-adoption crash
+variants. Final workspace-preservation assertions passed a focused rerun on
+both platforms after the full suites. Package/dependency checks, Ruff, mypy
+(17 source/demo modules) and the demo pass. Runtime source is unchanged.
+F2 is next; the complete Foundation, native Xcode, hosted CI and release profiles
+remain separate obligations.

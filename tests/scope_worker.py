@@ -21,7 +21,8 @@ runtime = Runtime(directory)
 directory = Path(directory) / task
 popen = subprocess.Popen
 inventory = linux_scope._children
-lifetime = "0.8" if fault in ("deny_signal", "empty_inventory", "crash", "adoption_limit", "lease_after_adopt") else "15"
+lifetime = "0.8" if fault in ("deny_signal", "empty_inventory", "crash", "crash_before_adopt",
+                            "adoption_limit", "lease_after_adopt") else "15"
 if fault == "deny_graceful":
     lifetime = "8"
 if scenario.startswith("git_") and fault == "deny_signal":
@@ -73,6 +74,8 @@ adopt = runtime.store.process_adopt
 
 def adopted(*args, **kwargs):
     global fault
+    if fault == "crash_before_adopt":
+        os._exit(74)
     if fault in ("persist", "persist_once"):
         if fault == "persist_once":
             fault = "none"
