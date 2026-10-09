@@ -34,8 +34,11 @@ Platform feasibility can change these estimates.
 
 Continue F1 after the counter, Git and Linux descendant slices. Their live
 handles now share lease/generation fencing and explicitly reject recovery from
-stored PIDs. Qualifying the complete declared owner-loss/recovery contract across
-the diagnostic resource classes remains F1 work before canonical F2 integration.
+stored PIDs. The [fork ownership repair](../artifacts/changes/fork-lock-ownership.md)
+also prevents inherited lock-context cleanup from falsely releasing a live
+owner's run or service lock. Qualifying the complete declared owner-loss/recovery
+contract across the diagnostic resource classes remains F1 work before canonical
+F2 integration.
 Refine one bounded slice at a time; later rows need their own briefs and decision evidence. Existing
 persistence, diagnostic supervision, Git workspaces, process records, Linux
 subreaper support and queue admission are baseline capabilities, not unfinished

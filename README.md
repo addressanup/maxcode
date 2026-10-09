@@ -146,6 +146,13 @@ owner generation. Stale owners cannot signal normally, publish exits, or confirm
 an empty scope. Emergency teardown requires the original live lease and never
 converts uncertain records into confirmed completion.
 
+Run and queue-service locks now preserve the original owner's authority when a
+forked copy exits its inherited lock context. Only the acquiring process
+explicitly unlocks it; forked copies close their own descriptors. The
+[fork ownership repair](docs/artifacts/changes/fork-lock-ownership.md) covers
+false owner-loss reconciliation and preserves the existing no-replay behavior
+after an actual owner crash.
+
 ## Implemented boundary
 
 `harness_state.SessionStore` provides a trusted, in-process runtime API:

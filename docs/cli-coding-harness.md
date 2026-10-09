@@ -579,6 +579,10 @@ none is marked complete by this planning pass.
 | F5 | Linux and macOS service lifecycle and enforceable resource admission. | Specify service exit/restart/update behavior and effective limits for each platform; queued work stays durable, confirmed active owners survive the intended service restart, unknown owners are not replaced, and mandatory unsupported controls reject admission. Depends on F0 and relevant isolation/identity decisions; covers J1/J2, U3, and Foundation portions of AT-03/04/09/11. |
 | F6 | Run the complete deterministic Foundation scenario and fault matrix on both Linux and macOS. | Verify all Foundation exit obligations with exact candidate/environment evidence, including disconnect, replay, concurrent workspaces, launch/commit failures, duplicate requests, owner loss, descendant cancellation, and cleanup. Resolve failures on both platforms before starting the Built-in agent stage; passing fixture tests does not qualify arbitrary agent execution. |
 
+The [fork ownership repair](artifacts/changes/fork-lock-ownership.md) preserves
+live run and service locks across inherited child-context cleanup. Broader F1
+owner-loss/recovery qualification remains pending.
+
 Continue with F1's remaining resource ownership/recovery work in bounded slices. A live-resource
 ownership change needs a Tier 3 brief, focused failure tests, compatibility and
 rollback analysis, and honest self-review. That implementation brief is created

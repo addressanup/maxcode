@@ -102,3 +102,12 @@ Git-157), and all 26 native workspace tests pass; the earlier host prerequisite
 no longer blocks this suite. No license or developer setting was changed by
 this work. Native Xcode execution, hosted CI and release profiles remain separate
 qualification obligations.
+
+The subsequent [fork ownership repair](../artifacts/changes/fork-lock-ownership.md#verification-and-self-review)
+reassesses the current harness: constrained installs, dependency checks, Ruff,
+mypy (17 modules) and the demo pass on both platforms. All 215 Linux tests pass
+in 83.912 seconds. The full native macOS suite runs 215 tests: 185 pass and 30
+Linux-only cases skip in 36.018 seconds. Four new test methods cover ten real
+fork/release/crash variants. This supplies local diagnostic ownership evidence;
+complete F1 recovery, native Xcode, hosted CI and release qualification remain
+separate work.

@@ -100,10 +100,14 @@ def _file_lock(path, *, wait_seconds=0):
                     yield False
                     return
                 time.sleep(min(0.01, max(0, deadline - time.monotonic())))
+        acquiring_pid = os.getpid()
         try:
             yield True
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
+            # Forked descriptors share the lock. A child's context unwind may
+            # close its copy, but must not unlock the live parent's ownership.
+            if os.getpid() == acquiring_pid:
+                fcntl.flock(fd, fcntl.LOCK_UN)
     finally:
         os.close(fd)
     # Never unlink a lock file: replacing its inode would allow two owners.
