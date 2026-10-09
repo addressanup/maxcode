@@ -4,7 +4,9 @@
 
 F4 / AT-29 starts with `harness workspace cleanup TASK_ID`: inspect the owned
 worktree/reference, show observed blockers, and retain everything. Baseline
-`964bc086bc32ef85683b799d9c69663baac224df`. Tier 2, solo assurance. The six
+`964bc086bc32ef85683b799d9c69663baac224df`. Verified implementation candidate
+`4c77e478dc5691a86563a904d9af7197e5630461`; the following docs-only checkpoint records its identity.
+Tier 2, solo assurance. The six
 foundation criteria remain complete; this is one sequential repository-local
 slice. No arbitrary execution, cleanup apply, reference deletion, retention
 policy, or release boundary is introduced.
