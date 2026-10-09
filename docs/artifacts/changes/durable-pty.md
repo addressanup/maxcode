@@ -88,6 +88,9 @@ recovery details are in the [runtime contract](../../diagnostic-runtime.md#diagn
 
 ## Verification
 
+Implementation candidate: `698e341ff0a7f2b49fc18e8db6f6d8e16de4f4c5`.
+The following foundation assessment changes only documentation.
+
 Recorded 9 October 2026 using private temporary databases and finite trusted
 fixtures. Native profile: macOS 27.0.1 (26A434), Darwin 27.0.0 arm64, Python
 3.11.15, SQLite 3.53.1, Apple Git 2.54.0. Linux profile: the pinned
