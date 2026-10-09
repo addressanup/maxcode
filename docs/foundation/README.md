@@ -20,8 +20,10 @@ nonrecoverable handles after owner loss, conservative reconciliation and retaine
 uncertain capacity. All six foundation rows were reassessed complete at the
 commit below. F2 is now partial: the
 [diagnostic session checkpoint slice](../artifacts/changes/diagnostic-session-checkpoints.md)
-binds new runs and task-control events atomically. Canonical operation/resource
-projection and legacy binding remain next in the
+binds new runs and task-control events atomically. The
+[diagnostic projection slice](../artifacts/changes/diagnostic-resource-projection.md)
+now provides read-only operation/resource evidence from those checkpoints.
+Legacy binding and remaining integration qualification are next in the
 [ordered product backlog](../cli-coding-harness.md#remaining-foundation-backlog).
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
@@ -32,7 +34,7 @@ cited evidence satisfies the criterion, not that the product feature is built.
 | 2. Feature backlog | complete | [Prioritized backlog](feature-backlog.md) records P0/P1/P2, dependencies, effort and acceptance for every feature group; preserves [delivery order](../cli-coding-harness.md#delivery-sequence-and-open-decisions) and F0–F6. | None; estimates are planning judgments, not deadlines. | `a5619a3c130968ab6203699991985cb30ddafd21` |
 | 3. Architecture | complete | [Three scored options, existing selection, rationale and failure modes](architecture.md); normative [shared/native boundary](../model-independent-session-architecture.md#linux-and-macos-execution-boundary) and [ownership/data flow](../model-independent-session-architecture.md#ownership-and-data-flow). | None for the selected diagnostic architecture; unbuilt enforcement mechanisms retain explicit decision points. | `a5619a3c130968ab6203699991985cb30ddafd21` |
 | 4. Technology selection | complete | [Scored runtime/storage candidates, stack, compatibility and pins](technology-selection.md); [package](../../pyproject.toml), [production constraints](../../constraints.txt), and [test-image digest](../../Dockerfile.tests). | None for diagnostic work. Release platform/toolchain qualification and future execution/provider choices remain scheduled delivery work. | `a5619a3c130968ab6203699991985cb30ddafd21` |
-| 5. Harness | complete | [Layout, logging, commands and measured verification](harness.md); [package/check configuration](../../pyproject.toml), [CI](../../.github/workflows/tests.yml), [README](../../README.md), [.env.example](../../.env.example). The [F2 checkpoint verification](../artifacts/changes/diagnostic-session-checkpoints.md#verification) passes constrained installs, lint, typecheck, all 240 Linux tests and the demo; 208 native Mac tests pass and 32 Linux-only cases skip. Both final suites cover the verified runtime source. | No harness setup gap. Native Xcode execution, release qualification and hosted CI are not claimed. | `a5619a3c130968ab6203699991985cb30ddafd21` |
+| 5. Harness | complete | [Layout, logging, commands and measured verification](harness.md); [package/check configuration](../../pyproject.toml), [CI](../../.github/workflows/tests.yml), [README](../../README.md), [.env.example](../../.env.example). The [F2 projection verification](../artifacts/changes/diagnostic-resource-projection.md#verification) passes constrained installs, lint, typecheck, all 251 Linux tests and the demo; 219 native Mac tests pass and 32 Linux-only cases skip. Both final suites cover the verified runtime source; the brief also records an initial Linux wait timeout and unchanged successful reruns. | No harness setup gap. Native Xcode execution, release qualification and hosted CI are not claimed. | `a5619a3c130968ab6203699991985cb30ddafd21` |
 | 6. Orchestration plan | complete | [Sequential waves, dependencies, shared-file ownership and parallelism limit](orchestration-plan.md). | None. Default one implementation writer; future parallel work requires explicit isolation and serialized integration. | `a5619a3c130968ab6203699991985cb30ddafd21` |
 
 The read-only Level 7 inspection passed at this assessment. Its next

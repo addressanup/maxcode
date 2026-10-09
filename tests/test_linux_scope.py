@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from legacy_runtime import remove_session_bindings
+from session_assertions import assert_session_history
 
 import harness_runtime
 import jsonschema
@@ -231,6 +232,7 @@ class LinuxScopeTests(unittest.TestCase):
             self.assertEqual(descriptor[key], descendants[0][key])
         self.assertTrue(descriptor["handle_retained"])
         self.assertEqual(descriptor["owner_loss"], "not_recoverable")
+        assert_session_history(self, self.store, snapshot["task_id"])
 
     def test_stale_descendant_owner_tears_down_but_keeps_uncertainty_and_capacity(self):
         self.store.configure_queue(1)
@@ -564,6 +566,7 @@ class LinuxScopeTests(unittest.TestCase):
                     before = self.store.get(task)
                     self.assertEqual(before["execution_scope"]["state"], "active")
                     self.assertEqual(len(before["process_resources"]), 1 if fault == "crash_before_adopt" else 2)
+                    assert_session_history(self, self.store, task)
                     snapshot = self.runtime.status(task)
                     self.assertIsNone(self.runtime.launch(task))
                     self.assertEqual(snapshot["execution_scope"]["state"], "unknown")
@@ -571,6 +574,7 @@ class LinuxScopeTests(unittest.TestCase):
                     self.assertTrue(all(r["state"] == "unknown" for r in snapshot["process_resources"]))
                     self.assertEqual(self.runtime.status(task), snapshot)
                     self.assertEqual(self.store.queue_status()["available"], 0)
+                    assert_session_history(self, self.store, task)
 
 
 if __name__ == "__main__":

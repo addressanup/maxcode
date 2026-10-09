@@ -27,6 +27,27 @@ def assert_session_history(case, store, task):
             case.assertEqual(state["cursor"], metadata["task_control_cursor"])
             for key in ("state_version", "run_state", "reason_code"):
                 case.assertEqual(state[key], event["payload"][key])
+            projection = store.session_projection(task, version=version)
+            case.assertEqual(projection["task_event_id"], event["event_id"])
+            case.assertEqual(projection["runtime_state_ref"], metadata["runtime_state_ref"])
+            case.assertEqual(projection["execution_scope"], state["execution_scope"])
+            roots = [r for r in state["process_resources"] if r["scope"] == "direct_child"]
+            case.assertEqual([o["root_resource_id"] for o in projection["operations"]],
+                             [r["resource_id"] for r in roots])
+            case.assertEqual(len(projection["resources"]), len(state["process_resources"]))
+            for index, resource in enumerate(projection["resources"]):
+                record = state["process_resources"][index]
+                case.assertEqual(resource["source_pointer"], "/process_resources/%d" % index)
+                # Reconstruct every original durable field: descriptors preserve
+                # observations; the canonical fields preserve ownership/identity.
+                reconstructed = dict(resource["descriptor"])
+                reconstructed["state"] = reconstructed.pop("observed_state")
+                if reconstructed["origin_resource_id"] is None:
+                    reconstructed.pop("origin_resource_id")
+                reconstructed.update(resource_id=resource["resource_id"], kind=resource["kind"],
+                                     owner_token=resource["owner_ref"], owner_generation=resource["owner_generation"],
+                                     task_id=projection["task_id"], run_id=projection["run_id"])
+                case.assertEqual(reconstructed, record)
         case.assertEqual(db.execute("SELECT latest_version FROM sessions WHERE session_id = ?",
                                     (session_id,)).fetchone()[0], current["state_version"])
         case.assertEqual(db.execute("SELECT COUNT(*) FROM snapshots WHERE session_id = ?",

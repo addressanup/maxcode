@@ -12,10 +12,11 @@ import re
 import uuid
 from datetime import datetime, timezone
 
-from harness_state import (Artifact, Conflict, IdempotencyConflict, IncompatibleStore,
+from harness_state import (Artifact, Conflict, IdempotencyConflict, IncompatibleStore, IntegrityError,
                            InvalidSnapshot, NotFound, SessionStore)
 from harness_state.validation import canonical_json
 from .git_workspace import workspace_request as normalize_workspace_request
+from .session_projection import project_checkpoint, validate_checkpoint_event
 
 ACTIVE = frozenset(("starting", "running", "stopping"))
 TERMINAL = frozenset(("finished", "failed", "cancelled", "interrupted"))
@@ -273,6 +274,45 @@ class TaskStore:
     def get(self, task_id):
         with self.database._transaction() as db:
             return self._snapshot(self._row(db, task_id))
+
+    def session_projection(self, task_id, *, version=None):
+        """Read historical operation/resource evidence without reconciling owners.
+
+        Omitting version selects the last committed task-control checkpoint.
+        No process inspection, write, launch, recovery or capacity release occurs.
+        """
+        if version is not None:
+            _integer(version, 1, 2**53 - 1, "Checkpoint version")
+        with self.database._transaction() as db:
+            row = self._row(db, task_id)
+            session_id = row["session_id"]
+            if session_id is None:
+                raise Conflict("Legacy diagnostic task has no canonical session binding")
+            head = db.execute("SELECT writer, latest_version FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+            if (head is None or head["writer"] != "diagnostic_runtime"
+                    or head["latest_version"] != row["version"]):
+                raise IntegrityError("Task has no matching runtime-owned canonical session")
+            checkpoint = self.database._load_snapshot(db, session_id, row["version"] if version is None else version)
+            if (checkpoint["schema_version"] != 2 or checkpoint["task_id"] != task_id
+                    or checkpoint["run_id"] != row["run_id"]):
+                raise IntegrityError("Task has no matching diagnostic checkpoint")
+            metadata = checkpoint["metadata"]
+            # _load_snapshot already verified these bytes/hash/identity. Reading
+            # them again within this transaction cannot observe a newer blob.
+            blob = db.execute("SELECT data FROM artifacts WHERE session_id = ? AND artifact_id = ?",
+                              (session_id, metadata["runtime_state_ref"]["id"])).fetchone()
+            state = json.loads(blob[0])
+            link = db.execute("""SELECT e.body FROM runtime_session_events AS l
+                JOIN runtime_events AS e ON e.task_id = l.task_id AND e.sequence = l.sequence
+                WHERE l.session_id = ? AND l.state_version = ? AND l.task_id = ? AND l.sequence = ?""",
+                              (session_id, checkpoint["state_version"], task_id,
+                               metadata["task_control_cursor"]["sequence"])).fetchone()
+            try:
+                event = json.loads(link[0]) if link else None
+                validate_checkpoint_event(event, checkpoint, state)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise IntegrityError("Invalid diagnostic task-event correspondence") from exc
+            return project_checkpoint(checkpoint, state)
 
     def list_tasks(self, limit=100):
         """Compatibility wrapper for callers that need only the first page."""

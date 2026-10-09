@@ -121,8 +121,43 @@ same-user database access.
 Preexisting runs remain visibly unbound (`session=null` in current status).
 Their old receipts and events are preserved byte-for-byte, so historical objects
 may omit the field. Their subsequent control events remain unbound. No historical
-checkpoint or recovered authority is invented. Legacy binding, canonical
-operation/resource projection and sequential runs remain later F2 slices.
+checkpoint or recovered authority is invented. Legacy binding and sequential runs
+remain later F2 work.
+
+The read-only `TaskStore.session_projection(task_id, version=...)` API resolves
+an exact canonical checkpoint into the packaged
+[diagnostic execution projection](../src/harness_runtime/diagnostic-session-projection.v1.schema.json).
+Omitting `version` selects the latest committed control checkpoint. This method
+checks snapshot/blob integrity, task-event correspondence, resource ownership and
+descendant relationships in one SQLite read transaction. Unbound legacy tasks
+raise `Conflict`, missing tasks/versions raise `NotFound`, invalid version values
+raise `InvalidSnapshot`, and broken evidence raises `IntegrityError`.
+
+Each admitted root has a stable `operation:<root-resource-id>` identity and its
+original owner/generation. Adopted children join that operation's resource list;
+they are not new command invocations. Source pointers resolve into the exact
+`runtime_state_ref` blob. Descriptors preserve all recorded process observations,
+including PID, origin, timestamps, exit code and reason. Command arguments are
+explicitly `digest_only`; their recorded hash cannot reconstruct argv/cwd.
+
+| Recorded root observation | Projected operation / resource |
+|---|---|
+| Launch intent | `launching` / `unknown`; a committed intent does not prove spawn. |
+| Running or stopping | Same operation state / `live` at that checkpoint. |
+| Exit 0 with no stop/failure reason | `succeeded` / `closed`. |
+| Exit after `cancellation_requested` | `cancelled` / `closed`. |
+| Other exit or monitoring failure | `failed` / `closed`, preserving exit code and reason. |
+| Launch did not start | `not_started` / `closed`. |
+| Outcome unknown | `unknown` / `unknown`. |
+
+Operation outcomes are explicitly scoped to the root process. Run status and
+execution-scope evidence remain separate: a successful root can coexist with an
+unknown descendant scope and retained capacity. `live` describes historical
+evidence, not current ownership. Every resource declares `retained_by_owner`
+continuity and `not_recoverable` owner loss. The method performs no reconciliation,
+process inspection, signaling, capacity release or database writes. The
+[projection slice](artifacts/changes/diagnostic-resource-projection.md) adds no
+CLI command, stored format, recovery codec, model snapshot or dispatch authority.
 
 `run` and `cancel` keys are scoped to the trusted local runtime and bind the operation and complete request content. Repetition returns the original operation ID and receipt even after state advances. The CLI returns current state separately as `result.snapshot`. Changing a key's content produces exit 11. Keys and task events are retained indefinitely in this slice.
 

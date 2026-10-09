@@ -33,9 +33,13 @@ foreign-key-backed correspondence, and any request receipt.
 
 Output bytes and observed counts keep their independent stream; counts in a
 checkpoint describe its event instant and may lag later output. V2 retains the
-existing diagnostic resource evidence inside its state blob, without claiming
-v1 canonical operation/resource projection or a recovery codec. Those mappings,
-legacy-run binding and sequential-run support remain F2 work. Preexisting
+existing diagnostic resource evidence inside its state blob. The
+[diagnostic execution projection](artifacts/changes/diagnostic-resource-projection.md)
+now reads an exact checkpoint into stable root-operation/resource identities,
+descendant membership, owner generations and source-blob pointers. It is a
+derived historical view, with digest-only argument evidence and root-scoped
+outcomes; it is neither a v1 model/tool snapshot nor a recovery codec.
+Legacy-run binding and sequential-run support remain F2 work. Preexisting
 diagnostic runs stay explicitly unbound (`session=null`), retaining their original
 events and receipts. Schema conversion and diagnostic-to-model activation are
 unsupported. Database format 2/runtime format 6 require stopped runtime processes
@@ -118,8 +122,9 @@ diagnostic boundary and add no general command or model admission.
 The [Linux descendant broker](artifacts/changes/descendant-lease-fencing.md) and
 [owner-loss qualification](artifacts/changes/owner-loss-qualification.md) complete
 F1 for the declared diagnostic resources. All of those handles explicitly reject
-owner-loss recovery. F2 now binds new diagnostic sessions and event checkpoints;
-canonical operation/resource projection remains next. Later PTYs,
+owner-loss recovery. F2 now binds new diagnostic sessions and event checkpoints
+and projects their recorded operation/resource evidence; legacy binding and
+remaining integration qualification follow. Later PTYs,
 general file/API resources and any positive recovery codec require their own
 implementation and qualification before being admitted.
 Before broadening execution, select and

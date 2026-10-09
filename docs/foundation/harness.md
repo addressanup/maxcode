@@ -145,3 +145,16 @@ redundant blob verification, and final complete reruns with unchanged cleanup
 deadlines. These results preserve the diagnostic boundary; they do not qualify
 arbitrary execution, native Xcode or a release platform. F2's operation/resource
 projection and legacy binding remain next.
+
+The subsequent [diagnostic operation/resource projection](../artifacts/changes/diagnostic-resource-projection.md#verification)
+continues F2 without changing stored formats or execution paths. On 9 October
+2026 the final native suite passes 219 tests with 32 Linux-only skips (251 total,
+53.755 seconds); the final Linux suite passes all 251 tests in 122.314 seconds.
+Constrained editable/wheel installations, dependency checks, Ruff, mypy
+(18 source/demo modules), persistence demo and local documentation checks pass.
+The brief records an initial Linux workspace CLI wait timeout, its isolated
+0.857-second pass and the unchanged successful full rerun; no deadline or test
+obligation was relaxed. Historical projections now participate in the existing
+root/adoption crash matrix. Legacy binding and remaining F2 integration
+qualification are next; native Xcode, hosted CI and release profiles remain
+separate obligations.

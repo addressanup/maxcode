@@ -1,0 +1,119 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:harness:schema:diagnostic-session-projection:1",
+  "title": "Historical diagnostic operation and resource projection",
+  "description": "Evidence at one committed task event. No live handles, replay authority, full command arguments, or model dispatch state.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "kind", "evidence_only", "task_id", "run_id", "session_id", "state_version", "model_epoch", "task_event_id", "task_control_cursor", "runtime_state_ref", "run_state", "reason_code", "execution_scope", "operations", "resources"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "kind": { "const": "diagnostic_execution_projection" },
+    "evidence_only": { "const": true },
+    "task_id": { "$ref": "#/$defs/id" },
+    "run_id": { "$ref": "#/$defs/id" },
+    "session_id": { "$ref": "#/$defs/id" },
+    "state_version": { "$ref": "#/$defs/positiveCounter" },
+    "model_epoch": { "const": 0 },
+    "task_event_id": { "$ref": "#/$defs/id" },
+    "task_control_cursor": {
+      "type": "object", "additionalProperties": false,
+      "required": ["stream", "task_id", "sequence"],
+      "properties": {
+        "stream": { "const": "task_control" },
+        "task_id": { "$ref": "#/$defs/id" },
+        "sequence": { "$ref": "#/$defs/positiveCounter" }
+      }
+    },
+    "runtime_state_ref": {
+      "type": "object", "additionalProperties": false,
+      "required": ["id", "sha256", "media_type", "byte_length"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "sha256": { "$ref": "#/$defs/digest" },
+        "media_type": { "const": "application/json" },
+        "byte_length": { "$ref": "#/$defs/positiveCounter" }
+      }
+    },
+    "run_state": { "enum": ["queued", "starting", "running", "stopping", "finished", "failed", "cancelled", "interrupted"] },
+    "reason_code": { "type": "string", "minLength": 1 },
+    "execution_scope": {
+      "type": "object", "additionalProperties": false,
+      "required": ["mode", "state", "reason_code"],
+      "properties": {
+        "mode": { "enum": ["direct_child", "linux_subreaper"] },
+        "state": { "enum": ["untracked", "pending", "active", "empty", "unknown", "unsupported"] },
+        "reason_code": { "$ref": "#/$defs/nullableText" }
+      }
+    },
+    "operations": { "type": "array", "items": { "$ref": "#/$defs/operation" } },
+    "resources": { "type": "array", "items": { "$ref": "#/$defs/resource" } }
+  },
+  "$defs": {
+    "id": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$" },
+    "positiveCounter": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "digest": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "nullableText": { "type": ["string", "null"], "minLength": 1 },
+    "exitCode": { "type": ["integer", "null"], "minimum": -2147483648, "maximum": 2147483647 },
+    "pointer": { "type": "string", "pattern": "^/process_resources/(0|[1-9][0-9]*)$" },
+    "operation": {
+      "type": "object", "additionalProperties": false,
+      "required": ["operation_id", "root_resource_id", "tool_name", "codec_version", "origin_model_epoch", "owner_ref", "owner_generation", "state", "outcome_scope", "arguments", "exit_code", "reason_code", "resource_ids", "source_pointer"],
+      "properties": {
+        "operation_id": { "$ref": "#/$defs/id" },
+        "root_resource_id": { "$ref": "#/$defs/id" },
+        "tool_name": { "enum": ["diagnostic.counter", "diagnostic.git"] },
+        "codec_version": { "const": 1 },
+        "origin_model_epoch": { "const": 0 },
+        "owner_ref": { "type": "string", "minLength": 1 },
+        "owner_generation": { "$ref": "#/$defs/positiveCounter" },
+        "state": { "enum": ["launching", "running", "stopping", "succeeded", "failed", "cancelled", "not_started", "unknown"] },
+        "outcome_scope": { "const": "root_process" },
+        "arguments": {
+          "type": "object", "additionalProperties": false,
+          "required": ["availability", "command_digest"],
+          "properties": {
+            "availability": { "const": "digest_only" },
+            "command_digest": { "$ref": "#/$defs/digest" }
+          }
+        },
+        "exit_code": { "$ref": "#/$defs/exitCode" },
+        "reason_code": { "$ref": "#/$defs/nullableText" },
+        "resource_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
+        "source_pointer": { "$ref": "#/$defs/pointer" }
+      }
+    },
+    "resource": {
+      "type": "object", "additionalProperties": false,
+      "required": ["resource_id", "operation_id", "kind", "owner_ref", "owner_generation", "codec_version", "state", "recovery_class", "owner_loss", "source_pointer", "descriptor"],
+      "properties": {
+        "resource_id": { "$ref": "#/$defs/id" },
+        "operation_id": { "$ref": "#/$defs/id" },
+        "kind": { "const": "process" },
+        "owner_ref": { "type": "string", "minLength": 1 },
+        "owner_generation": { "$ref": "#/$defs/positiveCounter" },
+        "codec_version": { "const": 1 },
+        "state": { "enum": ["live", "closed", "unknown"] },
+        "recovery_class": { "const": "retained_by_owner" },
+        "owner_loss": { "const": "not_recoverable" },
+        "source_pointer": { "$ref": "#/$defs/pointer" },
+        "descriptor": {
+          "type": "object", "additionalProperties": false,
+          "required": ["scope", "purpose", "origin_resource_id", "command_digest", "observed_state", "pid", "exit_code", "reason_code", "created_at", "updated_at"],
+          "properties": {
+            "scope": { "enum": ["direct_child", "adopted_child"] },
+            "purpose": { "enum": ["fixture", "workspace_git", "descendant"] },
+            "origin_resource_id": { "oneOf": [{ "$ref": "#/$defs/id" }, { "type": "null" }] },
+            "command_digest": { "oneOf": [{ "$ref": "#/$defs/digest" }, { "type": "null" }] },
+            "observed_state": { "enum": ["launching", "running", "stopping", "exited", "not_started", "unknown"] },
+            "pid": { "type": ["integer", "null"], "minimum": 1, "maximum": 9007199254740991 },
+            "exit_code": { "$ref": "#/$defs/exitCode" },
+            "reason_code": { "$ref": "#/$defs/nullableText" },
+            "created_at": { "type": "string" },
+            "updated_at": { "type": "string" }
+          }
+        }
+      }
+    }
+  }
+}
