@@ -99,10 +99,16 @@ def validate_max_active(value):
 
 
 class TaskStore:
-    def __init__(self, path):
+    def __init__(self, path, *, read_only=False):
         # Same logical database and transaction implementation as canonical state.
-        self.database = SessionStore(path)
+        self.database = SessionStore(path, read_only=read_only)
         self.terminals = Terminals(self)
+        if read_only:
+            with self.database._transaction() as db:
+                if (db.execute("SELECT name FROM sqlite_master WHERE name = 'runtime_format'").fetchone() is None or
+                        [r[0] for r in db.execute("SELECT version FROM runtime_format")] != [RUNTIME_FORMAT]):
+                    raise IncompatibleStore("Read-only access requires the current diagnostic runtime format")
+            return
         with self.database._transaction(write=True) as db:
             names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "runtime_format" not in names:

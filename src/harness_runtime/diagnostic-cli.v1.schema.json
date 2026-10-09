@@ -957,6 +957,18 @@
             "service"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "cleanup": {
+              "$ref": "#/$defs/cleanupPreview"
+            }
+          },
+          "required": [
+            "cleanup"
+          ],
+          "additionalProperties": false
         }
       ]
     },
@@ -1736,6 +1748,262 @@
           "maximum": 9007199254740991
         }
       }
+    },
+    "cleanupPreview": {
+      "type": "object",
+      "properties": {
+        "plan_version": {
+          "const": 1
+        },
+        "plan_id": {
+          "type": "string",
+          "pattern": "^cleanup-preview-v1-[0-9a-f]{64}$"
+        },
+        "preview_only": {
+          "const": true
+        },
+        "apply_supported": {
+          "const": false
+        },
+        "immutable_snapshot": {
+          "const": false
+        },
+        "retained": {
+          "const": true
+        },
+        "snapshot": {
+          "$ref": "#/$defs/snapshot"
+        },
+        "removal_scope": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "worktree": {
+                  "type": "string"
+                },
+                "branch": {
+                  "type": "string"
+                },
+                "git_registration": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "required": [
+                "worktree",
+                "branch",
+                "git_registration"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "protected": {
+          "type": "object",
+          "properties": {
+            "source_checkout": {
+              "type": "string"
+            },
+            "database": {
+              "type": "string"
+            },
+            "task_history_and_blobs": {
+              "const": true
+            }
+          },
+          "required": [
+            "source_checkout",
+            "database",
+            "task_history_and_blobs"
+          ],
+          "additionalProperties": false
+        },
+        "git": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "identity": {
+                  "$ref": "#/$defs/workspace/properties/identity/oneOf/1"
+                },
+                "head_revision": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+                },
+                "status_base64": {
+                  "type": "string"
+                },
+                "hidden_index_entries_base64": {
+                  "type": "string"
+                },
+                "worktree_registration_base64": {
+                  "type": "string"
+                },
+                "lock_base64": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "git_version": {
+                  "type": "string"
+                },
+                "references_base64": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "identity",
+                "head_revision",
+                "status_base64",
+                "hidden_index_entries_base64",
+                "worktree_registration_base64",
+                "lock_base64",
+                "git_version",
+                "references_base64"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "properties": {
+                "error": {
+                  "type": "object",
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "error"
+              ],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "retention": {
+          "type": "object",
+          "properties": {
+            "scan_complete": {
+              "type": "boolean"
+            },
+            "task_references_scanned": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000
+            },
+            "blocking_task_ids": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 1000
+            },
+            "unresolved_session_ids": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "maxItems": 1000
+            },
+            "fingerprint": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          "required": [
+            "scan_complete",
+            "task_references_scanned",
+            "blocking_task_ids",
+            "unresolved_session_ids",
+            "fingerprint"
+          ],
+          "additionalProperties": false
+        },
+        "recheck_fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "blockers": {
+          "type": "array",
+          "maxItems": 14,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "enum": [
+                  "head_changed",
+                  "index_flags",
+                  "inspection_incomplete",
+                  "observations_changed",
+                  "ownership_unconfirmed",
+                  "reference_scan_incomplete",
+                  "retention_unresolved",
+                  "run_active",
+                  "scope_unconfirmed",
+                  "terminal_unconfirmed",
+                  "workspace_lock_changed",
+                  "workspace_not_ready",
+                  "workspace_referenced",
+                  "worktree_changes"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "plan_version",
+        "plan_id",
+        "preview_only",
+        "apply_supported",
+        "immutable_snapshot",
+        "retained",
+        "snapshot",
+        "removal_scope",
+        "protected",
+        "git",
+        "retention",
+        "recheck_fingerprint",
+        "blockers"
+      ],
+      "additionalProperties": false
     }
   }
 }

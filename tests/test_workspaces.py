@@ -456,7 +456,11 @@ supervise(runtime, sys.argv[2])
         self.assertEqual(code, 0, diff)
         self.assertIn(b"+CLI edit", base64.b64decode(diff["result"]["diff"]["data"]))
         self.assertTrue(path.exists())
-        self.assertEqual(self.cli("workspace", "cleanup", task)[0], 2)
+        code, preview = self.cli("workspace", "cleanup", task)
+        self.assertEqual(code, 0, preview)
+        self.assertIn("worktree_changes", {item["code"] for item in preview["result"]["cleanup"]["blockers"]})
+        self.assertTrue(preview["result"]["cleanup"]["retained"])
+        self.assertEqual((path / "file.txt").read_text(), "CLI edit\n")
         assert_session_history(self, self.store, task)
 
     def test_non_repository_and_invalid_base_never_start_fixture(self):

@@ -120,12 +120,21 @@ class SessionStore:
     New database files use mode 0600. Existing file permissions are preserved.
     SQLite WAL + synchronous=FULL is configured; tested recovery covers process
     exit, not host power loss or broken/network filesystem semantics.
+    read_only=True requires an existing current-format store and uses mode=ro;
+    it never initializes, migrates or permits a write transaction.
     """
 
-    def __init__(self, path):
+    def __init__(self, path, *, read_only=False):
         self.path = Path(path).expanduser().absolute()
+        self.read_only = read_only
         if str(path) == ":memory:":
             raise InvalidSnapshot("A persistent database path is required")
+        if read_only:
+            with self._transaction() as connection:
+                if (connection.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID or
+                        connection.execute("PRAGMA user_version").fetchone()[0] != DATABASE_VERSION):
+                    raise IncompatibleStore("Read-only access requires the current session database format")
+            return
         try:
             descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
@@ -140,7 +149,8 @@ class SessionStore:
     def _connection(self):
         connection = None
         try:
-            connection = sqlite3.connect(str(self.path), timeout=5.0, isolation_level=None)
+            connection = sqlite3.connect(self.path.as_uri() + "?mode=ro" if self.read_only else str(self.path),
+                                         uri=self.read_only, timeout=5.0, isolation_level=None)
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("PRAGMA synchronous = FULL")
@@ -153,6 +163,8 @@ class SessionStore:
 
     @contextmanager
     def _transaction(self, write=False):
+        if write and self.read_only:
+            raise StorageError("Read-only session access cannot write or migrate state")
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             try:

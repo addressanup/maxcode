@@ -21,6 +21,7 @@ from .service import run_service, service_status
 from .store import RUNTIME_FORMAT, TERMINAL, fixture_config, validate_max_active
 from .terminal_state import (TerminalUnavailable, capability as terminal_capability, decode_input,
                              require_available as require_terminal, terminal_config)
+from .workspace_cleanup import CleanupPreview
 
 
 class Parser(argparse.ArgumentParser):
@@ -82,6 +83,9 @@ def parser():
     inspect = workspace_sub.add_parser("inspect", help="Validate workspace identity and read Git status",
                                        epilog="Example: harness workspace inspect TASK_ID")
     inspect.add_argument("task_id")
+    cleanup = workspace_sub.add_parser("cleanup", help="Preview workspace removal scope and blockers; preserve all data",
+                                       epilog="Example: harness workspace cleanup TASK_ID (apply is not supported)")
+    cleanup.add_argument("task_id")
     service = sub.add_parser("service", help="Run or inspect the local queue service",
                              epilog="Example: harness service run --max-active 2")
     service_sub = service.add_subparsers(dest="service_command", required=True, parser_class=Parser)
@@ -145,6 +149,7 @@ def dispatch(args):
                              "security_isolation": False, "credential_store": False,
                              "approval_enforcement": False, "git_workspaces": git["available"],
                              "workspace_diff": git["available"], "workspace_cleanup": False,
+                             "workspace_cleanup_preview": git["available"],
                              "owned_process_records": True, "workspace_preparation_cancellation": git["available"],
                              "linux_descendant_cleanup": linux_scope["available"],
                              "resource_broker": False, "automatic_queue_scheduling": True,
@@ -160,6 +165,9 @@ def dispatch(args):
         require_terminal()
     if command == "input":
         decode_input(args.data_base64)
+    if command == "workspace" and args.workspace_command == "cleanup":
+        runtime = Runtime(args.state_dir, read_only=True)
+        return None, CleanupPreview(runtime).preview(args.task_id), 0
     runtime = Runtime(args.state_dir)
     if command == "service":
         result = run_service(runtime, args.max_active) if args.service_command == "run" else service_status(runtime)

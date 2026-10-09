@@ -6,7 +6,7 @@ The subsequent [Git workspace slice](git-workspaces.md) adds repository-backed p
 
 ## Implemented behavior
 
-The `harness` entry point supports `run --fixture counter|terminal`, `input`, `tasks`, `status`, `attach`, `cancel`, `doctor`, `workspace inspect`, `diff`, and `service run/status`. Every subcommand has help and an example. Normal responses, including invalid requests, use the packaged [diagnostic CLI schema](../src/harness_runtime/diagnostic-cli.v1.schema.json). Help and version requests produce human-readable text. `service run` is long-lived and returns one JSON response when it stops or fails.
+The `harness` entry point supports `run --fixture counter|terminal`, `input`, `tasks`, `status`, `attach`, `cancel`, `doctor`, `workspace inspect/cleanup`, `diff`, and `service run/status`. Every subcommand has help and an example. Normal responses, including invalid requests, use the packaged [diagnostic CLI schema](../src/harness_runtime/diagnostic-cli.v1.schema.json). Help and version requests produce human-readable text. `service run` is long-lived and returns one JSON response when it stops or fails.
 
 A diagnostic task has one run and one durable launch ID. New submissions also
 have one canonical session with an immutable checkpoint for each task-control
@@ -256,7 +256,7 @@ records the exact supported boundary.
 
 | Exit | Implemented meaning |
 |---|---|
-| 0 | Durable submission/input admission, query, or non-waiting cancellation request succeeded. Inspect the returned state. |
+| 0 | Durable submission/input admission, query, cleanup preview (including blockers), or non-waiting cancellation request succeeded. Inspect the returned state. |
 | 1 | Storage/OS/dispatch failure. A dispatch failure can include the already durable submission and pending task. |
 | 2 | Invalid arguments/configuration/cursor or unknown diagnostic task. |
 | 3 | A waited fixture finished; task still needs verification. |
@@ -265,7 +265,7 @@ records the exact supported boundary.
 | 7 | A waited run is interrupted, or a bounded Git operation has an unconfirmed outcome. |
 | 8 | Platform, stored version, Git dependency, requested workspace/terminal capability, or explicitly requested process mode is unsupported. |
 | 10 | A finite client wait expired or was interrupted; execution was not cancelled. |
-| 11 | Request-content, cursor-position, or workspace state/identity conflict. |
+| 11 | Request-content, cursor-position, or workspace inspection/diff state/identity conflict. Cleanup previews report observed blockers with exit 0. |
 
 The other product exit codes and commands are reserved for later implementation. `doctor` reports actual capabilities, interpreter/SQLite versions, private directory checks, and the declared absence of model/credential/isolation services. It performs no network or inference probe. It is not yet the complete B2 release diagnostic.
 
@@ -288,4 +288,4 @@ Recorded on 2026-10-07:
 
 The 62-test suite comprises 40 canonical-state tests and 22 diagnostic-runtime tests. The source and documentation received solo self-review, including launch/cancel ordering, PID ownership, data compatibility, cursor scope, package installation, and limits of the execution profile. No independent reviewer, Git commit, PR, or publication is claimed. Review inputs are [control](../src/harness_runtime/control.py), [supervisor](../src/harness_runtime/supervisor.py), [task store](../src/harness_runtime/store.py), [CLI](../src/harness_runtime/cli.py), [runtime tests](../tests/test_runtime.py), and the existing session store/schema/tests.
 
-Retained Git workspace provisioning, process tracking, opt-in Linux descendant draining, and foreground queue scheduling with run admission are implemented in subsequent slices. The [F2 integration qualification](artifacts/changes/session-integration-qualification.md) completes the single-run diagnostic session boundary, including reconnect/replay, service restart and new/legacy owner-loss cases. F3's [platform contract](artifacts/changes/pty-platform-contract.md) and [durable PTY/input slice](artifacts/changes/durable-pty.md) now provide the fixed terminal lifecycle, explicit input and typed replay on both diagnostic profiles. Their [integration qualification](artifacts/changes/pty-integration-qualification.md) completes F3 for the fixed diagnostic fixture, including concurrent workspaces, mixed queues, lost input acknowledgment and longer replay. F4 begins with a read-only workspace cleanup preview. Safe cleanup, additional broker resource classes, OS service installation and broader resource limits remain Foundation work. Model request reconstruction, sequential agent runs, switching and context distillation remain unimplemented first-release work. The complete Foundation and release acceptance gates remain incomplete.
+Retained Git workspace provisioning, process tracking, opt-in Linux descendant draining, and foreground queue scheduling with run admission are implemented in subsequent slices. The [F2 integration qualification](artifacts/changes/session-integration-qualification.md) completes the single-run diagnostic session boundary, including reconnect/replay, service restart and new/legacy owner-loss cases. F3's [platform contract](artifacts/changes/pty-platform-contract.md) and [durable PTY/input slice](artifacts/changes/durable-pty.md) now provide the fixed terminal lifecycle, explicit input and typed replay on both diagnostic profiles. Their [integration qualification](artifacts/changes/pty-integration-qualification.md) completes F3 for the fixed diagnostic fixture, including concurrent workspaces, mixed queues, lost input acknowledgment and longer replay. F4 now provides a [read-only workspace cleanup preview](git-workspaces.md#read-only-cleanup-preview); guarded apply is next. Safe cleanup, additional broker resource classes, OS service installation and broader resource limits remain Foundation work. Model request reconstruction, sequential agent runs, switching and context distillation remain unimplemented first-release work. The complete Foundation and release acceptance gates remain incomplete.

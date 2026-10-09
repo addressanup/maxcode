@@ -40,11 +40,74 @@ The fixed counter runs from the prepared worktree using Python isolated mode and
 
 ## Retention and schema compatibility
 
-Ready worktrees are Git-locked and retained after success, failure, and cancellation. The owning task, output, and event history are also retained. No code path in this slice deletes a worktree or branch. `workspace cleanup` is still unsupported; AT-29 and the full workspace lifecycle are not claimed complete. Preview/apply cleanup will need resource ownership, retained-output checks, and protection against stale or dirty plans before it can become available.
+Ready worktrees are Git-locked and retained after success, failure, and cancellation. The owning task, output, and event history are also retained. No code path deletes a worktree or branch. The subsequent [cleanup preview](#read-only-cleanup-preview) reports removal scope and observed blockers. Guarded apply and the full AT-29 workspace lifecycle remain unimplemented.
 
 The workspace slice introduced diagnostic runtime format 2 with a nullable workspace column. Process records followed in format 3; [Linux descendant scope](linux-descendant-scope.md) introduced format 4, and the [queue service](queue-service.md) uses format 5 with additive migrations from formats 1–4 inside `BEGIN IMMEDIATE`. These preserve task identity, mutation receipts, output, and canonical-session tables. A failed transaction rolls back. Old receipt bodies are returned unchanged, so the draft CLI schema permits historical snapshots without later properties. Unknown runtime versions fail without migration, and older runtime code rejects format 5.
 
 Stop active supervisors before changing installed code. For a rollback to format-1 code, restore a consistent pre-upgrade SQLite backup, including all acknowledged data at that backup point; dropping the new column is not a supported rollback. The existing canonical database format remains 1. Backup tooling and general migration management remain future services.
+
+## Read-only cleanup preview
+
+```sh
+harness workspace cleanup TASK_ID
+```
+
+The [F4 preview slice](artifacts/changes/workspace-cleanup-preview.md) opens an
+existing current-format database with SQLite `mode=ro`. It does not create or
+migrate state, reconcile owners, launch a fixture, acquire a run lock, change
+capacity, or write events/receipts. SQLite can use its ordinary WAL/shared-memory
+sidecars; read-only here means no logical state writes or workspace/reference
+mutations. The command currently requires canonical database format 2 and
+diagnostic runtime format 7. It does not implicitly upgrade older stores.
+
+The JSON `result.cleanup` contains the recorded task snapshot, proposed
+`removal_scope` (owned worktree, branch and linked Git registration), protected
+source/database paths, Git observations, retention evidence and `blockers`.
+An unprepared workspace has a null scope. Scope describes recorded targets;
+identity blockers mean those targets have not been validated for removal.
+All worktrees, references, output, task/session history and immutable database
+blobs remain retained. `preview_only=true`, `apply_supported=false` and
+`immutable_snapshot=false` are explicit. `doctor` reports
+`workspace_cleanup_preview` separately from the still-false `workspace_cleanup`.
+
+| Blocker code | Evidence requiring retention |
+|---|---|
+| `workspace_not_ready` | Requested, failed, interrupted or incomplete preparation. |
+| `run_active` | Queued, starting, running or stopping run. No owner-liveness inference or reconciliation occurs. |
+| `ownership_unconfirmed` | Interrupted run or a process record without confirmed exit/nonlaunch. Saved PIDs are never probed or signalled. |
+| `scope_unconfirmed` | Legacy tracking or a Linux subreaper scope without recorded empty evidence. Direct-child evidence covers only its declared diagnostic scope. |
+| `terminal_unconfirmed` | A terminal record that is not closed; EOF alone is not process-scope proof. |
+| `inspection_incomplete` | Changed/missing source, worktree, parent, Git link/registration, common directory or branch identity; unsupported configuration or an incomplete bounded Git read. |
+| `workspace_lock_changed` | The runtime's Git worktree lock is absent, replaced or has another reason. |
+| `head_changed` | HEAD differs from the recorded base, even if status is clean. Committed task work stays protected pending a future candidate/export retention contract. |
+| `worktree_changes` | Staged, unstaged, untracked **or ignored** content. Status is porcelain-v1, NUL-delimited base64. |
+| `index_flags` | Assume-unchanged or skip-worktree entries can hide working-tree edits. |
+| `workspace_referenced` | Another task uses the target as its source/workspace or shares its branch; another Git worktree overlaps the target or uses that branch; a Git symbolic reference depends on that branch. |
+| `retention_unresolved` | Any imported standalone session exists in this database. Its opaque external references cannot yet be resolved, including historical references, so the preview conservatively blocks even a seemingly unrelated import. |
+| `reference_scan_incomplete` | More than 1,000 other task workspace records or 1,000 standalone session records would need inspection, or a referenced path cannot be resolved. |
+| `observations_changed` | Repeated Git, task or reference observations disagree. |
+
+Diagnostic checkpoints and output bytes reside in the protected database, not
+in the proposed worktree removal scope. This is evidence for the implemented
+diagnostic storage model, not a general retained-output resolver. Imported
+sessions and future filesystem-backed artifacts need that separate contract.
+
+`plan_id` starts with `cleanup-preview-v1-` and hashes the versioned observation
+report, including blockers. Identical evidence gives the same ID; changed
+observations give another. It is an informational fingerprint, not a persisted
+plan, authorization or an apply token. It does not hash all file contents:
+editing an already untracked or ignored file can leave the same blocked report.
+Two observation passes catch ordinary changes but do not form an atomic Git/
+filesystem/SQLite snapshot, rule out changes between reads, or protect against
+a hostile same-user process. Even an empty blocker list is not removal authority.
+
+A completed preview exits 0, including blocked previews. Unknown tasks or invalid
+arguments use 2; unsupported Git/no workspace/old formats use 8; state-access
+failures use 1. Identity/inspection failures during a known workspace preview are
+returned as blockers with their error detail. `--apply` is rejected as an invalid
+argument before accessing state. Guarded apply is the next F4 slice and must
+recheck current content/identity, retained references and ownership under its
+effect protocol; these preview IDs are not promises of future apply compatibility.
 
 ## Review and verification
 

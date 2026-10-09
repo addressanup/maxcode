@@ -230,3 +230,17 @@ full run, then passed unchanged in isolation and in the full rerun; its bounded
 emergency-cleanup limitation is retained in the handoff. No runtime, schema,
 dependency, deadline or capability change was needed. F4's read-only workspace
 cleanup preview is next; the complete Foundation and release gates remain open.
+
+The subsequent [read-only cleanup preview](../artifacts/changes/workspace-cleanup-preview.md#verification)
+starts F4. All 345 Linux tests pass in 204.721 seconds; native macOS passes 304
+with 41 Linux-only skips (345 total, 161.748 seconds). The 24 new preview tests
+also pass as a focused Linux run in 13.765 seconds. Constrained editable/wheel
+installs, dependency checks, Ruff, mypy (22 modules), persistence demo and local
+documentation checks pass. All 59 source/test/schema/config files match the tested
+Linux image byte-for-byte, and the installed package matches its image source.
+The existing workspace CLI test was updated from expecting an unknown command
+to checking a blocked preview and preserved edit. No product timeout or data
+preservation assertion was relaxed. Preview uses existing state through read-only
+connections, preserves worktrees/references/history, and reports uncertainty;
+formats stay canonical 2 / runtime 7. Guarded apply is next. The full Foundation,
+native Xcode, hosted CI and release gates remain separate work.

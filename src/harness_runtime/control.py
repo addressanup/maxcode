@@ -23,10 +23,11 @@ def private_file(path):
         raise StorageError("Runtime files must be regular, owned by this user, and mode 0600")
 
 
-def state_directory(path):
+def state_directory(path, *, create=True):
     require_platform()
     directory = Path(path).expanduser().absolute()
-    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if create:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = directory.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise StorageError("State directory must be a private directory owned by this user (mode 0700)")
@@ -120,12 +121,14 @@ def child_environment():
 
 
 class Runtime:
-    def __init__(self, directory):
-        self.directory = state_directory(directory)
-        self.store = TaskStore(self.directory / "state.sqlite3")
+    def __init__(self, directory, *, read_only=False):
+        self.directory = state_directory(directory, create=not read_only)
+        self.store = TaskStore(self.directory / "state.sqlite3", read_only=read_only)
 
     def status(self, task_id):
         snapshot = self.store.get(task_id)
+        if self.store.database.read_only:
+            return snapshot
         if snapshot["run_state"] in ACTIVE:
             with owner_lock(self.directory, snapshot["run_id"]) as acquired:
                 if acquired:
@@ -135,6 +138,8 @@ class Runtime:
         return snapshot
 
     def launch(self, task_id):
+        if self.store.database.read_only:
+            raise StorageError("Read-only runtime access cannot launch execution")
         snapshot = self.status(task_id)
         if snapshot["run_state"] != "queued":
             return None
