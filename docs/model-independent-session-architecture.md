@@ -131,9 +131,13 @@ F1 for the declared diagnostic resources. All of those handles explicitly reject
 owner-loss recovery. F2 now binds new diagnostic sessions and event checkpoints
 and projects their recorded operation/resource evidence. Explicit legacy binding
 is also implemented. Their [integration qualification](artifacts/changes/session-integration-qualification.md)
-completes F2 for the single-run diagnostic scope. Later PTYs,
-general file/API resources and any positive recovery codec require their own
-implementation and qualification before being admitted.
+completes F2 for the single-run diagnostic scope. F3's
+[diagnostic PTY platform/service contract](artifacts/changes/pty-platform-contract.md)
+now selects and probes native launch on explicit Mac/Linux test profiles while
+retaining foreground dispatch. The Mac probe confirms that terminal EOF can
+precede descendant completion; scope evidence stays separate. Runtime PTY
+integration, general file/API resources and any positive recovery codec require
+their own implementation and qualification before being admitted.
 Before broadening execution, select and
 test native filesystem/network restrictions, credential and control-state
 separation, descendant termination, and mandatory resource limits. Include a

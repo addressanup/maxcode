@@ -41,7 +41,13 @@ foundation evidence for that decision, not a new user choice.
 | Provider protocol or context cannot represent the next request | Block before dispatch/commit, or record post-commit failure; never truncate authority or replay unknown operations to manufacture continuity. |
 
 The implemented brokers cover the fixed counter, existing Git preparation and
-their adopted Linux descendants in the trusted diagnostic profile. PTYs, native enforcement, local identity, OS service installation,
+their adopted Linux descendants in the trusted diagnostic profile. The
+[F3 platform contract](../artifacts/changes/pty-platform-contract.md) selects
+supervisor-owned native PTYs through a fresh helper, retaining foreground
+dispatch for the pinned diagnostic profiles. Native probes establish mechanism
+feasibility; runtime admission and durable terminal/input integration remain
+next. Terminal EOF does not prove descendant termination. Native enforcement,
+local identity, OS service installation,
 supported OS/CPU versions, provider contracts and artifact capture have explicit
 decision points in the [requirements risk table](../cli-coding-harness.md#risks-and-decisions-by-dependency)
 and [backlog](feature-backlog.md).
