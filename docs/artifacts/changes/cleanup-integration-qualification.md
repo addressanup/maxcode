@@ -1,6 +1,7 @@
 # Diagnostic cleanup integration qualification
 
 Tier 3, solo assurance. Baseline `4c5c1b3fb600a36dc75d924e6c71a37edeffad1e`.
+Verified qualification candidate `b8e698ac31f885bdf8584612677b9de11307f22d`.
 All six product foundation steps remain complete. Qualify F4's existing
 [preview](workspace-cleanup-preview.md) and [guarded apply](workspace-cleanup-apply.md)
 across CLI, replay, queue, ownership and persistence boundaries. Preserve the
