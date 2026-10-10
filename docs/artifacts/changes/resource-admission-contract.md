@@ -78,7 +78,8 @@ requirements; the existing diagnostic profile trusts its OS user.
 
 ## Verification and self-review
 
-10 October 2026, against the final source and tests:
+10 October 2026, against candidate `4bb728d5566e015aa0635f8e749ce3ca2b624e17`:
+all 66 tested source/test/schema/config hashes also match its Git blobs.
 
 | Check | Result |
 |---|---|
