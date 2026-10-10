@@ -17,6 +17,8 @@ from . import VERSION
 from .control import Runtime, state_directory
 from .git_workspace import GitInterrupted, Git, Workspaces, WorkspaceError, WorkspaceUnsupported, workspace_request
 from .linux_scope import ScopeUnavailable, capability as linux_scope_capability, require_available
+from .resource_limits import (ResourceLimitUnavailable, capability as resource_limit_capability,
+                              parse_required_limits, require_limits)
 from .service import run_service, service_status
 from .store import RUNTIME_FORMAT, TERMINAL, fixture_config, validate_max_active
 from .terminal_state import (TerminalUnavailable, capability as terminal_capability, decode_input,
@@ -28,6 +30,13 @@ from .workspace_apply import CleanupApply, CleanupUnconfirmed, validate_plan_id
 class Parser(argparse.ArgumentParser):
     def error(self, message):
         raise InvalidSnapshot(message)
+
+
+class RequiredLimits(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest) is not None:
+            raise InvalidSnapshot("--require-limits may only be supplied once")
+        setattr(namespace, self.dest, values)
 
 
 def parser():
@@ -44,6 +53,8 @@ def parser():
     run.add_argument("--interval-ms", type=int, default=100)
     run.add_argument("--lifetime-seconds", type=int, default=30, help="Terminal fixture lifetime, 1–60 seconds")
     run.add_argument("--output-limit", type=int, default=65536, help="Retain the first N output bytes")
+    run.add_argument("--require-limits", type=parse_required_limits, action=RequiredLimits,
+                     help="Mandatory JSON cpu_time_ms, memory_bytes, disk_bytes or processes limits; currently unsupported")
     run.add_argument("--idempotency-key", required=True)
     run.add_argument("--enqueue", action="store_true", help="Submit without client dispatch; a running service may start it")
     run.add_argument("--wait-seconds", type=int, default=0, help="Wait 0–120 seconds; timeout never cancels")
@@ -143,6 +154,7 @@ def dispatch(args):
             "sqlite": sqlite3.sqlite_version, "database_format": DATABASE_VERSION, "diagnostic_runtime_format": RUNTIME_FORMAT,
             "state_directory": str(state_directory(args.state_dir)), "remote_listener": False,
             "git": git, "linux_subreaper": linux_scope, "terminal": terminal,
+            "resource_limits": resource_limit_capability(),
             "capabilities": {"counter_fixture": True, "durable_submission": True,
                              "task_control_replay": True, "bounded_output_replay": True,
                              "owned_fixture_cancellation": True, "supervisor_loss_detection": True,
@@ -159,6 +171,8 @@ def dispatch(args):
                              "resource_limits": False, "verification": False},
         }, 0
     # Capability rejection must precede opening (and migrating) durable state.
+    if command == "run":
+        require_limits(args.require_limits)
     if command == "run" and args.process_scope == "linux-subreaper":
         require_available()
     if command == "service" and args.service_command == "run":
@@ -199,7 +213,8 @@ def dispatch(args):
             raise InvalidSnapshot("--base-revision requires --repository")
         request = workspace_request(args.repository, args.base_revision) if args.repository else None
         receipt = runtime.store.submit(config, idempotency_key=args.idempotency_key, workspace_request=request,
-                                       process_scope=args.process_scope.replace("-", "_"))
+                                       process_scope=args.process_scope.replace("-", "_"),
+                                       required_limits=args.require_limits)
         task_id = receipt["snapshot"]["task_id"]
     else:
         task_id = args.task_id
@@ -244,7 +259,8 @@ def main(argv=None):
         response = {"schema_version": 1, "command": command, "operation_id": operation_id,
                     "result": result, "error": None}
     except (StateError, OSError, KeyboardInterrupt) as exc:
-        if isinstance(exc, (IncompatibleStore, WorkspaceUnsupported, ScopeUnavailable, TerminalUnavailable)):
+        if isinstance(exc, (IncompatibleStore, WorkspaceUnsupported, ScopeUnavailable, TerminalUnavailable,
+                            ResourceLimitUnavailable)):
             code = 8
         elif isinstance(exc, (GitInterrupted, CleanupUnconfirmed)):
             code = 7

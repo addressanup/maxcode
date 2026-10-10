@@ -93,6 +93,131 @@
     }
   ],
   "$defs": {
+    "resourceLimits": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "profile": {
+          "const": "trusted_diagnostic"
+        },
+        "controls": {
+          "type": "object",
+          "properties": {
+            "cpu_time_ms": {
+              "type": "object",
+              "properties": {
+                "supported": {
+                  "const": false
+                },
+                "unit": {
+                  "const": "milliseconds"
+                },
+                "requested_scope": {
+                  "const": "run_process_tree"
+                },
+                "reason_code": {
+                  "const": "resource_limit_backend_unavailable"
+                }
+              },
+              "required": [
+                "supported",
+                "unit",
+                "requested_scope",
+                "reason_code"
+              ],
+              "additionalProperties": false
+            },
+            "memory_bytes": {
+              "type": "object",
+              "properties": {
+                "supported": {
+                  "const": false
+                },
+                "unit": {
+                  "const": "bytes"
+                },
+                "requested_scope": {
+                  "const": "run_process_tree"
+                },
+                "reason_code": {
+                  "const": "resource_limit_backend_unavailable"
+                }
+              },
+              "required": [
+                "supported",
+                "unit",
+                "requested_scope",
+                "reason_code"
+              ],
+              "additionalProperties": false
+            },
+            "disk_bytes": {
+              "type": "object",
+              "properties": {
+                "supported": {
+                  "const": false
+                },
+                "unit": {
+                  "const": "bytes"
+                },
+                "requested_scope": {
+                  "const": "run_owned_storage"
+                },
+                "reason_code": {
+                  "const": "resource_limit_backend_unavailable"
+                }
+              },
+              "required": [
+                "supported",
+                "unit",
+                "requested_scope",
+                "reason_code"
+              ],
+              "additionalProperties": false
+            },
+            "processes": {
+              "type": "object",
+              "properties": {
+                "supported": {
+                  "const": false
+                },
+                "unit": {
+                  "const": "count"
+                },
+                "requested_scope": {
+                  "const": "run_process_tree"
+                },
+                "reason_code": {
+                  "const": "resource_limit_backend_unavailable"
+                }
+              },
+              "required": [
+                "supported",
+                "unit",
+                "requested_scope",
+                "reason_code"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "cpu_time_ms",
+            "memory_bytes",
+            "disk_bytes",
+            "processes"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "schema_version",
+        "profile",
+        "controls"
+      ],
+      "additionalProperties": false
+    },
     "controlCursor": {
       "type": "object",
       "properties": {
@@ -776,6 +901,9 @@
             },
             "remote_listener": {
               "const": false
+            },
+            "resource_limits": {
+              "$ref": "#/$defs/resourceLimits"
             },
             "capabilities": {
               "type": "object",

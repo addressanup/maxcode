@@ -253,6 +253,62 @@ separate finite descendant helpers under Linux scope supervision. The
 [implementation and verification handoff](artifacts/changes/durable-pty.md)
 records the exact supported boundary.
 
+## Mandatory resource requests
+
+`run --require-limits JSON` declares mandatory limits for the requested run.
+The current trusted diagnostic profile cannot enforce any of the four controls,
+so a nonempty valid request returns exit 8 with `resource_limit_unavailable`.
+This happens before opening state, resolving an old receipt, creating a task,
+probing the PTY/process scope, preparing Git or starting a supervisor. It applies
+to both fixtures and `--enqueue` as well as immediate dispatch.
+
+```sh
+harness run --fixture counter --idempotency-key limited-demo --require-limits '{"memory_bytes":268435456,"processes":8}'
+```
+
+This example is rejected; it starts no work. Every supplied control is
+mandatory. There is no automatic retry with fewer controls.
+
+| Key | Unit | Requested scope |
+|---|---|---|
+| `cpu_time_ms` | Milliseconds of cumulative CPU time | All run execution processes, including preparation and descendants, over the run lifetime; not wall time or CPU bandwidth. |
+| `memory_bytes` | Bytes of resident memory | Aggregate across the run's execution processes, including descendants. |
+| `disk_bytes` | Allocated bytes | Aggregate run-owned workspace, scratch and output storage; shared runtime history/storage needs its own retention policy. |
+| `processes` | Concurrent processes | All run execution processes, including descendants; not admitted-run slots. |
+
+Values must be integers from 1 through 9,007,199,254,740,991. Unknown fields,
+duplicate JSON keys, repeated `--require-limits` options, null, booleans,
+nonintegral/nonfinite numbers and JSON longer than 4,096 characters return exit 2.
+No zero, negative, null or special unlimited value is accepted. Errors identify
+known controls without echoing request values or unknown names.
+
+Omitting the flag or supplying `{}` requests no additional controls and preserves
+existing submission fingerprints. A retry adding a mandatory control fails even
+if its key identifies a previous successful unrestricted submission. It cannot
+return that receipt as success. `TaskStore.submit(required_limits=...)` uses the
+same check before a transaction, workspace normalization or receipt lookup;
+constructing a writable store has already opened its database. API `None` means
+the keyword was omitted; explicit JSON `null` is invalid.
+Rejection creates no receipt and reserves no idempotency key. A caller that
+deliberately removes the requirements makes an unrestricted submission.
+
+`doctor` now includes `resource_limits` with `schema_version=1`,
+`profile=trusted_diagnostic` and four control entries. Each has `supported=false`,
+its `unit` and `requested_scope`, and
+`reason_code=resource_limit_backend_unavailable`. These describe requested scopes,
+not observed usage or active enforcement. The existing capability boolean remains
+false. Queue concurrency, output retention and the finite fixture do not supply
+CPU, memory, disk or process limits. Inherited host restrictions are not verified
+or adopted as runtime guarantees.
+
+The field is optional in the response schema for historical compatibility;
+new responses always include it. Schema consumers must use the updated packaged
+schema. Formats remain canonical 2 / runtime 8. No nonempty resource policy is
+persisted or accepted. A future enforcement backend needs durable policy identity,
+launch-time control, descendant coverage and failure evidence before admission.
+This [first F5 slice](artifacts/changes/resource-admission-contract.md) does not
+change the trusted-user boundary or qualify an installed OS service.
+
 ## CLI outcomes and limits
 
 | Exit | Implemented meaning |
@@ -264,7 +320,7 @@ records the exact supported boundary.
 | 4 | A waited run failed. |
 | 5 | A waited run is cancelled. |
 | 7 | A waited run is interrupted, a bounded Git operation has an unconfirmed outcome, or cleanup ownership/effects remain unknown. |
-| 8 | Platform, stored version, Git dependency, requested workspace/terminal capability, or explicitly requested process mode is unsupported. |
+| 8 | Platform, stored version, Git dependency, requested workspace/terminal capability, process mode, or mandatory resource limit is unsupported. |
 | 10 | A finite client wait expired or was interrupted; execution was not cancelled. |
 | 11 | Request-content, cursor-position, or workspace inspection/diff state/identity conflict. Stale/dirty/retained-reference/live-lock cleanup apply also conflicts. Cleanup previews report observed blockers with exit 0. |
 
@@ -289,4 +345,4 @@ Recorded on 2026-10-07:
 
 The 62-test suite comprises 40 canonical-state tests and 22 diagnostic-runtime tests. The source and documentation received solo self-review, including launch/cancel ordering, PID ownership, data compatibility, cursor scope, package installation, and limits of the execution profile. No independent reviewer, Git commit, PR, or publication is claimed. Review inputs are [control](../src/harness_runtime/control.py), [supervisor](../src/harness_runtime/supervisor.py), [task store](../src/harness_runtime/store.py), [CLI](../src/harness_runtime/cli.py), [runtime tests](../tests/test_runtime.py), and the existing session store/schema/tests.
 
-Retained Git workspace provisioning, process tracking, opt-in Linux descendant draining, and foreground queue scheduling with run admission are implemented in subsequent slices. The [F2 integration qualification](artifacts/changes/session-integration-qualification.md) completes the single-run diagnostic session boundary, including reconnect/replay, service restart and new/legacy owner-loss cases. F3's [platform contract](artifacts/changes/pty-platform-contract.md) and [durable PTY/input slice](artifacts/changes/durable-pty.md) now provide the fixed terminal lifecycle, explicit input and typed replay on both diagnostic profiles. Their [integration qualification](artifacts/changes/pty-integration-qualification.md) completes F3 for the fixed diagnostic fixture, including concurrent workspaces, mixed queues, lost input acknowledgment and longer replay. F4's [read-only cleanup preview and guarded apply](git-workspaces.md#guarded-cleanup-apply) are [integration-qualified for diagnostic workspaces](artifacts/changes/cleanup-integration-qualification.md). F5's platform, installed-service and resource-admission decisions are next. General candidate/export retention, additional broker resource classes, OS service installation and broader resource limits remain Foundation work. Model request reconstruction, sequential agent runs, switching and context distillation remain unimplemented first-release work. The complete Foundation and release acceptance gates remain incomplete.
+Retained Git workspace provisioning, process tracking, opt-in Linux descendant draining, and foreground queue scheduling with run admission are implemented in subsequent slices. The [F2 integration qualification](artifacts/changes/session-integration-qualification.md) completes the single-run diagnostic session boundary, including reconnect/replay, service restart and new/legacy owner-loss cases. F3's [platform contract](artifacts/changes/pty-platform-contract.md) and [durable PTY/input slice](artifacts/changes/durable-pty.md) now provide the fixed terminal lifecycle, explicit input and typed replay on both diagnostic profiles. Their [integration qualification](artifacts/changes/pty-integration-qualification.md) completes F3 for the fixed diagnostic fixture, including concurrent workspaces, mixed queues, lost input acknowledgment and longer replay. F4's [read-only cleanup preview and guarded apply](git-workspaces.md#guarded-cleanup-apply) are [integration-qualified for diagnostic workspaces](artifacts/changes/cleanup-integration-qualification.md). F5 now has [mandatory resource-request rejection](artifacts/changes/resource-admission-contract.md) before task creation or dispatch. Native enforcing backends, platform choices and installed-service behavior remain next. General candidate/export retention, additional broker resource classes, OS service installation and broader resource limits remain Foundation work. Model request reconstruction, sequential agent runs, switching and context distillation remain unimplemented first-release work. The complete Foundation and release acceptance gates remain incomplete.

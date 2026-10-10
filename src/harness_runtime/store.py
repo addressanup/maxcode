@@ -17,6 +17,7 @@ from harness_state import (Artifact, Conflict, IdempotencyConflict, Incompatible
                            InvalidSnapshot, NotFound, SessionStore)
 from harness_state.validation import canonical_json
 from .git_workspace import _path_within, workspace_request as normalize_workspace_request
+from .resource_limits import require_limits
 from .session_projection import project_checkpoint, validate_checkpoint_event
 from .terminal_state import Terminals, new_terminal, settle_terminal, terminal_config
 
@@ -261,7 +262,11 @@ class TaskStore:
                    (key, digest, canonical_json(receipt)))
         return receipt
 
-    def submit(self, config, *, idempotency_key, workspace_request=None, process_scope="direct_child"):
+    def submit(self, config, *, idempotency_key, workspace_request=None, process_scope="direct_child",
+               required_limits=None):
+        # Never resolve an unrestricted receipt as success for a newly required
+        # control. Reject before workspace normalization or a write transaction.
+        require_limits(required_limits)
         if type(config) is not dict:
             raise InvalidSnapshot("Expected a diagnostic fixture configuration")
         if config.get("fixture") == "terminal" and set(config) == {"fixture", "lifetime_seconds", "output_limit"}:

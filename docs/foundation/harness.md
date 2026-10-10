@@ -285,3 +285,23 @@ F4 is complete for the diagnostic preview/apply contract. F5's platform,
 installed-service and resource-admission decisions are next; general output
 retention, native Xcode, hosted CI and full Foundation/release qualification
 remain separate work.
+
+The subsequent [mandatory resource-admission contract](../artifacts/changes/resource-admission-contract.md#verification-and-self-review)
+starts F5. On 10 October 2026, all 13 new tests pass on both diagnostic profiles.
+The full native Mac suite passes 352 tests with 44 Linux-only skips (396 total,
+324.339 seconds). The final Linux rerun passes all 396 in 276.720 seconds.
+Constrained editable/wheel installation, dependency checks, Ruff, mypy
+(25 source/demo modules) and the persistence demo pass on both platforms.
+All 66 source/test/schema/config files match the Linux image, and all 28 installed
+package Python/schema files match its source. Python 3.9 syntax, JSON Schemas
+and documentation checks pass; numbered requirements and release tests are
+unchanged. Formats remain canonical 2 / runtime 8.
+
+The first Linux full run had four failures and one teardown error across three
+existing scope methods. The same three methods pass unchanged in 14.902 seconds;
+the final full suite also passes unchanged. The brief preserves the initial
+assertions and timing limitation without claiming a root cause. The new tests
+pass in both full runs. CPU, memory, disk and process controls remain unsupported:
+requests requiring them are rejected before submission effects. Native enforcing
+backends, installed-service/session behavior and release platform choices remain
+F5 work; the complete Foundation and release gates remain open.

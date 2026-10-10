@@ -99,6 +99,12 @@ requested by competing clients. Process cleanup retains the selected
 `direct-child` or `linux-subreaper` scope. It is not a sandbox or a complete
 resource broker, and no coding agent is executed.
 
+The subsequent [F5 resource request contract](diagnostic-runtime.md#mandatory-resource-requests)
+lets submissions explicitly require CPU, memory, disk or process limits. Those
+requests fail before queue insertion, including with `--enqueue`, because the
+diagnostic profile has no enforcing backend. The existing concurrency setting
+and reservations retain their behavior.
+
 ## Compatibility and rollback
 
 Format 5 adds `runtime_queue` with one configuration row and an index for state
