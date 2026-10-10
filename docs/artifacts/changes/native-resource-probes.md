@@ -97,7 +97,8 @@ continue to reject before admission.
 
 ## Verification and self-review
 
-10 October 2026, against the final source and the unchanged runtime package.
+10 October 2026, against candidate `791305cdff33e87b4d9b1d0edf6d08ea4a724f27`.
+All 68 tested source/test/schema/config hashes match its Git blobs.
 Native evidence uses macOS 27.0.1, build 26A434 / Darwin 27.0.0 arm64, CPython
 3.11.15, SQLite 3.53.1, system Git 2.54.0 (Apple Git-157), UID 501. Linux uses
 the existing digest-pinned Debian Bookworm test base on Linux 7.0.12-linuxkit
