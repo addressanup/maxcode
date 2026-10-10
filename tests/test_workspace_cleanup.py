@@ -29,7 +29,7 @@ from test_state import fixture
 
 @unittest.skipUnless(sys.platform in ("linux", "darwin") and shutil.which("git", path=os.defpath),
                      "System Git and POSIX required")
-class CleanupPreviewTests(unittest.TestCase):
+class CleanupFixture(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="maxcode-cleanup-")
         self.root = Path(self.temp.name).resolve()
@@ -106,6 +106,8 @@ class CleanupPreviewTests(unittest.TestCase):
                         result[str(path)] = (path.stat().st_ino, hashlib.sha256(path.read_bytes()).hexdigest())
         return result
 
+
+class CleanupPreviewTests(CleanupFixture):
     def test_clean_preview_preserves_dirty_source_all_git_metadata_and_database(self):
         (self.repository / "file.txt").write_text("staged\n")
         self.git.run(self.repository, "add", "file.txt")
@@ -117,7 +119,7 @@ class CleanupPreviewTests(unittest.TestCase):
         result = self.preview(task)
         self.assertEqual(result["blockers"], [])
         self.assertEqual(result, self.preview(task))
-        self.assertFalse(result["apply_supported"])
+        self.assertTrue(result["apply_supported"])
         self.assertFalse(result["immutable_snapshot"])
         self.assertEqual(result["removal_scope"]["worktree"], str(path))
         self.assertEqual(result["removal_scope"]["branch"], "refs/heads/maxcode/" + task)
@@ -403,7 +405,7 @@ class CleanupPreviewTests(unittest.TestCase):
         self.assertEqual(self.cli("workspace", "cleanup", task, directory=absent)[0], 1)
         self.assertEqual(list(absent.iterdir()), [])
 
-    def test_apply_rejected_before_state_access_and_no_workspace_is_unsupported(self):
+    def test_invalid_apply_rejected_before_state_access_and_no_workspace_is_unsupported(self):
         absent = self.root / "missing"
         self.assertEqual(self.cli("workspace", "cleanup", "task", "--apply", "anything", directory=absent)[0], 2)
         self.assertFalse(absent.exists())
@@ -412,7 +414,7 @@ class CleanupPreviewTests(unittest.TestCase):
         code, response = self.cli("doctor")
         self.assertEqual(code, 0)
         self.assertTrue(response["result"]["capabilities"]["workspace_cleanup_preview"])
-        self.assertFalse(response["result"]["capabilities"]["workspace_cleanup"])
+        self.assertTrue(response["result"]["capabilities"]["workspace_cleanup"])
 
     def test_old_runtime_and_canonical_formats_are_rejected_without_migration(self):
         task = self.submit()

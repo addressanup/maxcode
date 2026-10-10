@@ -244,3 +244,22 @@ preservation assertion was relaxed. Preview uses existing state through read-onl
 connections, preserves worktrees/references/history, and reports uncertainty;
 formats stay canonical 2 / runtime 7. Guarded apply is next. The full Foundation,
 native Xcode, hosted CI and release gates remain separate work.
+
+The subsequent [guarded cleanup apply](../artifacts/changes/workspace-cleanup-apply.md#verification)
+continues F4. On 10 October 2026, all 372 Linux tests pass in 253.750 seconds;
+native macOS passes 330 with 42 Linux-only skips (372 total, 294.013 seconds).
+The 27 new apply tests also pass as a focused Linux run in 41.155 seconds. They
+cover clean deletion and source/history preservation, stale plans, ownership,
+retained references, physical content, concurrent requests, durable reservations,
+commit failures and interrupted effects without replay. Constrained installs,
+dependency checks, Ruff, mypy (24 modules), persistence demo, schema definitions
+and local documentation checks pass. All 62 source/test/schema/config files match
+the tested Linux image, including all 27 installed package Python/schema files.
+The brief records an existing cancellation test's first-output race and its
+readiness repair; product deadlines and shutdown assertions remain unchanged.
+The final case-alias regression covers native Mac path aliases and conservative
+retention on case-sensitive filesystems. Runtime format 8 fences cleanup records;
+canonical format 2 and old snapshots/receipts remain unchanged. Unknown effects
+require inspection and cannot be retried automatically. F4 integration
+qualification is next; external writer isolation, unknown-effect recovery,
+native Xcode, hosted CI and the complete Foundation/release gates remain open.

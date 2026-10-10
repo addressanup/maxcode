@@ -73,6 +73,10 @@ def validate_checkpoint_event(event, checkpoint, state):
         if (record is None or record["state"] != process_states.get(event["type"])
                 or (event["type"] == "process.adopted" and record["scope"] != "adopted_child")):
             raise IntegrityError("Diagnostic process event has no matching resource observation")
+    if event["type"].startswith("workspace.cleanup_"):
+        cleanup = (state["workspace"] or {}).get("cleanup")
+        if cleanup is None or event["type"] != "workspace.cleanup_" + cleanup["state"]:
+            raise IntegrityError("Cleanup event has no matching durable outcome")
 
 
 def _operation_state(root):

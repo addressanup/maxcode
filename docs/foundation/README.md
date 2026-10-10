@@ -34,8 +34,9 @@ terminal lifecycle, bounded user input and typed output replay on both diagnosti
 profiles. Their [integration qualification](../artifacts/changes/pty-integration-qualification.md)
 completes F3 for the fixed diagnostic fixture. The
 [ordered product backlog](../cli-coding-harness.md#remaining-foundation-backlog)
-now has F4's [read-only cleanup preview](../artifacts/changes/workspace-cleanup-preview.md);
-guarded apply is next.
+now has F4's [read-only cleanup preview](../artifacts/changes/workspace-cleanup-preview.md)
+and [guarded apply](../artifacts/changes/workspace-cleanup-apply.md); integration
+qualification is next.
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
 

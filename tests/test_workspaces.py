@@ -441,7 +441,7 @@ supervise(runtime, sys.argv[2])
         self.assertEqual(migrated.submit(fixture_config(), idempotency_key="legacy"), old_receipt)
         self.assertIsNone(migrated.get(receipt["snapshot"]["task_id"])["workspace"])
         with migrated.database._transaction() as db:
-            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 7)
+            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 8)
 
     def test_cli_repository_task_and_diff_contract(self):
         code, response = self.cli("run", "--fixture", "counter", "--steps", "1", "--interval-ms", "1",

@@ -97,8 +97,9 @@ A normal supervisor shutdown stops its known child and records an interruption r
 Diagnostic tables share the same logical SQLite database, transactions, WAL, and
 FULL synchronization setting as `SessionStore`. Database format 2 adds an explicit
 session writer; runtime format 6 adds session identity and event/checkpoint
-correspondence, and format 7 adds nullable terminal/input state. Their additive
-migrations preserve canonical v1 rows and runtime formats 1–6 histories, including
+correspondence, format 7 adds nullable terminal/input state, and format 8 fences
+durable workspace cleanup intent/outcomes. Their migrations preserve canonical
+v1 rows and runtime formats 1–7 histories, including
 counter snapshots that omit terminal state. Each format migration is its own transaction: a failed
 runtime migration can leave the completed canonical-format upgrade in place.
 Unknown formats are rejected. Format-1/2 runs retain legacy-untracked process
@@ -256,16 +257,16 @@ records the exact supported boundary.
 
 | Exit | Implemented meaning |
 |---|---|
-| 0 | Durable submission/input admission, query, cleanup preview (including blockers), or non-waiting cancellation request succeeded. Inspect the returned state. |
+| 0 | Durable submission/input admission, query, cleanup preview (including blockers), confirmed cleanup apply, or non-waiting cancellation request succeeded. Inspect the returned state. |
 | 1 | Storage/OS/dispatch failure. A dispatch failure can include the already durable submission and pending task. |
 | 2 | Invalid arguments/configuration/cursor or unknown diagnostic task. |
 | 3 | A waited fixture finished; task still needs verification. |
 | 4 | A waited run failed. |
 | 5 | A waited run is cancelled. |
-| 7 | A waited run is interrupted, or a bounded Git operation has an unconfirmed outcome. |
+| 7 | A waited run is interrupted, a bounded Git operation has an unconfirmed outcome, or cleanup ownership/effects remain unknown. |
 | 8 | Platform, stored version, Git dependency, requested workspace/terminal capability, or explicitly requested process mode is unsupported. |
 | 10 | A finite client wait expired or was interrupted; execution was not cancelled. |
-| 11 | Request-content, cursor-position, or workspace inspection/diff state/identity conflict. Cleanup previews report observed blockers with exit 0. |
+| 11 | Request-content, cursor-position, or workspace inspection/diff state/identity conflict. Stale/dirty/retained-reference/live-lock cleanup apply also conflicts. Cleanup previews report observed blockers with exit 0. |
 
 The other product exit codes and commands are reserved for later implementation. `doctor` reports actual capabilities, interpreter/SQLite versions, private directory checks, and the declared absence of model/credential/isolation services. It performs no network or inference probe. It is not yet the complete B2 release diagnostic.
 
@@ -288,4 +289,4 @@ Recorded on 2026-10-07:
 
 The 62-test suite comprises 40 canonical-state tests and 22 diagnostic-runtime tests. The source and documentation received solo self-review, including launch/cancel ordering, PID ownership, data compatibility, cursor scope, package installation, and limits of the execution profile. No independent reviewer, Git commit, PR, or publication is claimed. Review inputs are [control](../src/harness_runtime/control.py), [supervisor](../src/harness_runtime/supervisor.py), [task store](../src/harness_runtime/store.py), [CLI](../src/harness_runtime/cli.py), [runtime tests](../tests/test_runtime.py), and the existing session store/schema/tests.
 
-Retained Git workspace provisioning, process tracking, opt-in Linux descendant draining, and foreground queue scheduling with run admission are implemented in subsequent slices. The [F2 integration qualification](artifacts/changes/session-integration-qualification.md) completes the single-run diagnostic session boundary, including reconnect/replay, service restart and new/legacy owner-loss cases. F3's [platform contract](artifacts/changes/pty-platform-contract.md) and [durable PTY/input slice](artifacts/changes/durable-pty.md) now provide the fixed terminal lifecycle, explicit input and typed replay on both diagnostic profiles. Their [integration qualification](artifacts/changes/pty-integration-qualification.md) completes F3 for the fixed diagnostic fixture, including concurrent workspaces, mixed queues, lost input acknowledgment and longer replay. F4 now provides a [read-only workspace cleanup preview](git-workspaces.md#read-only-cleanup-preview); guarded apply is next. Safe cleanup, additional broker resource classes, OS service installation and broader resource limits remain Foundation work. Model request reconstruction, sequential agent runs, switching and context distillation remain unimplemented first-release work. The complete Foundation and release acceptance gates remain incomplete.
+Retained Git workspace provisioning, process tracking, opt-in Linux descendant draining, and foreground queue scheduling with run admission are implemented in subsequent slices. The [F2 integration qualification](artifacts/changes/session-integration-qualification.md) completes the single-run diagnostic session boundary, including reconnect/replay, service restart and new/legacy owner-loss cases. F3's [platform contract](artifacts/changes/pty-platform-contract.md) and [durable PTY/input slice](artifacts/changes/durable-pty.md) now provide the fixed terminal lifecycle, explicit input and typed replay on both diagnostic profiles. Their [integration qualification](artifacts/changes/pty-integration-qualification.md) completes F3 for the fixed diagnostic fixture, including concurrent workspaces, mixed queues, lost input acknowledgment and longer replay. F4 now provides [read-only cleanup preview and guarded apply](git-workspaces.md#guarded-cleanup-apply); integration qualification is next. General candidate/export retention, additional broker resource classes, OS service installation and broader resource limits remain Foundation work. Model request reconstruction, sequential agent runs, switching and context distillation remain unimplemented first-release work. The complete Foundation and release acceptance gates remain incomplete.

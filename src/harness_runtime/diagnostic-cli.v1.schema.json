@@ -767,7 +767,8 @@
               "enum": [
                 5,
                 6,
-                7
+                7,
+                8
               ]
             },
             "state_directory": {
@@ -967,6 +968,18 @@
           },
           "required": [
             "cleanup"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "cleanup_apply": {
+              "$ref": "#/$defs/cleanupApply"
+            }
+          },
+          "required": [
+            "cleanup_apply"
           ],
           "additionalProperties": false
         }
@@ -1190,6 +1203,9 @@
             "string",
             "null"
           ]
+        },
+        "cleanup": {
+          "$ref": "#/$defs/cleanupApply"
         }
       },
       "required": [
@@ -1753,23 +1769,26 @@
       "type": "object",
       "properties": {
         "plan_version": {
-          "const": 1
+          "const": 2
         },
         "plan_id": {
           "type": "string",
-          "pattern": "^cleanup-preview-v1-[0-9a-f]{64}$"
+          "pattern": "^cleanup-v2-[0-9a-f]{64}$"
         },
         "preview_only": {
           "const": true
         },
         "apply_supported": {
-          "const": false
+          "const": true
         },
         "immutable_snapshot": {
           "const": false
         },
         "retained": {
-          "const": true
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "snapshot": {
           "$ref": "#/$defs/snapshot"
@@ -1867,6 +1886,102 @@
                 },
                 "references_base64": {
                   "type": "string"
+                },
+                "content": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "sha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "entries": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 10000
+                        },
+                        "bytes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 134217728
+                        }
+                      },
+                      "required": [
+                        "sha256",
+                        "entries",
+                        "bytes"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "error": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "private_content": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "sha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        },
+                        "entries": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 10000
+                        },
+                        "bytes": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 134217728
+                        }
+                      },
+                      "required": [
+                        "sha256",
+                        "entries",
+                        "bytes"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "error": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "error"
+                      ],
+                      "additionalProperties": false
+                    }
+                  ]
+                },
+                "reflogs_base64": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 2,
+                  "maxItems": 2
                 }
               },
               "required": [
@@ -1877,7 +1992,10 @@
                 "worktree_registration_base64",
                 "lock_base64",
                 "git_version",
-                "references_base64"
+                "references_base64",
+                "content",
+                "private_content",
+                "reflogs_base64"
               ],
               "additionalProperties": false
             },
@@ -1953,7 +2071,7 @@
         },
         "blockers": {
           "type": "array",
-          "maxItems": 14,
+          "maxItems": 17,
           "uniqueItems": true,
           "items": {
             "type": "object",
@@ -1973,7 +2091,10 @@
                   "workspace_lock_changed",
                   "workspace_not_ready",
                   "workspace_referenced",
-                  "worktree_changes"
+                  "worktree_changes",
+                  "cleanup_recorded",
+                  "content_unconfirmed",
+                  "private_git_state"
                 ]
               },
               "message": {
@@ -2002,6 +2123,102 @@
         "retention",
         "recheck_fingerprint",
         "blockers"
+      ],
+      "additionalProperties": false
+    },
+    "cleanupApply": {
+      "type": "object",
+      "properties": {
+        "operation_id": {
+          "type": "string",
+          "pattern": "^cleanup-[0-9a-f]{32}$"
+        },
+        "plan_id": {
+          "type": "string",
+          "pattern": "^cleanup-v2-[0-9a-f]{64}$"
+        },
+        "state": {
+          "enum": [
+            "dispatching",
+            "removed",
+            "unknown"
+          ]
+        },
+        "reason_code": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "started_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "completed_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "removal_scope": {
+          "type": "object",
+          "properties": {
+            "worktree": {
+              "type": "string"
+            },
+            "branch": {
+              "type": "string"
+            },
+            "git_registration": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "required": [
+            "worktree",
+            "branch",
+            "git_registration"
+          ],
+          "additionalProperties": false
+        },
+        "protected": {
+          "type": "object",
+          "properties": {
+            "source_checkout": {
+              "type": "string"
+            },
+            "database": {
+              "type": "string"
+            },
+            "task_history_and_blobs": {
+              "const": true
+            }
+          },
+          "required": [
+            "source_checkout",
+            "database",
+            "task_history_and_blobs"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "operation_id",
+        "plan_id",
+        "state",
+        "reason_code",
+        "message",
+        "started_at",
+        "completed_at",
+        "removal_scope",
+        "protected"
       ],
       "additionalProperties": false
     }

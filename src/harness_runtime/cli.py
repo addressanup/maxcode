@@ -22,6 +22,7 @@ from .store import RUNTIME_FORMAT, TERMINAL, fixture_config, validate_max_active
 from .terminal_state import (TerminalUnavailable, capability as terminal_capability, decode_input,
                              require_available as require_terminal, terminal_config)
 from .workspace_cleanup import CleanupPreview
+from .workspace_apply import CleanupApply, CleanupUnconfirmed, validate_plan_id
 
 
 class Parser(argparse.ArgumentParser):
@@ -83,9 +84,10 @@ def parser():
     inspect = workspace_sub.add_parser("inspect", help="Validate workspace identity and read Git status",
                                        epilog="Example: harness workspace inspect TASK_ID")
     inspect.add_argument("task_id")
-    cleanup = workspace_sub.add_parser("cleanup", help="Preview workspace removal scope and blockers; preserve all data",
-                                       epilog="Example: harness workspace cleanup TASK_ID (apply is not supported)")
+    cleanup = workspace_sub.add_parser("cleanup", help="Preview blockers or explicitly apply a current clean plan",
+                                       epilog="Example: harness workspace cleanup TASK_ID --apply PLAN_ID")
     cleanup.add_argument("task_id")
+    cleanup.add_argument("--apply", metavar="PLAN_ID", help="Remove only the owned clean workspace and branch")
     service = sub.add_parser("service", help="Run or inspect the local queue service",
                              epilog="Example: harness service run --max-active 2")
     service_sub = service.add_subparsers(dest="service_command", required=True, parser_class=Parser)
@@ -148,7 +150,7 @@ def dispatch(args):
                              "terminal_fixture": terminal["available"], "bounded_terminal_input": terminal["available"],
                              "security_isolation": False, "credential_store": False,
                              "approval_enforcement": False, "git_workspaces": git["available"],
-                             "workspace_diff": git["available"], "workspace_cleanup": False,
+                             "workspace_diff": git["available"], "workspace_cleanup": git["available"],
                              "workspace_cleanup_preview": git["available"],
                              "owned_process_records": True, "workspace_preparation_cancellation": git["available"],
                              "linux_descendant_cleanup": linux_scope["available"],
@@ -166,7 +168,15 @@ def dispatch(args):
     if command == "input":
         decode_input(args.data_base64)
     if command == "workspace" and args.workspace_command == "cleanup":
+        if args.apply is not None:
+            validate_plan_id(args.apply)
         runtime = Runtime(args.state_dir, read_only=True)
+        if args.apply is not None:
+            # Require existing current-format state before writable access. An
+            # explicit ordinary runtime open performs upgrades, never cleanup.
+            runtime = Runtime(args.state_dir)
+            record = CleanupApply(runtime).apply(args.task_id, args.apply)
+            return record["operation_id"], {"cleanup_apply": record}, 0 if record["state"] == "removed" else 7
         return None, CleanupPreview(runtime).preview(args.task_id), 0
     runtime = Runtime(args.state_dir)
     if command == "service":
@@ -236,7 +246,7 @@ def main(argv=None):
     except (StateError, OSError, KeyboardInterrupt) as exc:
         if isinstance(exc, (IncompatibleStore, WorkspaceUnsupported, ScopeUnavailable, TerminalUnavailable)):
             code = 8
-        elif isinstance(exc, GitInterrupted):
+        elif isinstance(exc, (GitInterrupted, CleanupUnconfirmed)):
             code = 7
         elif isinstance(exc, Conflict):
             code = 11

@@ -344,13 +344,24 @@ class RuntimeCase(unittest.TestCase):
     def test_active_cancel_confirms_child_exit_and_preserves_output(self):
         task = self.submit(steps=100, interval_ms=50)
         process = self.launch(task)
-        self.wait_for(task, {"running"})
-        time.sleep(0.1)
+        observed = self.wait_for(task, {"running"})
+        # Running records process admission, not its first output byte. Wait for
+        # the evidence this preservation test needs, including on a busy host.
+        deadline = time.monotonic() + PROCESS_TIMEOUT
+        while not observed["output"]["retained_bytes"] and time.monotonic() < deadline:
+            self.assertEqual(observed["run_state"], "running")
+            self.assertIsNone(process.poll())
+            time.sleep(0.025)
+            observed = self.store.get(task)
+        self.assertEqual(observed["run_state"], "running")
+        self.assertGreater(observed["output"]["retained_bytes"], 0)
+        prefix = base64.b64decode(self.store.output_after(task, output_cursor(task))["data"])
         self.store.cancel(task, idempotency_key="cancel")
         final = self.wait_for(task, {"cancelled"})
         process.wait(timeout=PROCESS_TIMEOUT)
         self.assertIsNotNone(final["exit_code"])
         self.assertGreater(final["output"]["retained_bytes"], 0)
+        self.assertTrue(base64.b64decode(self.store.output_after(task, output_cursor(task))["data"]).startswith(prefix))
         self.assertEqual(final["reason_code"], "fixture_termination_confirmed")
 
     def test_term_resistant_owned_child_is_killed_and_reaped(self):

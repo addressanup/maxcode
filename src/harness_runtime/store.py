@@ -11,18 +11,19 @@ import json
 import re
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 from harness_state import (Artifact, Conflict, IdempotencyConflict, IncompatibleStore, IntegrityError,
                            InvalidSnapshot, NotFound, SessionStore)
 from harness_state.validation import canonical_json
-from .git_workspace import workspace_request as normalize_workspace_request
+from .git_workspace import _path_within, workspace_request as normalize_workspace_request
 from .session_projection import project_checkpoint, validate_checkpoint_event
 from .terminal_state import Terminals, new_terminal, settle_terminal, terminal_config
 
 ACTIVE = frozenset(("starting", "running", "stopping"))
 TERMINAL = frozenset(("finished", "failed", "cancelled", "interrupted"))
 PROCESS_FINAL = frozenset(("exited", "not_started", "unknown"))
-RUNTIME_FORMAT = 7
+RUNTIME_FORMAT = 8
 SESSION_COLUMN = "session_id TEXT REFERENCES sessions(session_id) DEFERRABLE INITIALLY DEFERRED"
 SESSION_DDL = (
     "CREATE UNIQUE INDEX runtime_session_identity ON runtime_tasks (session_id)",
@@ -46,7 +47,7 @@ QUEUE_DDL = (
 )
 DDL = (
     "CREATE TABLE runtime_format (version INTEGER NOT NULL)",
-    "INSERT INTO runtime_format VALUES (7)",
+    "INSERT INTO runtime_format VALUES (8)",
     """CREATE TABLE runtime_tasks (
         task_id TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE,
         launch_id TEXT NOT NULL UNIQUE, config TEXT NOT NULL,
@@ -144,7 +145,11 @@ class TaskStore:
                     versions = [6]
                 if versions == [6]:
                     db.execute("ALTER TABLE runtime_tasks ADD COLUMN terminal TEXT")
-                    db.execute("UPDATE runtime_format SET version = 7")
+                    versions = [7]
+                if versions == [7]:
+                    # Semantic version fence: old code must not ignore durable
+                    # cleanup intent/outcomes in the workspace JSON.
+                    db.execute("UPDATE runtime_format SET version = 8")
                 elif versions != [RUNTIME_FORMAT]:
                     raise IncompatibleStore("Unsupported diagnostic runtime format")
 
@@ -282,6 +287,13 @@ class TaskStore:
             digest, receipt = self._request(db, idempotency_key, request)
             if receipt is not None:
                 return receipt
+            if workspace_request is not None:
+                source = Path(workspace_request["repository"])
+                for cleaned in self.database._cleanup_workspaces(db):
+                    scope = cleaned["cleanup"]["removal_scope"]
+                    for target in (scope["worktree"], scope["git_registration"]):
+                        if target is not None and _path_within(source, target):
+                            raise Conflict("The requested source is reserved by a recorded cleanup attempt")
             task_id, run_id, launch_id, session_id = _id("task"), _id("run"), _id("launch"), _id("session")
             now = _now()
             workspace = None if workspace_request is None else canonical_json({

@@ -1,4 +1,4 @@
-"""Observational cleanup plans. Nothing here authorizes or performs removal."""
+"""Read-only cleanup observations; apply uses a separate durable effect protocol."""
 
 import hashlib
 import json
@@ -7,7 +7,8 @@ from pathlib import Path
 
 from harness_state import Conflict, StateError
 from harness_state.validation import canonical_json
-from .git_workspace import Workspaces, WorkspaceUnsupported, _b64, _directory_identity
+from .git_workspace import Workspaces, WorkspaceUnsupported, _b64, _directory_identity, _path_within
+from .workspace_content import observe_tree
 
 REFERENCE_LIMIT = 1000
 BLOCKERS = {
@@ -25,6 +26,9 @@ BLOCKERS = {
     "retention_unresolved": "Imported session references have no workspace retention resolver.",
     "reference_scan_incomplete": "The bounded reference scan could not cover all records.",
     "observations_changed": "State, references or Git observations changed during inspection.",
+    "cleanup_recorded": "A cleanup attempt is already recorded; effects cannot be repeated.",
+    "content_unconfirmed": "The bounded physical content scan could not confirm all entries.",
+    "private_git_state": "Worktree-private Git data or reflog history must be retained.",
 }
 
 
@@ -33,7 +37,7 @@ def _digest(value):
 
 
 def _inside(path, parent):
-    return path == parent or parent in path.parents
+    return _path_within(path, parent)
 
 
 def _resolve(path):
@@ -51,21 +55,23 @@ class CleanupPreview:
         self.workspaces = Workspaces(runtime)
         self.git = self.workspaces.git
 
-    def _state(self, task_id):
+    def _state(self, task_id, db=None):
         # One SQLite read transaction, with no reconciliation or owner lock.
-        with self.store.database._transaction() as db:
-            snapshot = self.store._snapshot(self.store._row(db, task_id))
-            workspace = snapshot["workspace"]
-            if workspace is None:
-                raise WorkspaceUnsupported("This task has no Git workspace")
-            rows = db.execute("""SELECT task_id, version, workspace FROM runtime_tasks
-                WHERE task_id != ? AND workspace IS NOT NULL ORDER BY task_id LIMIT ?""",
-                              (task_id, REFERENCE_LIMIT + 1)).fetchall()
-            sessions = db.execute("""SELECT session_id, latest_version FROM sessions
-                WHERE writer != 'diagnostic_runtime' ORDER BY session_id LIMIT ?""",
-                                  (REFERENCE_LIMIT + 1,)).fetchall()
-            references = [dict(row) for row in rows[:REFERENCE_LIMIT]]
-            retained_sessions = [dict(row) for row in sessions[:REFERENCE_LIMIT]]
+        if db is None:
+            with self.store.database._transaction() as connection:
+                return self._state(task_id, connection)
+        snapshot = self.store._snapshot(self.store._row(db, task_id))
+        workspace = snapshot["workspace"]
+        if workspace is None:
+            raise WorkspaceUnsupported("This task has no Git workspace")
+        rows = db.execute("""SELECT task_id, version, workspace FROM runtime_tasks
+            WHERE task_id != ? AND workspace IS NOT NULL ORDER BY task_id LIMIT ?""",
+                          (task_id, REFERENCE_LIMIT + 1)).fetchall()
+        sessions = db.execute("""SELECT session_id, latest_version FROM sessions
+            WHERE writer != 'diagnostic_runtime' ORDER BY session_id LIMIT ?""",
+                              (REFERENCE_LIMIT + 1,)).fetchall()
+        references = [dict(row) for row in rows[:REFERENCE_LIMIT]]
+        retained_sessions = [dict(row) for row in sessions[:REFERENCE_LIMIT]]
         blockers = set()
         if snapshot["run_state"] not in ("finished", "failed", "cancelled", "interrupted"):
             blockers.add("run_active")
@@ -80,6 +86,8 @@ class CleanupPreview:
             blockers.add("terminal_unconfirmed")
         if workspace["state"] != "ready":
             blockers.add("workspace_not_ready")
+        if workspace.get("cleanup") is not None:
+            blockers.add("cleanup_recorded")
         blocking_tasks = []
         plan = workspace["plan"]
         complete = len(rows) <= REFERENCE_LIMIT and len(sessions) <= REFERENCE_LIMIT
@@ -187,6 +195,42 @@ class CleanupPreview:
                 blockers.add("workspace_referenced")
         if registered != 1:
             raise Conflict("Git worktree inventory does not match the owned registration")
+        content = None
+        private_content = None
+        try:
+            content, paths = observe_tree(path)
+            # Git status can omit empty directories. Do not delete untracked
+            # directory entries merely because they currently contain no file.
+            tracked = {entry[2:] for entry in flags.split(b"\0") if entry}
+            permitted = {b".", b".git"} | tracked
+            for name in tracked:
+                parts = name.split(b"/")
+                permitted.update(b"/".join(parts[:index]) for index in range(1, len(parts)))
+            if set(paths) - permitted:
+                blockers.add("worktree_changes")
+            private_content, private_paths = observe_tree(Path(identity["git_dir"]), exclude=(b"locked",))
+            if set(private_paths) - {b".", b"HEAD", b"index", b"commondir", b"gitdir",
+                                     b"logs", b"logs/HEAD", b"refs", b"ORIG_HEAD"}:
+                blockers.add("private_git_state")
+            if b"refs" in private_paths and private_paths[b"refs"] != "directory":
+                blockers.add("private_git_state")
+            # Some Git versions create an empty refs directory and ORIG_HEAD
+            # during worktree add. Only the unchanged base is expendable.
+            if b"ORIG_HEAD" in private_paths:
+                original = Path(identity["git_dir"]) / "ORIG_HEAD"
+                if private_paths[b"ORIG_HEAD"] != "file":
+                    blockers.add("private_git_state")
+                else:
+                    with original.open("rb") as stream:
+                        if stream.read(66) != (plan["base_revision"] + "\n").encode():
+                            blockers.add("private_git_state")
+        except (StateError, OSError) as exc:
+            content = {"error": str(exc)}
+            blockers.add("content_unconfirmed")
+        reflogs = [self.git.run(path, "reflog", "show", "--format=%H", ref)
+                   for ref in ("HEAD", "refs/heads/" + plan["branch"])]
+        if any(revision != plan["base_revision"].encode() for log in reflogs for revision in log.splitlines()):
+            blockers.add("private_git_state")
         return {
             "identity": identity, "head_revision": head, "status_base64": _b64(status),
             "hidden_index_entries_base64": _b64(hidden),
@@ -194,21 +238,25 @@ class CleanupPreview:
             "references_base64": _b64(references),
             "lock_base64": _b64(lock) if lock is not None else None,
             "git_version": self.git.version,
+            "content": content, "private_content": private_content,
+            "reflogs_base64": [_b64(log) for log in reflogs],
         }, blockers
 
-    def preview(self, task_id):
-        snapshot, retention, blockers = self._state(task_id)
+    def preview(self, task_id, db=None):
+        snapshot, retention, blockers = self._state(task_id, db)
         git, git_blockers = self._git_observation(snapshot)
         blockers |= git_blockers
         again_git, again_blockers = self._git_observation(snapshot)
-        again_snapshot, again_retention, state_blockers = self._state(task_id)
+        again_snapshot, again_retention, state_blockers = self._state(task_id, db)
         blockers |= again_blockers | state_blockers
         if (git != again_git or snapshot != again_snapshot or retention != again_retention):
             blockers.add("observations_changed")
         plan = snapshot["workspace"]["plan"]
+        cleanup = snapshot["workspace"].get("cleanup")
         report = {
-            "plan_version": 1, "preview_only": True, "apply_supported": False,
-            "immutable_snapshot": False, "retained": True,
+            "plan_version": 2, "preview_only": True, "apply_supported": True,
+            "immutable_snapshot": False,
+            "retained": (True if cleanup is None else False if cleanup["state"] == "removed" else None),
             "snapshot": snapshot,
             "removal_scope": None if plan is None else {
                 "worktree": plan["path"], "branch": "refs/heads/" + plan["branch"],
@@ -221,4 +269,4 @@ class CleanupPreview:
             "recheck_fingerprint": _digest([again_snapshot, again_retention, again_git]),
             "blockers": [{"code": code, "message": BLOCKERS[code]} for code in sorted(blockers)],
         }
-        return {"cleanup": dict(report, plan_id="cleanup-preview-v1-" + _digest(report))}
+        return {"cleanup": dict(report, plan_id="cleanup-v2-" + _digest(report))}

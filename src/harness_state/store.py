@@ -209,6 +209,18 @@ class SessionStore:
         """
         return self._save(snapshot, artifacts, idempotency_key, None, None)
 
+    @staticmethod
+    def _cleanup_workspaces(connection):
+        # The shared database can contain diagnostic runtime state. Older or
+        # standalone databases have no workspace column and no cleanup effects.
+        if not any(row[1] == "workspace" for row in connection.execute("PRAGMA table_info(runtime_tasks)")):
+            return
+        for row in connection.execute("""SELECT workspace FROM runtime_tasks
+                WHERE workspace LIKE '%"cleanup":%'"""):
+            workspace = json.loads(row[0])
+            if workspace.get("cleanup") is not None:
+                yield workspace
+
     def commit(self, snapshot, *, expected_version, expected_epoch,
                idempotency_key, artifacts=()):
         """Commit an ordinary runtime mutation, excluding model/resource rebinding."""
@@ -259,6 +271,8 @@ class SessionStore:
                     if connection.execute("SELECT 1 FROM sessions WHERE run_id = ?",
                                           (document["run_id"],)).fetchone():
                         raise Conflict("Run already belongs to a session")
+                    if any(w["cleanup"]["state"] != "removed" for w in self._cleanup_workspaces(connection)):
+                        raise Conflict("Opaque session import is blocked while cleanup effects remain uncertain")
                     connection.execute("""INSERT INTO sessions
                         (session_id, task_id, run_id, latest_version) VALUES (?, ?, ?, ?)""",
                                        (session_id, document["task_id"], document["run_id"],

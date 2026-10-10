@@ -240,7 +240,7 @@ class TerminalStoreTests(unittest.TestCase):
             with reopened.database._transaction() as db:
                 for table, rows in before.items():
                     self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM " + table)], rows)
-                self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 7)
+                self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 8)
             assert_session_history(self, reopened, task)
 
     def test_unavailable_terminal_rejects_before_database_creation(self):

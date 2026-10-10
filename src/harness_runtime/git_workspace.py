@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import stat
+import unicodedata
 from pathlib import Path
 
 from harness_state import Conflict, InvalidSnapshot, StateError
@@ -54,6 +55,15 @@ def _directory_identity(path):
         raise Conflict("Expected the recorded directory, not a symlink or file")
     # These are opaque filesystem identities, not JSON arithmetic counters.
     return {"device": str(info.st_dev), "inode": str(info.st_ino)}
+
+
+def _path_within(path, parent):
+    # resolve() follows symlinks but does not normalize case on macOS. Treat
+    # case/Unicode variants as overlapping even on case-sensitive filesystems;
+    # a conservative false positive is safer than deleting an aliased source.
+    path = Path(unicodedata.normalize("NFC", str(path)).casefold())
+    parent = Path(unicodedata.normalize("NFC", str(parent)).casefold())
+    return path == parent or parent in path.parents
 
 
 class Git:
@@ -212,6 +222,8 @@ class Workspaces:
             raise WorkspaceUnsupported("This task has no Git workspace")
         if workspace["state"] != "ready":
             raise Conflict("The workspace is not ready; inspect its recorded preparation outcome")
+        if workspace.get("cleanup") is not None:
+            raise Conflict("Workspace cleanup is recorded; inspect status for its durable outcome")
         if self._identity(workspace["plan"]) != workspace["identity"]:
             raise Conflict("Workspace identity changed; automatic repair is unavailable")
         path = Path(workspace["plan"]["path"])

@@ -1,6 +1,6 @@
 # Git workspace Foundation slice
 
-This slice adds retained Git worktrees to diagnostic tasks. It advances source separation and review; it does not introduce a coding agent, general command runner, verified candidate, or removal path. The [main specification](cli-coding-harness.md) remains the proposed release contract. The subsequent [owned process slice](owned-processes.md) adds durable child records and cancellation during preparation; the 82-test evidence below records this earlier workspace slice.
+This slice adds retained Git worktrees to diagnostic tasks. It advances source separation and review. The later [guarded cleanup slice](#guarded-cleanup-apply) adds explicit removal for clean, stopped diagnostic workspaces; there is still no coding agent, general command runner or verified candidate. The [main specification](cli-coding-harness.md) remains the proposed release contract. The subsequent [owned process slice](owned-processes.md) adds durable child records and cancellation during preparation; the 82-test evidence below records this earlier workspace slice.
 
 ## Commands and behavior
 
@@ -40,7 +40,7 @@ The fixed counter runs from the prepared worktree using Python isolated mode and
 
 ## Retention and schema compatibility
 
-Ready worktrees are Git-locked and retained after success, failure, and cancellation. The owning task, output, and event history are also retained. No code path deletes a worktree or branch. The subsequent [cleanup preview](#read-only-cleanup-preview) reports removal scope and observed blockers. Guarded apply and the full AT-29 workspace lifecycle remain unimplemented.
+Ready worktrees are Git-locked and retained after success, failure and cancellation. [Cleanup preview](#read-only-cleanup-preview) reports scope and blockers. [Guarded apply](#guarded-cleanup-apply) now permits explicit removal of a matching clean diagnostic workspace. Task/session history, output and immutable database blobs remain retained. General candidate/export retention and the full release AT-29 boundary remain future work.
 
 The workspace slice introduced diagnostic runtime format 2 with a nullable workspace column. Process records followed in format 3; [Linux descendant scope](linux-descendant-scope.md) introduced format 4, and the [queue service](queue-service.md) uses format 5 with additive migrations from formats 1–4 inside `BEGIN IMMEDIATE`. These preserve task identity, mutation receipts, output, and canonical-session tables. A failed transaction rolls back. Old receipt bodies are returned unchanged, so the draft CLI schema permits historical snapshots without later properties. Unknown runtime versions fail without migration, and older runtime code rejects format 5.
 
@@ -52,62 +52,159 @@ Stop active supervisors before changing installed code. For a rollback to format
 harness workspace cleanup TASK_ID
 ```
 
-The [F4 preview slice](artifacts/changes/workspace-cleanup-preview.md) opens an
-existing current-format database with SQLite `mode=ro`. It does not create or
-migrate state, reconcile owners, launch a fixture, acquire a run lock, change
-capacity, or write events/receipts. SQLite can use its ordinary WAL/shared-memory
-sidecars; read-only here means no logical state writes or workspace/reference
-mutations. The command currently requires canonical database format 2 and
-diagnostic runtime format 7. It does not implicitly upgrade older stores.
+Preview opens existing current-format state using SQLite `mode=ro`: canonical
+format 2 / runtime format 8. It never creates/migrates state, reconciles owners,
+acquires run locks, changes capacity, or writes events/receipts. SQLite may use
+normal WAL/shared-memory sidecars. Read-only means no logical database or
+workspace/reference mutations. Use an ordinary runtime command to upgrade older
+stores before previewing; cleanup never implicitly upgrades them.
 
-The JSON `result.cleanup` contains the recorded task snapshot, proposed
-`removal_scope` (owned worktree, branch and linked Git registration), protected
-source/database paths, Git observations, retention evidence and `blockers`.
-An unprepared workspace has a null scope. Scope describes recorded targets;
-identity blockers mean those targets have not been validated for removal.
-All worktrees, references, output, task/session history and immutable database
-blobs remain retained. `preview_only=true`, `apply_supported=false` and
-`immutable_snapshot=false` are explicit. `doctor` reports
-`workspace_cleanup_preview` separately from the still-false `workspace_cleanup`.
+`result.cleanup` contains the task snapshot, proposed `removal_scope` (owned
+worktree, branch and linked registration), protected source/database paths, Git
+and physical content observations, retention evidence and `blockers`. Scope is
+null for an unprepared workspace. Recorded paths are not removal authority when
+identity checks fail. `preview_only=true`, `apply_supported=true` and
+`immutable_snapshot=false` are explicit. `retained=true` means no cleanup has
+been admitted; `false` records a completed removal; `null` means an in-progress
+or unknown attempt may have removed some or all targets. These are historical
+outcomes, not a guarantee about externally recreated paths. The preview itself
+preserves everything still present.
 
 | Blocker code | Evidence requiring retention |
 |---|---|
 | `workspace_not_ready` | Requested, failed, interrupted or incomplete preparation. |
-| `run_active` | Queued, starting, running or stopping run. No owner-liveness inference or reconciliation occurs. |
-| `ownership_unconfirmed` | Interrupted run or a process record without confirmed exit/nonlaunch. Saved PIDs are never probed or signalled. |
-| `scope_unconfirmed` | Legacy tracking or a Linux subreaper scope without recorded empty evidence. Direct-child evidence covers only its declared diagnostic scope. |
-| `terminal_unconfirmed` | A terminal record that is not closed; EOF alone is not process-scope proof. |
-| `inspection_incomplete` | Changed/missing source, worktree, parent, Git link/registration, common directory or branch identity; unsupported configuration or an incomplete bounded Git read. |
-| `workspace_lock_changed` | The runtime's Git worktree lock is absent, replaced or has another reason. |
-| `head_changed` | HEAD differs from the recorded base, even if status is clean. Committed task work stays protected pending a future candidate/export retention contract. |
-| `worktree_changes` | Staged, unstaged, untracked **or ignored** content. Status is porcelain-v1, NUL-delimited base64. |
-| `index_flags` | Assume-unchanged or skip-worktree entries can hide working-tree edits. |
-| `workspace_referenced` | Another task uses the target as its source/workspace or shares its branch; another Git worktree overlaps the target or uses that branch; a Git symbolic reference depends on that branch. |
-| `retention_unresolved` | Any imported standalone session exists in this database. Its opaque external references cannot yet be resolved, including historical references, so the preview conservatively blocks even a seemingly unrelated import. |
-| `reference_scan_incomplete` | More than 1,000 other task workspace records or 1,000 standalone session records would need inspection, or a referenced path cannot be resolved. |
-| `observations_changed` | Repeated Git, task or reference observations disagree. |
+| `run_active` | Queued, starting, running or stopping run. Preview performs no liveness inference or reconciliation. |
+| `ownership_unconfirmed` | Interrupted run or a process without confirmed exit/nonlaunch. Saved PIDs are never probed or signalled. |
+| `scope_unconfirmed` | Legacy tracking or Linux subreaper scope without recorded empty evidence. Direct-child evidence covers only the fixed diagnostic scope. |
+| `terminal_unconfirmed` | Terminal not confirmed closed. EOF alone is not process-scope proof. |
+| `inspection_incomplete` | Missing/changed source, worktree, parent, Git link/registration, common directory or branch; unsupported configuration or incomplete Git read. |
+| `workspace_lock_changed` | Runtime worktree lock missing, replaced by a symlink, or carrying another reason. |
+| `head_changed` | HEAD differs from the original base, including clean committed task work. |
+| `worktree_changes` | Staged, unstaged, untracked or ignored content, including empty untracked directories. |
+| `index_flags` | Assume-unchanged or skip-worktree entries can hide edits. |
+| `private_git_state` | Unexpected worktree-private Git files/refs or reflog revisions other than the base. Only an empty private refs directory and base-valued `ORIG_HEAD` are accepted. |
+| `content_unconfirmed` | Physical tree observation exceeded bounds, changed during a read, or found extended attributes, a hard-linked/special file or another filesystem device. |
+| `workspace_referenced` | Another task uses the target as source/workspace or shares its branch; another Git worktree overlaps it or uses its branch; a symbolic Git reference depends on the branch. |
+| `retention_unresolved` | Any imported standalone session exists. Opaque external/historical references have no resolver, so even an apparently unrelated import blocks. |
+| `reference_scan_incomplete` | More than 1,000 other task workspace records or 1,000 standalone sessions, or an unresolvable referenced path. |
+| `observations_changed` | Repeated Git, task, content or reference observations disagree. |
+| `cleanup_recorded` | A previous attempt exists. Retry its original ID to read its outcome; no new attempt is admitted. |
 
-Diagnostic checkpoints and output bytes reside in the protected database, not
-in the proposed worktree removal scope. This is evidence for the implemented
-diagnostic storage model, not a general retained-output resolver. Imported
-sessions and future filesystem-backed artifacts need that separate contract.
+Diagnostic output/checkpoint bytes reside in the protected database. This is
+retention evidence for the implemented diagnostic storage model, not a general
+filesystem-artifact resolver. Future candidates/exports need their own contract.
 
-`plan_id` starts with `cleanup-preview-v1-` and hashes the versioned observation
-report, including blockers. Identical evidence gives the same ID; changed
-observations give another. It is an informational fingerprint, not a persisted
-plan, authorization or an apply token. It does not hash all file contents:
-editing an already untracked or ignored file can leave the same blocked report.
-Two observation passes catch ordinary changes but do not form an atomic Git/
-filesystem/SQLite snapshot, rule out changes between reads, or protect against
-a hostile same-user process. Even an empty blocker list is not removal authority.
+Version 2 IDs use `cleanup-v2-` plus a SHA-256 digest of the report. They bind
+current task/reference/Git evidence and bounded physical worktree/private-Git
+observations: file bytes, symlink targets, modes and identities, including file
+modification/change times. Directory entry names are included; directory times
+and access times are excluded. Private Git lock contents are bound separately.
+Each physical tree scan is limited to 10,000 entries, 32 MiB per file, 128 MiB
+total, 64 path components and a 30-second elapsed budget checked between entries
+and read chunks. Blocking filesystem calls are not preempted by that timer.
+It does not traverse symlinks. Extended attributes (including resource forks)
+require retention, except `com.apple.provenance`, which the tested Mac host
+automatically attaches to fresh entries; its value is included in the digest.
+Native Mac attribute-name/value reads are capped at 64 KiB each. Exceeding a bound blocks
+apply. Git commands retain their 30-second / 2 MiB output bounds.
 
-A completed preview exits 0, including blocked previews. Unknown tasks or invalid
-arguments use 2; unsupported Git/no workspace/old formats use 8; state-access
-failures use 1. Identity/inspection failures during a known workspace preview are
-returned as blockers with their error detail. `--apply` is rejected as an invalid
-argument before accessing state. Guarded apply is the next F4 slice and must
-recheck current content/identity, retained references and ownership under its
-effect protocol; these preview IDs are not promises of future apply compatibility.
+Identical evidence yields the same ID. When scans complete, editing a dirty
+file or restoring a clean file's original bytes changes the observed physical
+revision. An incomplete scan blocks apply rather than claiming to bind unread
+contents. The ID is not a
+persisted plan, authentication credential or immutable filesystem snapshot.
+The old `cleanup-preview-v1-` informational IDs are rejected by apply.
+
+Preview exits 0 even with blockers; unknown task/invalid arguments use 2,
+unsupported Git/no workspace/old formats use 8, and state-access failures use 1.
+Known-workspace inspection errors appear as blockers with error detail.
+
+## Guarded cleanup apply
+
+```sh
+harness workspace cleanup TASK_ID --apply PLAN_ID
+```
+
+Review a fresh preview, then explicitly supply its exact version 2 ID. The
+[apply slice](artifacts/changes/workspace-cleanup-apply.md) supports only a
+clean, ready workspace from a stopped fixed diagnostic run. `doctor` reports
+`workspace_cleanup` and `workspace_cleanup_preview` when system Git is available.
+This trusted local command relies on the owning OS user's explicit invocation;
+it does not add the general approval/policy service.
+
+Apply acquires the original run ownership lock, checks recorded process/scope
+and terminal shutdown, and repeats the content, identity, revision and retention
+checks. A live lock excludes cleanup even if the stored state says finished.
+A changed plan or blocker prevents admission. No owner is reconciled or run
+launched, and no saved PID authorizes process control.
+
+A `workspace.cleanup_dispatching` event and canonical checkpoint commit one
+stable operation ID before any Git mutation. A second `BEGIN IMMEDIATE`
+transaction holds out all other database writers during the final recheck and
+these effects:
+
+1. Unlock the exact runtime-owned Git worktree lock.
+2. Recheck the expected evidence change and remove the worktree using Git
+   **without force**. This removes its linked registration too.
+3. Recheck source/reference identity and branch use, then compare-and-delete
+   only the owned branch at its recorded base revision using `update-ref` with
+   `--no-deref`. Confirm path, registration and branch absence.
+4. Commit `workspace.cleanup_removed` and its canonical checkpoint before
+   acknowledging success.
+
+Cleanup intent also reserves its worktree/registration paths durably. New task
+submissions using those paths as their source are rejected, including after
+completion or client death. Unrelated task sources remain admissible. New opaque
+standalone-session imports are blocked while any cleanup is `dispatching` or
+`unknown`; a completed cleanup permits later imports. These admission checks
+share the write transaction with submission/import, protecting the interval
+after a dead client releases its SQL lock while a Git child might still finish.
+Existing idempotent receipts resolve before these checks. Path-overlap checks
+normalize Unicode and case conservatively, including on case-sensitive
+filesystems: Python path resolution alone does not remove native Mac case
+aliases. This may retain two genuinely distinct case-sensitive paths. There is no reservation
+release/path-reuse or unknown-effect recovery command. Another runtime database
+cannot participate in this reservation contract.
+
+The original task run state, process history, input receipts, output, historical
+snapshots, blobs and submission receipts remain intact. The preparation state's
+`ready` value remains historical; `snapshot.workspace.cleanup` records the
+cleanup lifecycle. `workspace inspect`/`diff` refuse an admitted cleanup and
+point to status instead of treating the old preparation as current readiness.
+
+SQLite and Git cannot commit atomically. Failure, client death, timeout or lost
+outcome commit after intent leaves `dispatching` or `unknown`. An evidence-only
+retry with the original plan ID acquires the freed run lock and records unknown
+ownership when necessary; it **never repeats Git effects**, even when no effect
+actually happened. `result.cleanup_apply` contains the stable operation/plan ID,
+state, timestamps, reason/message and protected/removal paths. Successful and
+unknown receipts replay unchanged. A recreated path is untouched on retry.
+Another plan ID conflicts. No recovery, relocking, recreation or force-retry
+command is implemented. An unknown attempt can leave an unlocked worktree, a
+retained branch without its worktree, or completely removed targets.
+
+Apply exits 0 only for a recorded successful removal; unknown ownership/effects
+use 7; stale/dirty/retained-reference/live-lock conflicts use 11; invalid or old
+plan IDs use 2. Dependency/state failures retain the preview exit conventions.
+If recording the outcome itself fails, the CLI may report storage failure (1);
+retry the same ID to inspect the durable intent, not to repeat deletion.
+
+WAL readers remain available during apply. Other writers can hit the existing
+five-second SQLite busy timeout while bounded Git/content checks run; no wider
+throughput guarantee is made. Runtime locks and SQL serialization do not block
+external editors, Git commands or another runtime database. Keep those writers
+quiescent throughout preview/apply. The checks detect ordinary observed changes;
+they cannot exclude an external edit between the final check and deletion or a
+hostile same-user race. No filesystem isolation or arbitrary-process cleanup is
+claimed by this diagnostic slice.
+
+Runtime format 8 is a semantic upgrade protecting cleanup records from older
+code; canonical format stays 2. Existing rows/receipts/checkpoints are preserved.
+Stop all runtime writers before replacing installed code; all writers to a
+shared database must use the upgraded package, including the standalone import
+API. Mixed installed versions are unsupported. A database backup cannot undo
+Git deletion: rollback needs the matching code/database backup plus inspection
+of filesystem effects. Never lower the format number to bypass the fence.
 
 ## Review and verification
 
