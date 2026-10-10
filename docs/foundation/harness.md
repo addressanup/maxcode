@@ -305,3 +305,23 @@ pass in both full runs. CPU, memory, disk and process controls remain unsupporte
 requests requiring them are rejected before submission effects. Native enforcing
 backends, installed-service/session behavior and release platform choices remain
 F5 work; the complete Foundation and release gates remain open.
+
+The subsequent [native resource-limit probes](../artifacts/changes/native-resource-probes.md#verification-and-self-review)
+continue F5 feasibility without changing runtime behavior. Six new probes expose
+CPU, resident-memory, file-size and user-process scope differences on the existing
+native profiles. Together with the 13 admission tests they pass on both targets.
+The full native Mac suite passes 358 with 44 Linux-only skips (402 total,
+318.258 seconds); the final Linux rerun passes all 402 in 293.139 seconds.
+Dependency checks, Ruff, mypy (25 source/demo modules), the demo, Python 3.9
+syntax and schema/documentation checks pass. All 68 source/test/schema/config
+files match the tested image; all 28 installed package files match its source.
+
+The first full Linux run had two failures in subcases of one existing Git
+scope-cleanup test, which expects its two-second descendant fixture to remain
+live or unknown at observation. All three subcases pass on unchanged isolated
+recheck, and the full rerun passes unchanged. The brief preserves the observations
+without claiming their exact cause or universal timing reliability. All 19
+resource tests pass in both full runs. Current runtime code, formats 2/8, schemas,
+dependency pins, CI and existing tests remain unchanged. These probes qualify
+mechanism observations, not a positive enforcement backend or installed service;
+F5 and full Foundation/release qualification remain open.
