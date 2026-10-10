@@ -51,6 +51,31 @@ guarantee that the task stays queued when a service is running. It changes no
 submission identity: retrying the same key returns the original receipt; a
 retry without `--enqueue`, or an explicit `attach`, may request dispatch.
 
+## Native service preflight
+
+`harness service preflight` observes the current user's native manager without
+opening runtime state, acquiring runtime locks or registering jobs. It ignores
+`--state-dir`, including missing, legacy or incompatible state. Exit 0 means a
+report was produced, not that installation is supported. `doctor` includes the
+same `service_preflight` field; its existing state-directory handling is unchanged.
+
+The version-1 report separates `manager_reachable` and `probe_reason_code` from
+`installation_supported=false` and `reason_code=native_service_backend_unavailable`.
+Logout survival and resource enforcement also remain unsupported. The probe
+checks one fixed local manager command with a two-second timeout and discards
+its output. Missing prerequisites and failed/timed-out queries never enable a
+broader fallback. Linux requires the conventional private socket under
+`/run/user/<uid>/systemd/private`; macOS queries `gui/<uid>`, not the system or
+login-independent user domain. Root and mixed real/effective UIDs are rejected
+as unsupported observations for this per-user profile.
+
+The user selected terminal/client closure while logged in as the first installed
+service's scope on 10 October 2026. Active owners must also survive dispatcher
+restart; OS logout survival is outside that scope. The
+[service contract](artifacts/changes/native-service-preflight.md) describes
+separate dispatcher/run jobs and the remaining integration/qualification work.
+The current foreground launcher has not become a native-manager backend.
+
 ## Admission, cancellation, and uncertainty
 
 `--max-active` accepts 1–32 and persists per state directory. Repeating the same

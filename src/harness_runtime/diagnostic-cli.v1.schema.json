@@ -982,6 +982,9 @@
                 "message"
               ],
               "additionalProperties": false
+            },
+            "service_preflight": {
+              "$ref": "#/$defs/servicePreflight"
             }
           },
           "required": [
@@ -1108,6 +1111,18 @@
           },
           "required": [
             "cleanup_apply"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "service_preflight": {
+              "$ref": "#/$defs/servicePreflight"
+            }
+          },
+          "required": [
+            "service_preflight"
           ],
           "additionalProperties": false
         }
@@ -2349,6 +2364,122 @@
         "protected"
       ],
       "additionalProperties": false
+    },
+    "servicePreflight": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "profile": {
+          "const": "logged_in_user"
+        },
+        "manager": {
+          "enum": [
+            "launchd",
+            "systemd",
+            null
+          ]
+        },
+        "manager_reachable": {
+          "type": "boolean"
+        },
+        "probe_reason_code": {
+          "enum": [
+            "service_platform_unsupported",
+            "service_user_identity_unsupported",
+            "service_manager_executable_unavailable",
+            "user_manager_socket_unavailable",
+            "user_manager_socket_unsafe",
+            "service_manager_query_timeout",
+            "service_manager_query_unavailable",
+            "service_manager_query_failed",
+            "service_manager_observed"
+          ]
+        },
+        "installation_supported": {
+          "const": false
+        },
+        "reason_code": {
+          "const": "native_service_backend_unavailable"
+        },
+        "logout_survival_supported": {
+          "const": false
+        },
+        "resource_limits_supported": {
+          "const": false
+        }
+      },
+      "required": [
+        "schema_version",
+        "profile",
+        "manager",
+        "manager_reachable",
+        "probe_reason_code",
+        "installation_supported",
+        "reason_code",
+        "logout_survival_supported",
+        "resource_limits_supported"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "manager_reachable": {
+                "const": true
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "manager": {
+                "enum": [
+                  "launchd",
+                  "systemd"
+                ]
+              },
+              "probe_reason_code": {
+                "const": "service_manager_observed"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "probe_reason_code": {
+                "not": {
+                  "const": "service_manager_observed"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "manager": {
+                "const": null
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "probe_reason_code": {
+                "const": "service_platform_unsupported"
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "probe_reason_code": {
+                "not": {
+                  "const": "service_platform_unsupported"
+                }
+              }
+            }
+          }
+        }
+      ]
     }
   }
 }

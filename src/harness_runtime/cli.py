@@ -17,6 +17,7 @@ from . import VERSION
 from .control import Runtime, state_directory
 from .git_workspace import GitInterrupted, Git, Workspaces, WorkspaceError, WorkspaceUnsupported, workspace_request
 from .linux_scope import ScopeUnavailable, capability as linux_scope_capability, require_available
+from .native_service import preflight as service_preflight
 from .resource_limits import (ResourceLimitUnavailable, capability as resource_limit_capability,
                               parse_required_limits, require_limits)
 from .service import run_service, service_status
@@ -107,6 +108,8 @@ def parser():
     serve.add_argument("--max-active", type=int, required=True, help="Persist a concurrency limit of 1–32 runs")
     service_sub.add_parser("status", help="Show service lock and durable capacity reservations",
                            epilog="Example: harness service status")
+    service_sub.add_parser("preflight", help="Observe the user service manager without opening state or installing jobs",
+                           epilog="Example: harness service preflight; manager reachability does not enable installation")
     sub.add_parser("doctor", help="Report this slice's actual capabilities",
                    epilog="Example: harness doctor")
     return root
@@ -141,6 +144,8 @@ def dispatch(args):
     if not 0 <= seconds <= 120:
         raise InvalidSnapshot("Wait seconds must be from 0 to 120")
     command = args.command
+    if command == "service" and args.service_command == "preflight":
+        return None, {"service_preflight": service_preflight()}, 0
     if command == "doctor":
         linux_scope = linux_scope_capability()
         terminal = terminal_capability()
@@ -155,6 +160,7 @@ def dispatch(args):
             "state_directory": str(state_directory(args.state_dir)), "remote_listener": False,
             "git": git, "linux_subreaper": linux_scope, "terminal": terminal,
             "resource_limits": resource_limit_capability(),
+            "service_preflight": service_preflight(),
             "capabilities": {"counter_fixture": True, "durable_submission": True,
                              "task_control_replay": True, "bounded_output_replay": True,
                              "owned_fixture_cancellation": True, "supervisor_loss_detection": True,
@@ -168,6 +174,7 @@ def dispatch(args):
                              "linux_descendant_cleanup": linux_scope["available"],
                              "resource_broker": False, "automatic_queue_scheduling": True,
                              "foreground_queue_service": True, "run_concurrency_limit": True,
+                             "installed_user_service": False,
                              "resource_limits": False, "verification": False},
         }, 0
     # Capability rejection must precede opening (and migrating) durable state.

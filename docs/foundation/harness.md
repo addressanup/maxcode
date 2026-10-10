@@ -325,3 +325,21 @@ resource tests pass in both full runs. Current runtime code, formats 2/8, schema
 dependency pins, CI and existing tests remain unchanged. These probes qualify
 mechanism observations, not a positive enforcement backend or installed service;
 F5 and full Foundation/release qualification remain open.
+
+The subsequent [native service preflight](../artifacts/changes/native-service-preflight.md#verification-and-self-review)
+records the user's logged-in service scope and adds read-only native manager
+observations. On 10 October 2026, all 14 new tests and 13 resource-admission tests
+pass on both diagnostic profiles. The native full suite passes 372 with 44
+Linux-only skips (416 total, 324.207 seconds); the final Linux rerun passes all
+416 in 299.048 seconds. Constrained installs, dependency checks, Ruff, mypy
+(26 modules), the demo, Python 3.9 syntax and JSON Schema checks pass. All 70
+source/test/schema/config files match the image; all 29 installed package files
+match its source. Formats remain 2/8.
+
+The initial Linux run records two failures and one timeout error in three
+existing scope methods while Docker control queries also stall. An unchanged
+three-method recheck and full rerun pass; the brief retains those observations
+without attributing a precise cause. Mac manager reachability is observed;
+the Linux image reports missing systemctl. Neither report establishes service
+installation, native lifecycle qualification or resource enforcement. Those
+F5 boundaries and the full Foundation/release gates remain open.

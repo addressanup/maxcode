@@ -117,8 +117,12 @@ profile must establish its own evidence for the promised scope.
 Service integration must preserve the existing separation between dispatch and
 run ownership: stopping dispatch does not silently terminate or relaunch tasks.
 Restart can reconcile surviving owners and pending work; it cannot replay an
-unknown effect. Per-user service managers are candidates, with session/logout
-behavior to be specified and tested before installation support. Apple's
+unknown effect. The user selected client closure while logged in as the first
+installed-service scope on 10 October 2026. Full OS logout survival is outside
+that scope. The [per-user service contract](artifacts/changes/native-service-preflight.md)
+targets separate dispatcher and run jobs; launch/crash behavior still needs
+native qualification before installation support. Read-only manager reachability
+does not qualify that lifecycle or resource enforcement. Apple's
 [launchd guidance](https://developer.apple.com/library/archive/documentation/MacOSX/Conceptual/BPSystemStartup/Chapters/CreatingLaunchdJobs.html)
 distinguishes per-user agents from system daemons and constrains daemonization;
 the existing detached supervisor cannot simply be assumed compatible with either.
