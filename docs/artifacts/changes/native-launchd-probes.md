@@ -63,6 +63,8 @@ do not remove manager registrations.
 
 ## Verification and self-review
 
+Verified source candidate: `ea38b23ccb0275b8f6873f8058d7d620519f20f5`.
+
 10 October 2026: the final focused Mac run passes all 17 tests in 18.303 seconds:
 three native probes and fourteen local helper tests. The profile is macOS
 27.0.1 build 26A434 / Darwin 27.0.0 arm64, CPython 3.11.15, SQLite 3.53.1.
