@@ -50,7 +50,9 @@ platform differences and scope mismatches. The
 [per-user service contract and preflight](../artifacts/changes/native-service-preflight.md)
 now record the selected logged-in scope and observe manager prerequisites.
 Native enforcement, release platform choices and installed-service integration
-and qualification remain next. The
+and qualification remain next. Test-only [launchd lifecycle probes](../artifacts/changes/native-launchd-probes.md)
+qualify separate fixed jobs on the recorded Mac profile; Linux user-manager
+evidence and actual runtime integration remain pending. The
 [legacy binding](../artifacts/changes/legacy-session-binding.md) preserves old
 events and receipts, starts canonical history at its binding event, and retains
 owner/resource uncertainty. The read-only

@@ -343,3 +343,15 @@ without attributing a precise cause. Mac manager reachability is observed;
 the Linux image reports missing systemctl. Neither report establishes service
 installation, native lifecycle qualification or resource enforcement. Those
 F5 boundaries and the full Foundation/release gates remain open.
+
+The subsequent [native launchd probes](../artifacts/changes/native-launchd-probes.md#verification-and-self-review)
+pass all three native cases and fourteen local helper cases on the recorded Mac
+profile. The final Mac suite passes 386 tests with 47 expected skips (433 total);
+the three native opt-in cases also pass separately. All fourteen helper tests,
+dependency checks, Ruff, mypy and the demo pass in the Linux image. All 74
+source/test/schema/config files match that image, with production files and
+formats 2/8 unchanged. The initial Linux full run fails in existing scope cases;
+a later full attempt repeats scope failures and is stopped after an owner-loss
+test stalls. Isolated passes do not resolve those failures. The brief retains
+the observations; full Linux regression qualification needs a controlled runner
+and investigation. This does not qualify installed runtime services or complete F5.

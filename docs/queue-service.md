@@ -76,6 +76,19 @@ restart; OS logout survival is outside that scope. The
 separate dispatcher/run jobs and the remaining integration/qualification work.
 The current foreground launcher has not become a native-manager backend.
 
+### Opt-in native lifecycle probes
+
+The test-only [launchd probes](artifacts/changes/native-launchd-probes.md) now
+qualify one F5 mechanism on the recorded Mac profile: separate finite dispatcher
+and owner fixtures, owner continuity across dispatcher replacement, duplicate
+registration, and a bounded observation after owner failure. Ordinary test
+discovery skips the three native
+cases. Explicitly running them registers temporary jobs in the current user's
+GUI domain; the linked brief gives the exact command and cleanup boundary.
+The three native cases pass on that profile; separate local worker and
+mocked-manager tests cover the probe helper's failure paths.
+Linux user-manager probes and actual runtime integration remain pending.
+
 ## Admission, cancellation, and uncertainty
 
 `--max-active` accepts 1–32 and persists per state directory. Repeating the same
