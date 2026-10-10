@@ -263,3 +263,25 @@ canonical format 2 and old snapshots/receipts remain unchanged. Unknown effects
 require inspection and cannot be retried automatically. F4 integration
 qualification is next; external writer isolation, unknown-effect recovery,
 native Xcode, hosted CI and the complete Foundation/release gates remain open.
+
+The subsequent [cleanup integration qualification](../artifacts/changes/cleanup-integration-qualification.md#verification)
+tests F4 across real CLI reconnects, terminal replay, foreground-service restart,
+retained dependencies, client/owner death, legacy binding and concurrent cleanup.
+Eleven new cases pass on Linux in 31.911 seconds; native Mac passes nine with two
+Linux-only skips in 56.326 seconds. The full native suite passes 339 tests with
+44 Linux-only skips (383 total, 474.448 seconds), and its persistence demo passes.
+All 383 Linux tests pass in 366.730 seconds, and its persistence demo passes.
+Constrained installation/dependency checks, Ruff, mypy (24 modules), schema and
+documentation checks pass. All 64
+source/test/schema/config files match the tested Linux image, and all 27 installed
+package Python/schema files match its source. The brief records the first native
+test's corrected expectation for a live-lock conflict and the finite forwarding
+child used to prove that an admitted removal can finish after client death.
+Runtime code, schemas, formats 2/8, dependencies and existing tests are unchanged.
+The first Linux full run had four failures and two errors in existing scope and
+owner-loss cases; the five affected methods and the full suite subsequently pass
+unchanged. The brief retains that timing limitation and the measured runs.
+F4 is complete for the diagnostic preview/apply contract. F5's platform,
+installed-service and resource-admission decisions are next; general output
+retention, native Xcode, hosted CI and full Foundation/release qualification
+remain separate work.

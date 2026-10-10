@@ -224,3 +224,17 @@ The suite comprises 40 canonical-state tests, 22 diagnostic-runtime tests, and 2
 This change received solo self-review for source preservation, subprocess ownership, failure ordering, data compatibility, and boundary claims. Review inputs are [Git/workspace operations](../src/harness_runtime/git_workspace.py), [task store](../src/harness_runtime/store.py), [supervisor](../src/harness_runtime/supervisor.py), [CLI](../src/harness_runtime/cli.py), [protocol schema](../src/harness_runtime/diagnostic-cli.v1.schema.json), and [workspace tests](../tests/test_workspaces.py). The directory remains outside Git; no commit, PR, or independent audit is claimed.
 
 Opt-in Linux descendant draining was added in a later slice. Remaining Foundation work includes safe workspace cleanup, PTYs, a live resource broker, service and queue/resource admission, and canonical agent-session integration. Model projection, switching, and distillation follow those prerequisites.
+
+The subsequent [cleanup integration qualification](artifacts/changes/cleanup-integration-qualification.md)
+completes F4 for the diagnostic preview/apply contract on 10 October 2026.
+Eleven new cases cover CLI reconnect and receipt replay, paginated terminal
+output across removal, mixed queue restart, retained dependencies, legacy
+binding, overlapping cleanup requests and client/owner loss. A finite forwarding
+child executes one admitted Git removal after client death while durable
+reservations and an unknown receipt remain in force. The final Linux suite
+passes all 383 tests; native Mac passes 339 with 44 Linux-only skips. The brief
+records the initial Linux scope/owner-loss failures and unchanged successful
+rechecks. Runtime, schemas and database formats 2/8 are unchanged. F5's platform,
+installed-service and resource-admission decisions are next. General
+candidate/export retention, external writer isolation and unknown-effect recovery
+remain outside this diagnostic qualification; full release AT-29 remains open.

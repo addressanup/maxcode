@@ -35,8 +35,10 @@ profiles. Their [integration qualification](../artifacts/changes/pty-integration
 completes F3 for the fixed diagnostic fixture. The
 [ordered product backlog](../cli-coding-harness.md#remaining-foundation-backlog)
 now has F4's [read-only cleanup preview](../artifacts/changes/workspace-cleanup-preview.md)
-and [guarded apply](../artifacts/changes/workspace-cleanup-apply.md); integration
-qualification is next.
+and [guarded apply](../artifacts/changes/workspace-cleanup-apply.md), with
+[integration qualification](../artifacts/changes/cleanup-integration-qualification.md)
+completing the diagnostic workspace scope. F5's platform, installed-service and
+resource-admission decisions are next.
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
 
