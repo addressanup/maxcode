@@ -1,6 +1,7 @@
 # Guarded diagnostic workspace cleanup apply
 
 Tier 3, solo assurance. Baseline `c1edccae4d4b24b10871db354fbfe58dbd7e7182`.
+Verified implementation candidate `eb5ffa2c344311da69e2d649d338eafb1d222390`.
 One intent: explicitly apply a current clean cleanup plan to an owned, stopped
 diagnostic workspace, preserving the source checkout and durable task/blob data.
 Implementation and verification use disposable repositories only.
