@@ -96,7 +96,9 @@ release platform/toolchain selection and F6 remain open.
 
 ## Verification and self-review
 
-10 October 2026, on the unchanged diagnostic profiles. The native Mac is macOS
+10 October 2026, against candidate `34c4bf93b35103bf107e349b62b0542294ecd1e8`.
+All 70 tested source/test/schema/config files match its Git blobs. Both profiles
+retain their existing diagnostic scope. The native Mac is macOS
 27.0.1 build 26A434 / Darwin 27.0.0 arm64, CPython 3.11.15 and SQLite 3.53.1.
 The Linux container uses the existing digest-pinned Debian Bookworm test base
 on Linux 7.0.12-linuxkit aarch64, CPython 3.11.17, SQLite 3.40.1, UID 10001 and
