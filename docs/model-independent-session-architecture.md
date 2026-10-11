@@ -237,11 +237,11 @@ official flow, or an external agent's own sign-in. Keys and plan tokens stay in
 the OS credential store or a documented protected file and reach only the
 outbound adapter at dispatch; they never enter projections, snapshots, logs, or
 exports ([credential design](artifacts/changes/credential-storage-design.md)).
-The ChatGPT plan route constrains its profiles: Responses API only, `store: false`, `stream: true`,
-full history in each request (which stateless projections already supply), no
-`max_output_tokens`, an account-specific model catalog, a persistent opaque
-host identifier, and usage-limit errors that pause the run instead of switching
-to a metered key. maxcode never handles Claude account credentials; Claude
+The ChatGPT plan route constrains its profiles: Responses API only,
+`store: false`, `stream: true`, full history in each request (which stateless
+projections already supply), no `max_output_tokens`, an account-specific model
+catalog, a persistent opaque host identifier, and usage-limit errors that pause
+the run instead of switching to a metered key. maxcode never handles Claude account credentials; Claude
 plans run only inside the user's unmodified Claude Code under the
 external-agent adapter ([sign-in brief](artifacts/changes/provider-sign-in.md)).
 

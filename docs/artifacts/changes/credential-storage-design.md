@@ -85,7 +85,7 @@ logs never contain secret values or authorization URLs that carry an
 saved `client_id`. Access tokens last an hour; each refresh returns a new
 30-day refresh token. Concurrent runs share a profile, so refreshes take a
 private per-profile lock in the config directory, then re-read the store
-before refreshing, since another process may already have done it. The new
+before refreshing, since another process could already have done it. The new
 token set replaces the old one in one write. A rejected refresh marks the
 profile as needing sign-in and pauses its runs (U2).
 
