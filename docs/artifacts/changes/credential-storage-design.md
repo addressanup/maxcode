@@ -151,3 +151,21 @@ Documentation only. The specification and architecture now name the
 documented protected file store next to the OS store, matching S1, and the A1
 backlog row links this design. No code, credential, provider call, schema or
 dependency is added. Rollback reverts the document edits.
+
+## Verification and self-review
+
+Verified source candidate: `ec01576c56c805f9e394715bfb179266b9f214c2`.
+
+11 October 2026, documentation only. All 48 Markdown files and 462 local
+links/anchors, code fences and diff whitespace pass. The 73 numbered
+requirements and 29 release-test rows are unchanged. Each provider fact was read
+from its linked source on this date: OpenAI's sign-in, accounts and token
+pages, Codex's storage code, Claude Code's authentication page and the
+`secret-tool` manual. The macOS `security` manual was read on the diagnostic
+Mac. No Python, schema, dependency or CI file changed, so runtime suites were
+not rerun.
+
+Solo self-review checked that no text describes reading another product's
+credentials, that every secret path keeps values out of arguments, logs and
+records, that the wording matches S1, and that the open defaults are marked as
+proposals. This is self-review, not a security audit.
