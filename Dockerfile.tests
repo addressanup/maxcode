@@ -8,6 +8,7 @@ RUN python -m pip install --no-cache-dir -c constraints.txt '.[dev]' && python -
 COPY tests/ ./tests/
 COPY schemas/ ./schemas/
 COPY examples/ ./examples/
+COPY evals/ ./evals/
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV MYPY_CACHE_DIR=/tmp/maxcode-mypy RUFF_CACHE_DIR=/tmp/maxcode-ruff
 USER 10001:10001

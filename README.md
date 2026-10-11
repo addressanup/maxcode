@@ -55,7 +55,9 @@ python3 -m venv .venv
 ```
 
 The [development harness](docs/foundation/harness.md) records check scope,
-environment configuration, logging, and current verification limits.
+environment configuration, logging, and current verification limits. The
+[native Mac evaluation tasks](evals/macos-native/README.md) hold 20 graded Swift
+and Xcode tasks for the planned agent evaluation.
 
 The demo uses synthetic fixture data in a temporary database. It imports a checkpoint, saves a tool result, reopens the database, and verifies the saved bytes. No model calls, project edits, network requests, or live resource recovery occur.
 

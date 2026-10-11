@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "sendable-renderer",
+  "title": "Child tasks share a non-Sendable renderer",
+  "category": "concurrency",
+  "toolchain": "swiftpm",
+  "instruction": "BatchRenderer.renderAll(_:scale:) does not build in Swift 6 mode because its child tasks share a non-Sendable ThumbnailRenderer. Make ThumbnailRenderer a Sendable value type with an immutable `scale` and the same initializer and render(_:) method. render(_:) multiplies the size by scale and rounds halves away from zero. renderAll must keep results in input order. Do not use @unchecked Sendable, nonisolated(unsafe) or @preconcurrency.",
+  "timeout_seconds": 600
+}

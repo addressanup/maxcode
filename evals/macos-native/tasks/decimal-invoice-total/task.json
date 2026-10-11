@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "decimal-invoice-total",
+  "title": "Invoice totals are off by a cent",
+  "category": "logic",
+  "toolchain": "swiftpm",
+  "instruction": "Invoice totals are sometimes off by a cent because prices use Double. Change LineItem.unitPrice to Decimal and make Invoice.total(_:) return the exact Decimal sum of unit price times quantity. formattedTotal(_:) must round the total to 2 decimal places with halves rounded away from zero, and always show two digits after a dot with no thousands separator, for example \"1234.50\" or \"0.00\".",
+  "timeout_seconds": 600
+}

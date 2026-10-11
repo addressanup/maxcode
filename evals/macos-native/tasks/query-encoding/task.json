@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "query-encoding",
+  "title": "Search URLs break on special characters",
+  "category": "logic",
+  "toolchain": "swiftpm",
+  "instruction": "SearchURL.make(query:page:) builds broken URLs when the query contains spaces or the characters &, =, +, # or %. The `q` parameter must survive a round trip: reading the URL's query items must give back exactly the original query. Encode a space as %20 and + as %2B. Keep the scheme, host, path and parameter order (`q`, then `page`), for example https://api.example.com/search?q=swift%20ui&page=1.",
+  "timeout_seconds": 600
+}

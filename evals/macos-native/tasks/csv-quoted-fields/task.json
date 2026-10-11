@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "csv-quoted-fields",
+  "title": "CSV parser breaks quoted fields",
+  "category": "logic",
+  "toolchain": "swiftpm",
+  "instruction": "CSVParser.parseLine(_:) breaks fields wrapped in double quotes. A quoted field can contain commas, and two double quotes inside a quoted field stand for one literal double quote (RFC 4180). For example, the line `a,\"b,c\",d` must give the three fields `a`, `b,c` and `d`, and the line `\"say \"\"hi\"\"\",x` must give the two fields `say \"hi\"` and `x`. Unquoted fields and empty fields must keep working.",
+  "timeout_seconds": 600
+}

@@ -64,7 +64,9 @@ and the method and budget for choosing their harness settings. The
 API keys and ChatGPT plan sign-in and selects Claude Code as the external
 adapter for Claude plans. The F5
 [platform decision](../artifacts/changes/release-platform-decision.md) selects
-release targets, sandboxes and limit mechanisms; F5 remains open.
+release targets, sandboxes and limit mechanisms; F5 remains open. The
+[native Mac evaluation tasks](../artifacts/changes/macos-native-eval-tasks.md)
+add the plan's 20 graded Swift and Xcode tasks; no agent runs them yet.
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
 

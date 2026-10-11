@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "missing-target-dependency",
+  "title": "Reports target cannot find the Formatting module",
+  "category": "manifest",
+  "toolchain": "swiftpm",
+  "instruction": "Building the package fails in the Reports target because it cannot find the Formatting module. Fix the package so Reports can use Formatting. Report.render() should then print one row per line, with the names padded to one column width, for example \"a   | 1\" above \"bbb | 22\".",
+  "timeout_seconds": 600
+}

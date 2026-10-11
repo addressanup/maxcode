@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "bundled-resource",
+  "title": "Xcode build cannot find the bundled greetings",
+  "category": "manifest",
+  "toolchain": "xcodebuild",
+  "scheme": "GreetingKit",
+  "instruction": "Building GreetingKit with Xcode fails with \"type 'Bundle' has no member 'module'\". The greetings table in Sources/GreetingKit/Resources/greetings.json must ship with the library so Greetings.greeting(for:) can read it at run time. Fix the package without moving the table into code. Unknown language codes return nil.",
+  "timeout_seconds": 900
+}

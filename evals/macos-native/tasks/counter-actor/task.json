@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "counter-actor",
+  "title": "Shared request counter fails Swift 6 checks",
+  "category": "concurrency",
+  "toolchain": "swiftpm",
+  "instruction": "The package fails to build in Swift 6 mode because RequestCounter.shared is shared mutable state that is not concurrency-safe. Make RequestCounter safe to use from many tasks at once by turning it into an actor that keeps a single shared instance, RequestCounter.shared, and a public no-argument initializer. Callers will use `await counter.record(_:)`, which returns the new count for that endpoint, and `await counter.count(for:)`. Do not silence the checker with nonisolated(unsafe), @unchecked Sendable or @preconcurrency.",
+  "timeout_seconds": 600
+}

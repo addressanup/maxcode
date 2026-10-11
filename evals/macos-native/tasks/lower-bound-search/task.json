@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "lower-bound-search",
+  "title": "Binary search returns wrong insertion points",
+  "category": "logic",
+  "toolchain": "xcodebuild",
+  "scheme": "SearchKit",
+  "instruction": "SortedSearch.lowerBound(of:in:) returns wrong indexes. For an array sorted in ascending order it must return the first index whose element is greater than or equal to the value, or `elements.count` when every element is smaller. It must handle empty arrays and duplicates and stay O(log n). We build this package with Xcode.",
+  "timeout_seconds": 900
+}

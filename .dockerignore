@@ -10,6 +10,8 @@
 !schemas/**
 !examples/
 !examples/**
+!evals/
+!evals/**
 **/__pycache__/
 **/*.pyc
 **/*.egg-info/

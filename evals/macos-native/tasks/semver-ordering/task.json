@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "semver-ordering",
+  "title": "Version sorting puts 1.10.0 before 1.9.0",
+  "category": "logic",
+  "toolchain": "swiftpm",
+  "instruction": "Sorting SemanticVersion values gives the wrong order: 1.10.0 sorts before 1.9.0, and 1.0.0-alpha sorts after 1.0.0. Compare major, minor and patch numerically. A version with a prerelease tag sorts before the same version without one. Prerelease tags compare by dot-separated identifiers: numeric identifiers numerically, other identifiers as text, numeric identifiers before text ones, and a shorter list first when all shared identifiers are equal (Semantic Versioning 2.0.0, rule 11). Parsing and description must not change.",
+  "timeout_seconds": 600
+}

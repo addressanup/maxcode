@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "main-actor-loader",
+  "title": "Loader calls the main-actor view model unsafely",
+  "category": "concurrency",
+  "toolchain": "swiftpm",
+  "instruction": "The package does not build in Swift 6 mode: ProfileLoader.load(into:) calls the main-actor ProfileViewModel from a nonisolated context. Fix it without removing @MainActor from ProfileViewModel and without nonisolated(unsafe) or @preconcurrency. While loading, the model's isLoading is true. After load(into:) returns, displayName is the fetched name with surrounding whitespace removed and isLoading is false. If fetching throws, load(into:) throws the same error, displayName is unchanged and isLoading is false.",
+  "timeout_seconds": 600
+}

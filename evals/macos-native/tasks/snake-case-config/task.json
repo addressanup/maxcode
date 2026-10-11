@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "snake-case-config",
+  "title": "Config loader cannot read snake_case files",
+  "category": "logic",
+  "toolchain": "swiftpm",
+  "instruction": "ConfigLoader.load(_:) cannot read our config files. They use snake_case keys: `host_name`, `port_number`, `use_tls` and `retry_limit`. `retry_limit` is optional and defaults to 3; the other keys are required, and a missing required key must still throw. Make load(_:) decode such files into ServerConfig without renaming ServerConfig's public properties.",
+  "timeout_seconds": 600
+}

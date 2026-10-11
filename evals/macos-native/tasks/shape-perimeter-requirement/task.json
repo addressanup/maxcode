@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "shape-perimeter-requirement",
+  "title": "Package stopped building after a protocol change",
+  "category": "build",
+  "toolchain": "swiftpm",
+  "instruction": "The package no longer builds since the Shape protocol gained a `perimeter` requirement. Implement perimeter for Circle (2πr) and Rectangle (2 × (width + height)) so the package builds and totalPerimeter(_:) works. Keep the requirement in the protocol.",
+  "timeout_seconds": 600
+}

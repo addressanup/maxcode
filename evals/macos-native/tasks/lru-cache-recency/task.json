@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "lru-cache-recency",
+  "title": "LRU cache evicts the wrong entry",
+  "category": "logic",
+  "toolchain": "swiftpm",
+  "instruction": "LRUCache evicts the wrong entry. When the cache is full, adding a new key must evict the least recently used key. Reading a key with value(for:) and setting a value for an existing key both count as a use. Capacity and count behavior must not change.",
+  "timeout_seconds": 600
+}

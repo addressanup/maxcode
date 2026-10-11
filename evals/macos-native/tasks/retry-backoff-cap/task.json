@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "retry-backoff-cap",
+  "title": "Retry delays are off by one and uncapped",
+  "category": "logic",
+  "toolchain": "swiftpm",
+  "instruction": "RetryPolicy.delay(beforeRetry:) returns the wrong waits. Retry 1 must wait exactly baseDelay, and each later retry multiplies the previous wait by multiplier, never exceeding maximumDelay. Attempts below 1 or above maximumAttempts return nil. For example, base 0.5, multiplier 2, maximum 3 and 5 attempts gives 0.5, 1, 2, 3 and 3, then nil.",
+  "timeout_seconds": 600
+}

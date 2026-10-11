@@ -99,11 +99,12 @@ Python and multi-language instances created after 31 July 2026, later than
 both models' cutoffs; any shortfall comes from SWE-bench Verified, flagged as
 possibly memorized and reported separately. Terminal tasks are a fixed random
 sample of [Terminal-Bench 2.1](https://github.com/harbor-framework/terminal-bench-2-1)'s
-89 tasks. The Mac tasks are maxcode-authored Swift/Xcode build-and-fix tasks
-with hidden checks, run on the native profile; no public benchmark covers the
-native-tool requirement. The list of task IDs and dataset digests is frozen
-before the pilot. Each task's reference solution must pass first; failures are
-dropped and recorded, never swapped after results.
+89 tasks. The [Mac tasks](../../../evals/macos-native/README.md) are
+maxcode-authored Swift/Xcode build-and-fix tasks with hidden checks, run on the
+native profile; no public benchmark covers the native-tool requirement. The
+list of task IDs and dataset digests is frozen before the pilot. Each task's
+reference solution must pass first; failures are dropped and recorded, never
+swapped after results.
 
 **Integrity.** Agents get no web access; the network allows only the model
 provider. Repository histories contain nothing after the base commit, closing

@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "grapheme-truncation",
+  "title": "Truncation breaks emoji and accented letters",
+  "category": "logic",
+  "toolchain": "swiftpm",
+  "instruction": "TextTruncation.truncate(_:limit:) damages text with emoji and accented letters and counts its length wrong. It must count user-perceived characters (Swift `Character`s). Return the text unchanged when it has at most `limit` characters; otherwise return the first `limit - 1` characters followed by \"…\", so the result has exactly `limit` characters. Never split an emoji or a letter with combining accents. When `limit` is 0 or less, return an empty string.",
+  "timeout_seconds": 600
+}

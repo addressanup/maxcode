@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "generic-mean-constraints",
+  "title": "Generic mean function does not compile",
+  "category": "build",
+  "toolchain": "swiftpm",
+  "instruction": "Statistics.mean(_:) does not compile. It must accept arrays of any integer type (such as [Int] and [UInt8]) and any floating-point type (such as [Double] and [Float]), return nil for an empty array, and otherwise return the arithmetic mean as a Double. Summing large integers must not overflow: the mean of [Int.max, Int.max] is Double(Int.max).",
+  "timeout_seconds": 600
+}

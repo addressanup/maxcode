@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "throwing-sum-propagation",
+  "title": "Number file sum does not compile",
+  "category": "build",
+  "toolchain": "swiftpm",
+  "instruction": "NumberFile.sum(_:) does not compile because parseNumber(_:line:) can throw. Make sum(_:) a throwing function that passes the ParseError through unchanged, so a bad number on line 3 throws ParseError.invalidNumber(line: 3). Line numbers start at 1 and count blank lines. Valid input still returns the sum, and blank lines are still skipped.",
+  "timeout_seconds": 600
+}

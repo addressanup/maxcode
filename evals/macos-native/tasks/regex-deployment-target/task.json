@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "id": "regex-deployment-target",
+  "title": "Regex parser fails to build for older macOS",
+  "category": "manifest",
+  "toolchain": "swiftpm",
+  "instruction": "The package fails to build with \"'Regex' is only available in macOS 13.0 or newer\". We support only macOS 14 and later, so raise the package's minimum macOS version rather than removing the regex. LogParser.parse(_:) must then turn a line such as \"[ERROR] Disk full\" into the level ERROR and the message \"Disk full\", and return nil for lines that do not start with an uppercase level in square brackets followed by a space and a message.",
+  "timeout_seconds": 600
+}

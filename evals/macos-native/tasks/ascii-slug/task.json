@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "ascii-slug",
+  "title": "Slugs keep accents and punctuation",
+  "category": "logic",
+  "toolchain": "xcodebuild",
+  "scheme": "SlugKit",
+  "instruction": "Slug.make(_:) produces slugs with accents and punctuation. A slug may contain only lowercase ASCII letters a-z, digits 0-9 and single hyphens, with no hyphen at the start or end. Remove accents from Latin letters, so \"Crème Brûlée\" becomes \"creme-brulee\", treat every run of other characters as one separator, and return an empty string when nothing is left. We build this package with Xcode.",
+  "timeout_seconds": 900
+}

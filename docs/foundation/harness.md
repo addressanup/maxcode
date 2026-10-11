@@ -5,7 +5,9 @@ canonical snapshot/blob persistence; `harness_runtime` owns diagnostic CLI,
 queue, supervision, process tracking and Git workspaces. Each package includes
 its JSON Schema. `tests/` uses unittest with real temporary databases/processes;
 `examples/` contains a deterministic persistence demo; `schemas/examples/`
-contains canonical fixtures. Product contracts and handoffs live in `docs/`.
+contains canonical fixtures; `evals/macos-native/` holds the
+[native Mac evaluation tasks](../../evals/macos-native/README.md). Product
+contracts and handoffs live in `docs/`.
 
 Run the same commands as [CI](../../.github/workflows/tests.yml):
 
@@ -34,6 +36,13 @@ inside the container. Reproduce from the repository root:
 ```sh
 docker build -f Dockerfile.tests -t maxcode-foundation-tests:local .
 docker run --rm --init maxcode-foundation-tests:local
+```
+
+The default suite checks the evaluation tasks' structure on both platforms.
+Grading every task with Swift and Xcode is a native Mac opt-in:
+
+```sh
+MAXCODE_MAC_EVAL_ORACLE=1 .venv/bin/python -m unittest discover -s tests -p test_eval_tasks.py -v
 ```
 
 CI installs a wheel on Linux and macOS with Python 3.11 and runs the checks plus
