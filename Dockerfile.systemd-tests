@@ -12,12 +12,12 @@ RUN useradd --create-home --uid 10001 maxcode \
     && mkdir -p /var/lib/systemd/linger && touch /var/lib/systemd/linger/maxcode
 # A `docker exec` process during boot sits in the container's root control group
 # and stops systemd from enabling controllers. Once the user manager is up, a
-# process named maxcode-user-manager-ready appears in `docker top`, so callers
-# can wait without `docker exec`.
-RUN ln -s /usr/bin/sleep /usr/local/bin/maxcode-user-manager-ready \
-    && printf '%s\n' '[Unit]' 'Description=Show that the maxcode test user manager is ready' \
+# process with the argument maxcode-user-manager-ready appears in `docker top`,
+# so callers can wait without `docker exec`. (Ubuntu 26.04's `sleep` refuses to
+# run under another name, so the marker is a shell argument.)
+RUN printf '%s\n' '[Unit]' 'Description=Show that the maxcode test user manager is ready' \
        'Requires=user@10001.service' 'After=user@10001.service' '' '[Service]' \
-       'ExecStart=/usr/local/bin/maxcode-user-manager-ready infinity' '' \
+       "ExecStart=/bin/sh -c 'while :; do sleep 3600; done' maxcode-user-manager-ready" '' \
        '[Install]' 'WantedBy=multi-user.target' > /etc/systemd/system/maxcode-ready.service \
     && systemctl enable maxcode-ready.service
 WORKDIR /work
