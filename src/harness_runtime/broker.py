@@ -11,9 +11,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
 
-from harness_state import Conflict
+from harness_state import Conflict, StorageError
 from .control import child_environment
-from .linux_limits import SCOPE_TIMEOUT_SECONDS, LimitGate
+from .linux_limits import SCOPE_TIMEOUT_SECONDS, LimitGate, LimitUnavailable
 from .processes import ProcessStopped, run_process, signal_child
 from .store import ACTIVE
 from .systemd_units import SupervisorUnitsUnavailable
@@ -192,7 +192,7 @@ class CounterBroker(_ProcessBroker):
             try:
                 self._gate = LimitGate(self._owner.store.database.path.parent, self._run_id, self._limits,
                                        argv, environment)
-            except SupervisorUnitsUnavailable:
+            except (SupervisorUnitsUnavailable, LimitUnavailable, StorageError):
                 raise ProcessStopped("resource_limit_unavailable") from None
             argv, environment = tuple(self._gate.argv), self._gate.environment
             timeout += SCOPE_TIMEOUT_SECONDS

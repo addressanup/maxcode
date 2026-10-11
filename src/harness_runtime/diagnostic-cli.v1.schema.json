@@ -236,7 +236,7 @@
                   "type": "object",
                   "properties": {
                     "supported": {
-                      "const": false
+                      "type": "boolean"
                     },
                     "unit": {
                       "const": "milliseconds"
@@ -1270,7 +1270,8 @@
                 6,
                 7,
                 8,
-                9
+                9,
+                10
               ]
             },
             "state_directory": {

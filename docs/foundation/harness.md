@@ -61,7 +61,7 @@ docker run -d --rm --name maxcode-systemd-tests --privileged --cgroupns=private 
 until docker top maxcode-systemd-tests | grep -q maxcode-user-manager-ready; do sleep 0.5; done
 docker exec -u maxcode -w /work/tests -e MAXCODE_SYSTEMD_UNITS=1 maxcode-systemd-tests \
   /opt/maxcode/bin/python -m unittest -v test_systemd_units test_systemd_platform \
-  test_linux_limits test_linux_limits_platform
+  test_linux_limits test_cpu_watch test_linux_limits_platform
 docker stop maxcode-systemd-tests
 ```
 

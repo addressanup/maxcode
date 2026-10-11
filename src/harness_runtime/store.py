@@ -24,7 +24,7 @@ from .terminal_state import Terminals, new_terminal, settle_terminal, terminal_c
 ACTIVE = frozenset(("starting", "running", "stopping"))
 TERMINAL = frozenset(("finished", "failed", "cancelled", "interrupted"))
 PROCESS_FINAL = frozenset(("exited", "not_started", "unknown"))
-RUNTIME_FORMAT = 9
+RUNTIME_FORMAT = 10
 SESSION_COLUMN = "session_id TEXT REFERENCES sessions(session_id) DEFERRABLE INITIALLY DEFERRED"
 SESSION_DDL = (
     "CREATE UNIQUE INDEX runtime_session_identity ON runtime_tasks (session_id)",
@@ -48,7 +48,7 @@ QUEUE_DDL = (
 )
 DDL = (
     "CREATE TABLE runtime_format (version INTEGER NOT NULL)",
-    "INSERT INTO runtime_format VALUES (9)",
+    "INSERT INTO runtime_format VALUES (10)",
     """CREATE TABLE runtime_tasks (
         task_id TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE,
         launch_id TEXT NOT NULL UNIQUE, config TEXT NOT NULL,
@@ -156,6 +156,10 @@ class TaskStore:
                     # Old code would launch a limited run without its limits.
                     db.execute("ALTER TABLE runtime_tasks ADD COLUMN resource_limits TEXT")
                     db.execute("UPDATE runtime_format SET version = 9")
+                    versions = [9]
+                if versions == [9]:
+                    # Format-9 code would run a stored CPU budget without enforcing it.
+                    db.execute("UPDATE runtime_format SET version = 10")
                 elif versions != [RUNTIME_FORMAT]:
                     raise IncompatibleStore("Unsupported diagnostic runtime format")
 

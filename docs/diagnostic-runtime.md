@@ -256,12 +256,13 @@ records the exact supported boundary.
 ## Mandatory resource requests
 
 `run --require-limits JSON` declares mandatory limits for the requested run.
-On Linux, the counter fixture can be limited by `memory_bytes` and `processes`
-when the systemd user manager is reachable and its control group has the
-`memory` and `pids` controllers. Every other request returns exit 8 with
-`resource_limit_unavailable`: `cpu_time_ms` and `disk_bytes` everywhere, any
-control for the terminal fixture, and any control on macOS or on hosts without
-that manager. Rejection happens before opening state, resolving an old receipt,
+On Linux, the counter fixture can be limited by `memory_bytes`, `processes`
+and `cpu_time_ms` when the systemd user manager is reachable and its control
+group has the `memory` and `pids` controllers; `cpu_time_ms` also needs the
+kernel's `cgroup.kill` file (Linux 5.14 or later). Every other request returns
+exit 8 with `resource_limit_unavailable`: `disk_bytes` everywhere, any control
+for the terminal fixture, and any control on macOS or on hosts without that
+manager. Rejection happens before opening state, resolving an old receipt,
 creating a task, probing the PTY/process scope, preparing Git or starting a
 supervisor, for `--enqueue` as well as immediate dispatch.
 
@@ -270,7 +271,8 @@ harness run --fixture counter --idempotency-key limited-demo --require-limits '{
 ```
 
 On a supported Linux host this example runs the counter with a 256 MiB memory
-limit and an 8-task limit; elsewhere it is rejected and starts no work. Every
+limit and an 8-task limit; elsewhere it is rejected and starts no work. Add
+`"cpu_time_ms": 2000` to stop the run after two seconds of CPU time. Every
 supplied control is mandatory. There is no automatic retry with fewer controls.
 
 | Key | Unit | Requested scope |
@@ -296,7 +298,7 @@ the keyword was omitted; explicit JSON `null` is invalid.
 Rejection creates no receipt and reserves no idempotency key. A caller that
 deliberately removes the requirements makes an unrestricted submission.
 
-Admitted limits are stored with the task (runtime format 9), shown as the
+Admitted limits are stored with the task (runtime format 10), shown as the
 snapshot's `resource_limits` object and included in the idempotency
 fingerprint, so a retry with different limits conflicts.
 
@@ -316,12 +318,21 @@ supervisor is lost; a supervisor lost before the check finishes leaves the
 fixture unstarted. Workspace preparation commands are not limited. See the
 [change brief](artifacts/changes/linux-resource-limits.md).
 
+A CPU budget adds a watcher: a small systemd user service per run that reads
+the scope's total CPU time every 50 ms and, at the budget, kills every process
+in the scope through `cgroup.kill`. The fixture starts only after the watcher
+is ready. The live supervisor makes the same check as a backup, and systemd
+restarts a crashed watcher, so the budget holds if the supervisor is lost. The
+run then fails with `cpu_time_limit_exceeded`. Checks run every 50 ms, so a run
+using N CPUs can pass its budget by about N × 50 ms before it is stopped. See
+the [CPU limit brief](artifacts/changes/linux-cpu-limit.md).
+
 `doctor` includes `resource_limits` with `schema_version=2`,
 `profile=trusted_diagnostic` and four control entries. Each has `supported`, its
 `unit` and `requested_scope`, a `reason_code` when unsupported, the `mechanism`
 when supported and the `fixtures` it applies to. The response schema still
 accepts the earlier version-1 report. The `resource_limits` capability boolean
-stays false until all four controls are enforced. Queue concurrency, output
+stays false until all four controls, including `disk_bytes`, are enforced. Queue concurrency, output
 retention and the finite fixture do not supply limits, and inherited host
 restrictions are not adopted as runtime guarantees. The
 [first F5 slice](artifacts/changes/resource-admission-contract.md) defined this

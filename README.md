@@ -91,9 +91,9 @@ Commands return one JSON response. `attach` returns retained events and base64 o
 
 `run --require-limits '{"memory_bytes":268435456,"processes":8}'` requests
 mandatory resource controls. On Linux with a systemd user manager, the counter
-fixture runs inside those memory and process limits, checked before it starts.
-CPU-time and disk limits, the terminal fixture and macOS still return exit 8
-before creating a task. `doctor` reports each control's status. See the
+fixture runs inside those memory and process limits, checked before it starts;
+`cpu_time_ms` adds a watcher that stops it at its CPU-time budget. Disk limits,
+the terminal fixture and macOS still return exit 8 before creating a task. `doctor` reports each control's status. See the
 [resource request contract](docs/diagnostic-runtime.md#mandatory-resource-requests)
 for all four keys, validation and retry behavior.
 

@@ -25,16 +25,16 @@ from session_assertions import assert_session_history
 
 
 CONTROLS = ("cpu_time_ms", "memory_bytes", "disk_bytes", "processes")
-ENFORCED = ("memory_bytes", "processes")
-BACKEND = "harness_runtime.resource_limits.linux_limits.backend_status"
+ENFORCED = ("memory_bytes", "processes", "cpu_time_ms")
+BACKEND = "harness_runtime.resource_limits.linux_limits.enforceable"
 
 
 def no_backend():
-    return patch(BACKEND, return_value=(False, "systemd_user_manager_unavailable"))
+    return patch(BACKEND, return_value=dict.fromkeys(ENFORCED, "systemd_user_manager_unavailable"))
 
 
-def backend():
-    return patch(BACKEND, return_value=(True, None))
+def backend(**reasons):
+    return patch(BACKEND, return_value=dict(dict.fromkeys(ENFORCED), **reasons))
 
 
 def schema_validator():
@@ -92,16 +92,15 @@ class ResourceLimitContractTests(unittest.TestCase):
         self.assertNotIn("987654321", str(caught.exception))
         self.assertIn(", ".join(sorted(CONTROLS)), str(caught.exception))
 
-    def test_a_backend_enforces_only_memory_and_processes_for_the_counter(self):
+    def test_a_backend_enforces_memory_processes_and_cpu_time_for_the_counter(self):
         with backend():
-            request = {"memory_bytes": 64 << 20, "processes": 16}
+            request = {"memory_bytes": 64 << 20, "processes": 16, "cpu_time_ms": 1500}
             self.assertEqual(require_limits(request), request)
             self.assertEqual(require_limits(request, fixture="counter"), request)
-            for name in ("cpu_time_ms", "disk_bytes"):
-                with self.subTest(name=name), self.assertRaises(ResourceLimitUnavailable) as caught:
-                    require_limits(dict(request, **{name: 5}))
-                self.assertIn(name, str(caught.exception))
-                self.assertNotIn("memory_bytes", str(caught.exception))
+            with self.assertRaises(ResourceLimitUnavailable) as caught:
+                require_limits(dict(request, disk_bytes=5))
+            self.assertIn("disk_bytes", str(caught.exception))
+            self.assertNotIn("memory_bytes", str(caught.exception))
             for fixture in ("terminal", None):
                 with self.subTest(fixture=fixture), self.assertRaises(ResourceLimitUnavailable):
                     require_limits({"processes": 4}, fixture=fixture)
@@ -112,8 +111,19 @@ class ResourceLimitContractTests(unittest.TestCase):
             self.assertEqual(control["fixtures"], ["counter"] if name in ENFORCED else [])
             self.assertEqual(control["reason_code"] is None, name in ENFORCED)
             self.assertEqual(control["mechanism"] is None, name not in ENFORCED)
-        self.assertEqual(report["controls"]["cpu_time_ms"]["reason_code"], "cpu_time_enforcement_unavailable")
         self.assertEqual(report["controls"]["disk_bytes"]["reason_code"], "disk_enforcement_unavailable")
+
+    def test_cpu_time_needs_cgroup_kill(self):
+        with backend(cpu_time_ms="cgroup_kill_unavailable"):
+            self.assertEqual(require_limits({"memory_bytes": 1 << 26}), {"memory_bytes": 1 << 26})
+            with self.assertRaises(ResourceLimitUnavailable) as caught:
+                require_limits({"memory_bytes": 1 << 26, "cpu_time_ms": 10})
+            report = capability()
+        self.assertIn("cpu_time_ms", str(caught.exception))
+        self.assertNotIn("memory_bytes", str(caught.exception))
+        self.assertEqual(report["controls"]["cpu_time_ms"]["reason_code"], "cgroup_kill_unavailable")
+        self.assertFalse(report["controls"]["cpu_time_ms"]["supported"])
+        self.assertTrue(report["controls"]["memory_bytes"]["supported"])
 
 
 class ResourceLimitStoreTests(unittest.TestCase):
@@ -288,11 +298,11 @@ class ResourceLimitCliTests(unittest.TestCase):
     def test_rejection_preserves_current_legacy_and_future_databases(self):
         runtime = Runtime(self.directory)
         receipt = runtime.store.submit(fixture_config(), idempotency_key="existing")
-        for version in (9, 8, 7, 999):
+        for version in (10, 9, 8, 7, 999):
             with runtime.store.database._transaction(write=True) as db:
                 db.execute("UPDATE runtime_format SET version = ?", (version,))
             before = {path.name: path.read_bytes() for path in self.directory.iterdir()}
-            for raw, code in (('{"cpu_time_ms":1}', 8), ('{"disk_bytes":0}', 2)):
+            for raw, code in (('{"disk_bytes":1}', 8), ('{"disk_bytes":0}', 2)):
                 actual, response = self.cli("run", "--fixture", "counter", "--idempotency-key", "existing",
                                              "--require-limits", raw)
                 self.assertEqual(actual, code)
@@ -314,7 +324,7 @@ class ResourceLimitCliTests(unittest.TestCase):
         store = Runtime(self.directory).store
         with store.database._transaction() as db:
             before = list(db.iterdump())
-        code, response = self.cli(*args, "--require-limits", '{"cpu_time_ms":1}')
+        code, response = self.cli(*args, "--require-limits", '{"disk_bytes":1}')
         self.assertEqual(code, 8)
         self.assertIsNone(response["result"])
         with store.database._transaction() as db:

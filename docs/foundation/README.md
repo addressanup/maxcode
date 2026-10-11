@@ -72,7 +72,8 @@ proposes how A1 stores keys and ChatGPT sign-in. The first F5 build lets the
 Linux queue service start supervisors as
 [systemd user units](../artifacts/changes/systemd-supervisor-units.md); the
 second enforces [memory and process limits](../artifacts/changes/linux-resource-limits.md)
-for the counter fixture on Linux. F5 remains open.
+for the counter fixture on Linux, and the third adds a
+[CPU-time budget](../artifacts/changes/linux-cpu-limit.md). F5 remains open.
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
 

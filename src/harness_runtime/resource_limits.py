@@ -1,10 +1,10 @@
 """Mandatory resource requests for the trusted diagnostic execution profile.
 
-Linux enforces memory and process limits for the counter fixture through a
-gated systemd user scope when the user manager has both controllers. Every
-other control, fixture and host rejects nonempty requests before effects.
-Availability of an OS API or an inherited process limit never makes a control
-supported.
+Linux enforces memory, process and CPU-time limits for the counter fixture
+through a gated systemd user scope when the user manager has the required
+controllers. Every other control, fixture and host rejects nonempty requests
+before effects. Availability of an OS API or an inherited process limit never
+makes a control supported.
 """
 
 import json
@@ -21,8 +21,8 @@ _CONTROLS = {
     "disk_bytes": ("bytes", "run_owned_storage"),
     "processes": ("count", "run_process_tree"),
 }
-_MECHANISMS = {"memory_bytes": "cgroup_memory_max_without_swap", "processes": "cgroup_pids_max_counting_threads"}
-_UNAVAILABLE = {"cpu_time_ms": "cpu_time_enforcement_unavailable", "disk_bytes": "disk_enforcement_unavailable"}
+_MECHANISMS = {"memory_bytes": "cgroup_memory_max_without_swap", "processes": "cgroup_pids_max_counting_threads",
+               "cpu_time_ms": "cgroup_cpu_usage_watcher_and_kill"}
 LIMITED_FIXTURES = ("counter",)
 
 
@@ -59,9 +59,8 @@ def parse_required_limits(raw):
 
 
 def supported_controls():
-    """Controls this host enforces, and why the others are unavailable."""
-    available, reason = linux_limits.backend_status()
-    return (set(_MECHANISMS) if available else set()), reason
+    """Each control mapped to None when this host enforces it, else a reason."""
+    return dict(linux_limits.enforceable(), disk_bytes="disk_enforcement_unavailable")
 
 
 def require_limits(value, fixture="counter"):
@@ -70,8 +69,8 @@ def require_limits(value, fixture="counter"):
     limits = validate_required_limits({} if value is None else value)
     if not limits:
         return None
-    supported = supported_controls()[0] if fixture in LIMITED_FIXTURES else set()
-    missing = sorted(set(limits) - supported)
+    reasons = supported_controls() if fixture in LIMITED_FIXTURES else {}
+    missing = sorted(name for name in limits if reasons.get(name, "fixture_unsupported") is not None)
     if missing:
         raise ResourceLimitUnavailable(
             "Mandatory resource controls are unavailable in the trusted diagnostic profile: %s. "
@@ -80,12 +79,12 @@ def require_limits(value, fixture="counter"):
 
 
 def capability():
-    supported, reason = supported_controls()
+    reasons = supported_controls()
     controls = {}
     for name, (unit, scope) in _CONTROLS.items():
-        enforced = name in supported
+        enforced = reasons[name] is None
         controls[name] = {"supported": enforced, "unit": unit, "requested_scope": scope,
-                          "reason_code": None if enforced else _UNAVAILABLE.get(name, reason),
+                          "reason_code": reasons[name],
                           "mechanism": _MECHANISMS[name] if enforced else None,
                           "fixtures": list(LIMITED_FIXTURES) if enforced else []}
     return {"schema_version": 2, "profile": "trusted_diagnostic", "controls": controls}
