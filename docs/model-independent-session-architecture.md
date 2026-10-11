@@ -2,7 +2,7 @@
 
 The runtime owns each run session, execution loop, tools, and durable state. Each LLM invocation receives an explicitly constructed request and returns proposed content or actions. Replacing the model changes the model profile and its adapters while preserving the task and its runtime-owned resources.
 
-This is the normative architecture contract for A4, D4, D5, E4, H4, K1, K3, K4, M3, M4, S2, and T4 under the language rules in the [CLI specification](cli-coding-harness.md). It specifies proposed behavior, not completed implementation. Examples, source explanations, and implementation-status statements are informative. The [snapshot schema](../src/harness_state/session-state.v1.schema.json) and [example](../schemas/examples/session-state.v1.json) define its serialization shape. A [local persistence foundation](../README.md) implements snapshot storage and a subset of validation. Supervisor-local brokers bind the [counter](artifacts/changes/fixed-counter-broker.md) and [Git preparation](artifacts/changes/workspace-git-broker.md) root processes to their live owner. Provider adapters, a general resource broker/recovery service, context distillation, and the switch coordinator remain unimplemented.
+This is the normative architecture contract for A4, D4, D5, E4, H4, K1, K2, K3, K4, M3, M4, S2, and T4 under the language rules in the [CLI specification](cli-coding-harness.md). It specifies proposed behavior, not completed implementation. Examples, source explanations, and implementation-status statements are informative. The [snapshot schema](../src/harness_state/session-state.v1.schema.json) and [example](../schemas/examples/session-state.v1.json) define its serialization shape. A [local persistence foundation](../README.md) implements snapshot storage and a subset of validation. Supervisor-local brokers bind the [counter](artifacts/changes/fixed-counter-broker.md) and [Git preparation](artifacts/changes/workspace-git-broker.md) root processes to their live owner. Provider adapters, a general resource broker/recovery service, context management and distillation, the working plan, and the switch coordinator remain unimplemented.
 
 The example shows a committed switch from epoch 3 to epoch 4 while two earlier tool operations remain owned by their original workers. Its [content-blob fixture](../schemas/examples/session-state.v1.artifacts.json) supplies the exact referenced bytes for integrity checks. Its preparation manifest is explicitly not dispatch-ready: payload digest, final counting method, and usage reservation remain null while tool results are pending. Resource and provider identities are fictional; the example does not establish a live run session or a tested recovery codec.
 
@@ -83,12 +83,12 @@ The model is stateless from the harness's perspective. Inference can be nondeter
 |---|---|
 | Session state manager | Versioned snapshots, atomic mutations, ordered events, operation identity, and model epochs. |
 | Content-blob store | Immutable message bodies, tool arguments and results, checkpoint descriptors, and summary bodies with integrity digests. The v1 API calls these `Artifact` objects. |
-| Context projector | Select permitted material and construct a bounded model view; exclude control secrets and private structural metadata. |
+| Context projector | Select permitted material and construct a bounded model view; exclude control secrets and private structural metadata. Elide eligible completed tool-result bodies before requesting distillation, and project the current working plan. |
 | Distillation middleware | Produce and validate a derived working summary with source coverage and exact required-fact references. |
 | Outbound adapter | Render the target model's request format, tool definitions, message roles, and token budget. |
 | Inbound adapter | Assemble and validate responses, correlate tool proposals, reject obsolete output, and report usage. |
 | Resource broker | Own live file, process, PTY, and external-session resources independently of inference calls. |
-| Execution loop | Admit proposals through policy, perform state transitions, and decide whether another inference call is allowed. |
+| Execution loop | Admit proposals through policy, perform state transitions, and decide whether another inference call is allowed. Return tool failures and rejected proposals to the model as observations; stop streaks of identical failing proposals. |
 
 ## Linux and macOS execution boundary
 
@@ -212,13 +212,27 @@ Outbound means runtime to provider. Inbound means provider to runtime. Both boun
 
 An outbound adapter consumes a canonical projection and a pinned model profile. Its profile records provider API and model versions, instruction-role mapping, prompt-template revision, tool argument and result mapping, supported content types, stop behavior, context and output limits, counting method, and any provider-scoped continuation requirements.
 
+The profile also pins an evaluated harness configuration for its model: the
+action interface (structured workspace tools, a shell tool, or both), the
+working-plan setting, and the context-policy thresholds. Each choice cites a
+recorded evaluation for that model on matched tasks of the intended class. A
+controlled study found that these choices depend on the model and task type:
+structured tools raised a weaker model's success, while a shell-capable model
+worked effectively with a shell only at substantially lower cost, most clearly
+on shell-centric tasks
+([evidence brief](artifacts/changes/harness-design-evidence.md)). A
+configuration evaluated for one model is therefore not inherited by another.
+Any interface with a general shell tool is subject to the managed-edit limit in
+the CLI specification's Contract (F2, H2, I1); a shell-only interface has no
+managed edit path.
+
 The adapter cannot promote repository content, tool output, or generated summaries into system or developer instructions. Explicitly adopted project guidance remains at user priority. If the target cannot represent the required distinction, capability negotiation rejects that model profile. A compatibility mapping can use an explicitly tested encoding, but it cannot claim identical behavior merely because the target accepts the request.
 
 Message formatting is model-specific. Hugging Face documents different chat control tokens and templates even for related models. Claude's Messages API uses a separate top-level system field, rather than a system role inside its messages list. These are examples of the differences the adapters handle. [Hugging Face chat templates](https://huggingface.co/docs/transformers/chat_templating), [Claude Messages API](https://platform.claude.com/docs/en/api/messages/create).
 
 Prompt sensitivities are addressed through versioned templates and compatibility fixtures, not an assertion that every preference or behavioral difference is knowable. For local models, pin the tokenizer and template revisions. For hosted models, use an authoritative counting endpoint when available; otherwise declare the estimate and safety margin. Count the rendered request, tool schemas, wrappers, multimodal inputs, and reserved output. Reject or safely reduce optional context when the budget does not fit; never truncate policy or unresolved operations silently.
 
-The inbound adapter buffers partial tool arguments until the response unit is complete and schema-valid. It normalizes content and stop reasons, stores native tool-ID mappings scoped to the invocation, and proposes canonical operations. The runtime assigns operation identity and rechecks policy before dispatch. Incomplete, malformed, unauthorized, or obsolete model output cannot execute a tool.
+The inbound adapter buffers partial tool arguments until the response unit is complete and schema-valid. It normalizes content and stop reasons, stores native tool-ID mappings scoped to the invocation, and proposes canonical operations. The runtime assigns operation identity and rechecks policy before dispatch. Incomplete, malformed, unauthorized, or obsolete model output cannot execute a tool. A complete current-epoch proposal that names a tool outside the profile's interface, or whose arguments fail validation, is recorded as rejected and answered with a recoverable error result: the available tools for an unknown name, or the validation failure for invalid arguments. It does not end the run by itself; obsolete output stays fenced.
 
 Some provider protocols require opaque or signed continuation blocks to be returned unchanged. Preserve such blocks for their declared native continuation path; do not translate or relabel them as another provider's reasoning. If an unfinished protocol turn cannot be represented safely for the target, finish it at the original boundary or block the switch. [Claude continuation block contract](https://platform.claude.com/docs/en/api/messages/create).
 
@@ -241,9 +255,63 @@ Each resource declares one recovery class: `retained_by_owner`, `reopen_with_val
 
 Existing tool completions are accepted using operation identity and worker ownership, even when their originating model epoch is old. They are different from late inference proposals, which are fenced. New proposals cannot acquire an already-owned conflicting resource or reuse an already consumed approval. Unknown external effects still require reconciliation. Stable IDs deduplicate a known operation; they do not solve semantic deduplication of every newly worded shell command.
 
+## Staged context management
+
+Context management keeps a run going when its history outgrows the target
+window. In a controlled study of four models, runs without it lost an average
+of 78.7% of SWE-Bench Verified tasks to window overflow at a 32k budget; every
+managed policy lost none. Applying rule-based elision before LLM
+summarization matched the other policies' success at the lowest mean cost for
+every window size tested
+([evidence brief](artifacts/changes/harness-design-evidence.md)). The built-in
+agent therefore reduces each projection in two stages. Neither stage changes or
+deletes stored records.
+
+1. **Elision.** When the rendered request reaches the profile's soft
+   threshold, the projector replaces eligible tool-result bodies in the middle
+   region with deterministic stubs.
+2. **Distillation.** If the request still reaches the hard threshold, the
+   oldest middle-region records are covered by a validated summary as
+   described in the next section.
+
+The protected regions are the protected instructions, the task request,
+adopted guidance, the current facts the projector must include (policy,
+contract, approvals, and pending or uncertain operations and resources), and a
+recent window of at least the last two complete model turns. Neither stage
+removes them. The middle region is everything else.
+
+Elision applies only to a bulky result body of a `succeeded` or `failed`
+operation in the middle region; the profile pins the size that counts as
+bulky. A stub keeps the operation ID, tool name, outcome, removed size, and a
+reference to the retained source, and tells the model to re-read or re-run if
+it needs the content again. A failed result's stub also keeps a bounded
+excerpt of its error, so an unresolved failure stays visible (K2). The stub
+text belongs to the profile's pinned prompt-template revision. Elision writes
+no prose and so needs no summary validation; the projection manifest records
+each elided record, so the request stays reconstructible (A4).
+
+The source bytes stay in the content-blob store under the retention contract.
+The first release gives the model no tool for retrieving elided content. In
+the same study, such a recall tool was never called in 36 of 64 settings that
+offered it and did not improve success over elision alone. Re-reading a file
+or re-running a command remains the recovery path.
+
+Thresholds and the recent-window size belong to each model profile's evaluated
+harness configuration. The study used soft and hard thresholds of 0.60 and
+0.85 of the usable window, budgeted the recent window at 0.30 with at least two
+turns, and truncated single results at 24k characters. These are starting
+values for evaluation, not normative constants. A single oversized result is
+truncated in the projection with an explicit marker before either stage; its
+full bytes stay retained. Runs record elision and distillation counts, peak
+projected size relative to the window, and any dispatch blocked because no
+compliant request fits. If no compliant projection fits after both stages,
+dispatch is blocked with an explicit reason; silently truncating policy or
+unresolved operations is never a fallback. A model switch uses the outcomes in
+the switch protocol.
+
 ## Automatic context distillation
 
-Distillation triggers at a configured context threshold or during preparation for a smaller target window. It uses the same provider, data-exposure, deadline, and budget controls as any other inference operation. It is not allowed to bypass limits in order to summarize.
+Distillation is the second context stage. It triggers when a projection still reaches the hard threshold after elision, or during preparation for a smaller target window. It uses the same provider, data-exposure, deadline, and budget controls as any other inference operation. It is not allowed to bypass limits in order to summarize.
 
 A distillation output includes the task objective, applicable constraints, recorded decisions and supporting evidence, relevant artifacts and revisions, unresolved failures, pending work, and pointers to active operations. It summarizes observable records and explicitly recorded rationales; it does not reconstruct a model's hidden reasoning.
 
@@ -255,7 +323,38 @@ Summary validation checks its creation-time sources, coverage, fact references, 
 
 Source history is retained according to the configured retention policy and pinned while required for a live recovery or summary validation. Distillation alone does not delete source records. Explicit deletion or privacy-driven retention removal invalidates any dependent summary or recovery claim as appropriate; a summary cannot be presented as recoverable evidence for deleted sources.
 
-Refresh from source records rather than repeatedly compressing only the previous prose summary. A dispatch-ready manifest records summary coverage, selected message IDs, deliberate source excerpts, task-event delta range, current exact fact references, target model profile, rendered-payload digest, counting method and outcome, and usage reservation. It prevents accidental double inclusion while permitting explicitly selected supporting excerpts. A preparation manifest can record an intentional tool/approval wait with null dispatch-only fields and `dispatchable=false`. It cannot authorize inference; rendering, counting, reservation, and revalidation are required before dispatch. The example is such a preparation manifest.
+Refresh from source records rather than repeatedly compressing only the previous prose summary. A dispatch-ready manifest records summary coverage, selected message IDs, elided records and their stubs, deliberate source excerpts, task-event delta range, current exact fact references, target model profile, rendered-payload digest, counting method and outcome, and usage reservation. It prevents accidental double inclusion while permitting explicitly selected supporting excerpts. A preparation manifest can record an intentional tool/approval wait with null dispatch-only fields and `dispatchable=false`. It cannot authorize inference; rendering, counting, reservation, and revalidation are required before dispatch. The example is such a preparation manifest.
+
+## Working plan
+
+When a model profile enables planning, the built-in agent keeps a working
+plan: an ordered list of steps, each `pending`, `in_progress`, or `completed`,
+with at most one step in progress. The model replaces the whole list through a
+runtime plan tool, which crosses the same admission and policy gate as any
+other operation. The runtime stores each accepted list as an immutable plan
+version linked to its operation, model epoch, and content digest. It projects
+the current version fresh into each request instead of accumulating copies in
+conversation history; superseded plan-tool results are eligible for elision.
+Until a plan exists, the first request reminds the model to create one; the
+model can skip planning for a single trivial step.
+
+The plan is model-proposed working context with `model_output` trust. It has
+no authority. Marking a step completed does not complete an operation, satisfy
+a check, resolve an approval, or advance task state, and a plan cannot change
+policy or instructions. Because the next request must be reconstructible from
+local records (A4), the plan is runtime-owned state. It survives reconnection,
+distillation, and model switches; an incoming model sees the same plan,
+labeled with the epoch that produced it. Distillation can cite the plan as
+pending work but does not rewrite it. The v1 schema has no plan record; adding
+one is part of the built-in agent's schema work.
+
+In the same study, planning raised the weakest model's SWE-Bench Verified
+success by 11.6 points by keeping runs going long enough to attempt an edit. It
+cut the two strongest models' cost by about 30% with small accuracy changes,
+mostly by removing repeated post-edit verification; its value for the
+intermediate model depended on the task type. The plan is therefore enabled by
+default and recorded in each profile's harness configuration; a profile
+disables it only with evaluation evidence.
 
 ## Model switch protocol
 
@@ -296,11 +395,11 @@ Cancellation and switch commit serialize on the task's control state. If cancell
 |---|---|
 | Stable task, run-session, and live built-in run identity across model replacement. | A bounded planning pause or an unresolved tool wait can occur. |
 | Exact preservation of declared durable records and integrity-checked referenced bytes. | Live resources need retained owners or tested recovery protocols. |
-| Reconstructible context with protected facts and source-linked summaries. | Compression is semantically lossy; different models can make different decisions. |
+| Reconstructible context with protected facts, recorded elision stubs, and source-linked summaries. | Compression is semantically lossy; elided content can require a re-read or re-run, and different models can make different decisions. |
 | One active model epoch per run session whose proposals can be admitted. | A remote obsolete request can continue computing or accrue usage after local cancellation. |
 | No automatic replay of known uncertain operations. | No universal exactly-once guarantee for arbitrary external effects. |
 | Measured reductions in unnecessary prompt duplication. | Incoming models can require fresh context and new tokens; cross-provider caches are not assumed portable. |
 
-AT-23 through AT-28 in the CLI specification cover these contracts. Evidence includes schema and codec round trips, invalid payloads, authority preservation, prompt fixtures for two model profiles, lost and late responses, crash points around swap commit, active resource continuity, expired sessions, summary corruption, smaller context windows, and budget exhaustion.
+AT-23 through AT-28 in the CLI specification cover these contracts. Evidence includes schema and codec round trips, invalid payloads, authority preservation, prompt fixtures for two model profiles, lost and late responses, crash points around swap commit, active resource continuity, expired sessions, summary corruption, smaller context windows, elision under window pressure, working-plan continuity, and budget exhaustion.
 
 Model swapping inside the built-in execution loop is part of the first release. An opaque external-agent session is not automatically an implementation of this contract. External session transfer requires explicit canonical import/export or an equivalent tested boundary; without it, the operation is reported unsupported. The normal external-agent run can still use its declared native capabilities without claiming portable internal state.

@@ -50,6 +50,11 @@ Test-only [launchd lifecycle probes](../artifacts/changes/native-launchd-probes.
 now qualify separate fixed jobs on the recorded native Mac profile with
 explicit opt-in. Actual runtime integration and Linux user-manager qualification
 remain pending.
+On 11 October 2026 the planning-only
+[harness-design evidence update](../artifacts/changes/harness-design-evidence.md)
+refined built-in agent requirements and architecture from an external empirical
+study. Steps 1 and 3 remain complete; no Foundation build, code, schema or
+format changed, and F6 still precedes built-in agent work.
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
 

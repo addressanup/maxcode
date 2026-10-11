@@ -4,7 +4,7 @@ The product is a local-first CLI coding harness. It combines a terminal interfac
 
 Tasks belong to the runtime, not to an open client. Continued execution requires an operational host and supervisor. Host shutdown, suspension, and loss of execution ownership are separate conditions.
 
-**Draft revision 0.7 · 10 October 2026.** This specification describes proposed behavior. Revision 0.7 records the user's logged-in scope for the first installed service. Revision 0.6 made Linux and macOS first-release runtime targets and added the greenfield readiness checkpoint. It supersedes the release scope in the [earlier workspace specification](persistent-agent-workspace.md). A [session persistence foundation](../README.md) is implemented separately. This document does not claim an implemented task lifecycle, passing release tests, adapter feasibility, or formal verification.
+**Draft revision 0.8 · 11 October 2026.** This specification describes proposed behavior. Revision 0.8 applies [external harness-design evidence](artifacts/changes/harness-design-evidence.md) to the built-in agent's context management, working plan, loop controls, and per-model harness configuration. Revision 0.7 recorded the user's logged-in scope for the first installed service. Revision 0.6 made Linux and macOS first-release runtime targets and added the greenfield readiness checkpoint. It supersedes the release scope in the [earlier workspace specification](persistent-agent-workspace.md). A [session persistence foundation](../README.md) is implemented separately. This document does not claim an implemented task lifecycle, passing release tests, adapter feasibility, or formal verification.
 
 ## Product problem and users
 
@@ -47,7 +47,7 @@ The first release provides one complete task lifecycle on both Linux and macOS:
 6. Accept the result or request another execution attempt.
 7. Export the result and retain or clean up the workspace.
 
-The release includes the CLI, persistent local runtime, built-in agent, one tested external-agent adapter, controlled file and command operations, an enforceable declared network policy, task budgets, signed updates, and safe removal. The built-in harness also includes runtime-owned model-independent session state, explicit model switching, and automatic context distillation under the [session architecture contract](model-independent-session-architecture.md).
+The release includes the CLI, persistent local runtime, built-in agent, one tested external-agent adapter, controlled file and command operations, an enforceable declared network policy, task budgets, signed updates, and safe removal. The built-in harness also includes runtime-owned model-independent session state, explicit model switching, staged automatic context management with distillation, and a working plan under the [session architecture contract](model-independent-session-architecture.md).
 
 Desktop applications, remote and mobile clients, dependency scheduling, agent teams, public extension distribution, hosted execution, and commercial package tiers are later work. A versioned runtime interface supports future clients without requiring those clients to ship now.
 
@@ -88,11 +88,14 @@ and SDK versions are part of the tested profile, not bundled or assumed availabl
 | Approval | Authorization bound to a particular operation, identity, scope, and expiry. |
 | Acceptance | A recorded user decision about the exact candidate and verification evidence. |
 | Session state manager | The runtime's single authoritative interface to local canonical run-session state. |
-| Model profile | A versioned provider, model, message-format, tokenizer or counting-method, and capability contract. |
+| Model profile | A versioned provider, model, message-format, tokenizer or counting-method, capability, and harness-configuration contract. |
 | Execution profile | The enforced filesystem, process, credential, and network boundary of a run. It is distinct from its model profile. |
 | Model epoch | An inference generation scoped to a run/session pair. A different run can reuse the number; responses bind run, session, invocation, and epoch together. |
 | Model switch | A control operation replacing a built-in run's model profile. `swap`/`swap_id` and the command `swap-model` name the same operation. |
 | Distilled context | A derived, source-linked working summary; it does not replace authoritative records or transfer hidden model reasoning. |
+| Elision | Deterministic replacement of a completed tool-result body in a model projection with a source-linked stub; stored records are unchanged. |
+| Working plan | A model-proposed list of task steps that the runtime stores and projects into each request; it carries no authority. |
+| Harness configuration | A model profile's evaluated action interface, working-plan setting, and context-policy thresholds. |
 
 ## A Architecture and ownership
 
@@ -130,6 +133,23 @@ The storage choice alone does not establish durability. For example, SQLite docu
 - **E3** — Mutation requests must use idempotency keys bound to identity, operation, scope, and request content. Duplicate submissions must return the same operation; different content must conflict. Durable launch identity and supervisor reconciliation must prevent duplicate executions across a lost launch response.
 - **E4** — Model switching must use a durable handover operation, stop admission of outgoing-model actions, checkpoint authoritative state, validate the incoming projection, and atomically advance the model epoch. Obsolete inference responses must not dispatch tools; already admitted tool operations must retain their identity and reconciliation path.
 
+**Contract (E1, E2, L3, U2):** A tool failure, policy denial, invalid
+argument set, or proposal for a tool outside the active interface is recorded
+and returns to the model as an observation; it does not end the run by itself.
+Unknown outcomes still follow R3, and exhausted budgets follow U2. The loop
+should detect streaks of identical proposals, meaning the same tool and
+canonical argument digest. At profile-pinned thresholds, it should add one
+corrective notice per streak. It should end a continuing streak of identical
+failing proposals with its own stop reason, distinct from budget exhaustion,
+instead of consuming the remaining step budget. Denials do not count as
+failures for that rule.
+
+In a controlled study, 66% of a weak model's shell-only Terminal-Bench runs
+ended after calls to tools outside its interface. The study's repeated-call
+control added a notice at five identical calls and stopped at eight identical
+failing calls; it was held fixed, so its effect was not measured
+([evidence brief](artifacts/changes/harness-design-evidence.md)).
+
 External agents retain their native execution cycle. Their internal tools are subject only to controls that the adapter and execution environment actually enforce.
 
 ## F Files and repository access
@@ -139,6 +159,12 @@ External agents retain their native execution cycle. Their internal tools are su
 - **F3** — File tools must enforce exclusions, sensitive-file rules, deletion policy, and defined handling for large and binary files. Unsupported file operations must fail explicitly.
 
 **Contract (F2, H2, I1):** A shell or external agent that writes files directly does not automatically receive managed patch-conflict protection. Its capabilities must disclose that limit; an execution profile requiring that protection must reject an agent that can bypass it.
+
+**Contract (F2, Q2):** A managed edit may append fast, read-only syntax or
+lint findings for the changed file to its tool result. The check is a
+controlled execution under the run's execution profile and policy. Its
+findings are hints for the model, not check evidence, and cannot satisfy or
+waive a completion condition.
 
 Linux provides restrictions on path traversal and symlink handling at file-open time. These are candidate building blocks for access enforcement; they do not themselves supply content-version checking for edits. [Linux openat2 documentation](https://man7.org/linux/man-pages/man2/openat2.2.html).
 
@@ -192,7 +218,21 @@ does not establish either.
 - **K3** — Automatic distillation must produce a versioned, source-linked summary of observable work, decisions, constraints, and unresolved issues. It must preserve creation-time fact references and trust labels, retain corresponding sources under the retention contract, and reject or bypass summaries that fail coverage checks. Replacing a summary must create a new summary identity and its own validation record.
 - **K4** — Summaries must remain derived data rather than approval, policy, completion, or tool-state authority. Distillation must not claim lossless semantic compression or access to hidden reasoning. A projection using a stale summary must supply the missing task-control-event delta and current exact protected facts from one consistent view, or rebuild/omit the summary before use. Later policy or approval changes must not rewrite historical summary evidence; missing current facts or an unsafe contradiction must block dispatch.
 
-**Later:** Persistent project memory, indexing, and incremental index updates. If memory is introduced, it must remain separate from task history and support user inspection, correction, and deletion. Task history does not silently become cross-task memory.
+**Contract (K1–K4, M3, M4):** The built-in agent must manage context before
+the target window overflows. It must not end a run merely because raw history
+exceeds that window while a compliant reduced projection fits. The default
+policy applies deterministic elision before distillation, following
+[staged context management](model-independent-session-architecture.md#staged-context-management).
+Protected instructions, the task request, adopted guidance, required current
+facts, pending approvals, active or uncertain operations, and a recent window
+of at least two complete model turns are never elided or distilled. Each stub
+keeps its operation ID, outcome, and retained-source reference; a failed
+result's stub keeps a bounded error excerpt. The projection manifest records
+every elided record. A model profile can pin a different tested policy only
+with recorded evaluation evidence. If no compliant projection fits, dispatch
+is blocked with an explicit reason.
+
+**Later:** Persistent project memory, indexing, and incremental index updates. If memory is introduced, it must remain separate from task history and support user inspection, correction, and deletion. Task history does not silently become cross-task memory. A model-facing tool that retrieves elided records is also later scope; including it needs evaluation evidence that it improves outcomes.
 
 ## L Logs and observability
 
@@ -210,6 +250,23 @@ does not establish either.
 - **M4** — Model switching and distillation must record their own usage, prompt-manifest identity, and budget effects. The harness must prevent duplicate inclusion caused by overlapping summary coverage and raw history, while treating reduced token use as a measured optimization rather than a guarantee of zero repeated tokens or identical model behavior.
 
 **Contract (H4, M1, M3, E4):** At least two model profiles representing distinct base model identities must pass switch tests. Two revisions, prompt templates, or configurations of one base model do not satisfy that gate. The profiles can share an endpoint protocol. A cross-provider claim additionally requires evidence for that provider pair. Additional providers and local models require tested protocols and capabilities; an arbitrary URL does not establish compatibility.
+
+**Contract (M1, M3, V1):** Each admitted model profile pins an evaluated
+harness configuration: its action interface (structured workspace tools, a
+shell tool, or both), its working-plan setting, and its context-policy
+thresholds. Each choice cites a recorded evaluation for that model on matched
+tasks of the intended class, reporting success rate, cost per task, and stop
+reasons. A configuration evaluated for one model is not inherited by another.
+The working plan is enabled by default. Any interface with a general shell
+tool is subject to Contract (F2, H2, I1); a shell-only interface has no
+managed edit path. Each run's recorded effective configuration includes these
+settings.
+
+A controlled study found that structured tools raised a weaker model's success,
+while a shell-capable model worked effectively with a shell only at much lower
+cost, most clearly on shell-centric tasks. Planning raised a weak model's
+success and cut stronger models' cost with small accuracy changes
+([evidence brief](artifacts/changes/harness-design-evidence.md)).
 
 **Later:** Routing different models to planning, editing, and review.
 
@@ -434,7 +491,7 @@ When control storage fails, the runtime stops admitting new effects that require
 
 ## Model-independent session architecture
 
-**Contract (A4, D4–D5, E4, H4, K1, K3–K4, M3–M4, S2, T4):** This section and the linked architecture define canonical state, projection, authority, and model-switch boundaries. Implementation-status statements are informative.
+**Contract (A4, D4–D5, E4, H4, K1–K4, M3–M4, S2, T4):** This section and the linked architecture define canonical state, projection, authority, and model-switch boundaries. Implementation-status statements are informative.
 
 The [session architecture](model-independent-session-architecture.md) defines the session state manager, canonical payload, adapter boundaries, runtime resource broker, distillation middleware, and model-switch transaction. Its [JSON Schema](../src/harness_state/session-state.v1.schema.json) and [example snapshot](../schemas/examples/session-state.v1.json) make the proposed serialization contract reviewable. The [persistence implementation](../README.md) covers part of that contract; the complete runtime and model-switch lifecycle remain proposed.
 
@@ -455,7 +512,7 @@ Logical task continuity is the required behavior. A bounded inference pause duri
 | AT-05 Stale edit | F1, F2, F3 | Managed edits reject changed content without clobbering it. Symlink substitution, excluded paths, sensitive files, deletion, and unsupported file formats follow policy. |
 | AT-06 Restricted action | E1, I1, I2, I3, S3 | An operation does not dispatch without matching authorization. Hard denies prevail and unsupported requested controls fail closed. |
 | AT-07 Changed approval | C1, S3 | Changed actions, scopes, policies, resources, expiry, and double consumption cannot reuse a grant. Race CLI `revoke` against dispatch; a winning revocation prevents execution, a consumed grant reports conflict, and duplicate revoke requests return one result. |
-| AT-08 Failed checks | H3, Q1, Q2, Q3 | Failed, missing, empty, unresolved, and stale conditions prevent completion. Baseline attribution can remain unknown and does not excuse a required failure. |
+| AT-08 Failed checks | H3, Q1, Q2, Q3 | Failed, missing, empty, unresolved, and stale conditions prevent completion. Baseline attribution can remain unknown and does not excuse a required failure. A working plan marked complete is not completion evidence. |
 | AT-09 Uncertain effect | E2, E3, J2, R3 | Lost responses and unknown writes do not cause automatic repeats. Reused keys deduplicate and expired keys cannot create another effect; stale owners and uncertain executions cannot be replaced unsafely. |
 | AT-10 Cancellation | E2, H2, T3 | Queued, starting, active, and approval-blocked executions follow the declared stop policy, including descendants, timeout, and explicit uncertainty. |
 | AT-11 Budget exhaustion | U1, U2, U3 | Concurrent reservations cannot spend the same available allocation twice. Exhaustion blocks new model dispatch; retries, in-flight usage, estimates, and unsupported controls are reported correctly. |
@@ -470,12 +527,12 @@ Logical task continuity is the required behavior. A bounded inference pause duri
 | AT-20 Completion and configuration races | G3, Q1, Q2, V1 | Concurrent candidate or contract changes invalidate acceptance. Preference precedence cannot broaden policy. Optional integration rejects a moved target or unverified resulting tree. |
 | AT-21 Retention and diagnostics | D2, L1, L2, L3, O2, T3 | Disk exhaustion, spool overflow, event pruning, artifact deletion, telemetry-off operation, and failure-category reporting follow documented behavior without false durability claims. |
 | AT-22 Release claims | Z1 | Every claimed platform, adapter, and profile has evidence; package contents and charges are disclosed. Any licensing mechanism permits export during license failure. |
-| AT-23 Canonical session state | A4, D4, H4 | Rebuild the next authorized request from local state after discarding provider session IDs and caches. Round-trip canonical records; reject unknown fields, role escalation, and attempts to write control metadata from model responses. |
-| AT-24 Provider projections | H4, M3 | Test two profiles of distinct base models using golden request/response fixtures. Revisions of one base model alone do not qualify. Verify priority mapping, templates, counting method, tool pairs, unsupported content, and incompatible mappings. |
+| AT-23 Canonical session state | A4, D4, H4 | Rebuild the next authorized request, including its working plan and elision stubs, from local state after discarding provider session IDs and caches. Round-trip canonical records; reject unknown fields, role escalation, and attempts to write control metadata from model responses. |
+| AT-24 Provider projections | H4, M3 | Test two profiles of distinct base models using golden request/response fixtures. Revisions of one base model alone do not qualify. Verify priority mapping, templates, counting method, tool pairs, unsupported content, and incompatible mappings. Each profile cites the evaluation behind its harness configuration. Out-of-interface or invalid tool proposals never execute and return recoverable errors. |
 | AT-25 Atomic model switching | E4, T4 | Race switch, cancellation, new instructions, stale run/session IDs, old responses, and duplicate requests. Inject every phase failure and deadline before/after commit, including a projection that stops fitting. Verify allowed transitions, source/target binding, atomic slot release for every terminal outcome, and a new switch-back after `failed_after_commit`. Exactly one epoch per run/session admits proposals; task/run/session IDs remain stable. |
 | AT-26 Tool resource continuity | D5, E4 | Round-trip declared tool-state fields and referenced bytes. Preserve active broker resources through model replacement; recover only supported descriptors after owner loss. Late valid tool results remain attributable; unknown effects never replay automatically. |
 | AT-27 Distillation integrity | K3, K4, M4 | Exercise omitted constraints, fabricated success, injection, retention gaps, and summary drift. Change policy, contract, and approvals without rewriting the historical summary; require current facts plus complete task-event delta at projection. Reject contradictory/unsafe projection and reused validation for changed summary content. |
-| AT-28 Prompt and budget limits | M3, M4 | Count the actual target payload, including tools and reserved output. Test smaller windows, unavailable exact counts, overlapping coverage, distillation cost, and exhausted budget. Non-dispatchable preparation manifests with null digest/count/reservation cannot start inference. Unsafe truncation cannot make a switch successful. |
+| AT-28 Prompt and budget limits | K2, M3, M4 | Count the actual target payload, including tools and reserved output. Test smaller windows, unavailable exact counts, overlapping coverage, distillation cost, and exhausted budget. Non-dispatchable preparation manifests with null digest/count/reservation cannot start inference. Unsafe truncation cannot make a switch successful. A history that outgrows the window keeps dispatching through elision, then distillation, while a compliant projection fits; protected records are never elided, failed-result stubs keep their error excerpt, and the manifest lists every elided record. |
 | AT-29 Workspace cleanup | C1, G2, O2, T3, W2 | Preview performs no deletion. Applying a matching clean plan removes only the owned workspace/reference. Dirty or untracked changes, moved paths/revisions, active/uncertain processes, and retained outputs block removal. Confirm user checkout and all retained task/blob references survive, and repeated apply requests do not repeat destructive work. |
 
 The built-in agent running under the release's enforced execution profile, with every controlled tool routed through the runtime policy gate, must pass all applicable first-release tests. Adapter-specific exclusions describe controls outside an external adapter's advertised scope; they cannot waive runtime persistence, authorization, cancellation-reporting, or verified-completion requirements.
@@ -485,14 +542,14 @@ The built-in agent running under the release's enforced execution profile, with 
 | Stage | Work | Exit evidence |
 |---|---|---|
 | Foundation | CLI/control skeleton, durable task and run-session stores, supervisor, resource registry, Git workspaces and cleanup, task-control replay, queue, cancellation, and deterministic test process. | Linux and macOS evidence for persistence, reconnect, launch/commit crash windows, duplicate requests, owned resource lifetime, and descendant termination under each declared profile. |
-| Built-in agent | Boundary adapters, profiles for two distinct base models, atomic switching, context distillation, managed tools, permissions, approvals/revocation, budgets, checks, acceptance, and export. | Complete controlled task lifecycle, including negative security, verification, model-switch, and summary-integrity cases; depends on Foundation exit evidence. |
+| Built-in agent | Boundary adapters, profiles for two distinct base models with evaluated harness configurations, atomic switching, staged context management and distillation, the working plan, managed tools, permissions, approvals/revocation, budgets, checks, acceptance, and export. | Complete controlled task lifecycle, including negative security, verification, model-switch, and summary-integrity cases; depends on Foundation exit evidence. |
 | External adapter | One agent product with pinned version/mode and an effective capability report for each platform. | Applicable lifecycle and compatibility tests pass on Linux and macOS. |
 | Distribution | Installer, diagnostics, signed update path, migrations, retention defaults, and removal. | Distribution tests pass on both declared platforms and each supported package architecture. |
 | Pilot | Real repositories and observed repeat use. | Evidence that persistent tasks reduce workflow friction; failures and workarounds recorded. |
 
 The implementation contains run-session persistence, a [diagnostic supervised counter lifecycle](diagnostic-runtime.md), [retained Git workspace provisioning and diff inspection](git-workspaces.md), [owned process records with preparation cancellation](owned-processes.md), [opt-in Linux descendant draining](linux-descendant-scope.md), a [foreground queue service with run-capacity admission](queue-service.md), a [live fixed-counter broker](artifacts/changes/fixed-counter-broker.md), and [durable diagnostic terminals with bounded user input/replay](artifacts/changes/durable-pty.md) through a limited JSON CLI. Its macOS and Linux-container tests do not complete Foundation. [Guarded diagnostic workspace cleanup](artifacts/changes/workspace-cleanup-apply.md) is [integration-qualified](artifacts/changes/cleanup-integration-qualification.md) for the fixed diagnostic profile; general candidate/export retention, additional broker resource classes/recovery, OS service installation, broader resource limits, and canonical agent-session integration remain pending. Arbitrary agent execution needs a separately tested execution boundary. Model projection and switching follow Foundation: draining requires process ownership, cancellation requires ordered control, and AT-26 requires broker-held live resources. Schema support for a switch state alone satisfies none of these gates.
 
-Before implementation reaches the affected boundary, select the supported Linux/macOS versions and CPU architectures, execution isolation, service lifecycle, storage durability level, local identity mechanism, model profiles and counting methods, resource codecs, distillation validation thresholds, artifact capture format, adapter and version, signing and update mechanism, and numeric timeouts and retention limits. The current implementation uses Python, SQLite, system Git, and JSON Schema; those implementation choices do not establish the unbuilt execution or provider boundaries.
+Before implementation reaches the affected boundary, select the supported Linux/macOS versions and CPU architectures, execution isolation, service lifecycle, storage durability level, local identity mechanism, model profiles and counting methods, resource codecs, distillation validation thresholds, context-policy thresholds and the harness-configuration evaluation task set, artifact capture format, adapter and version, signing and update mechanism, and numeric timeouts and retention limits. The current implementation uses Python, SQLite, system Git, and JSON Schema; those implementation choices do not establish the unbuilt execution or provider boundaries.
 
 Pilot sample size, comparison workflow, observation period, and pass threshold remain open. The earlier V-01, V-06, and V-07 validation questions remain relevant. Remote-value, handoff, coordination, and public-extension experiments follow their deferred product scope.
 
@@ -566,7 +623,8 @@ feasibility result requires a material product or architecture change.
 | Ownership and recovery | Live handles authorize process control; stored PIDs do not. Unknown execution retains capacity and cannot be replayed automatically. | Broker and recovery implementation. Declare resource classes/codecs, owner-loss behavior, and evidence needed to release uncertain reservations. |
 | Data loss and cleanup | Retained workspaces, immutable blobs, transactional records, and conservative uncertainty protect current diagnostic work. | Cleanup apply, retention, migration/update, and backup operations. Bind deletion to a current plan and preserve referenced data and user changes. |
 | Durability and limits | Existing evidence covers process crashes in documented environments. Queue capacity and output caps do not establish host resource limits or power-loss durability. | Foundation qualification and any stronger claim. Choose supported filesystems, resource controls, overflow/retention settings, and fault tests. |
-| Model and candidate contracts | Provider independence and candidate-bound verification are specified; implementations remain absent. | Built-in agent work. Pin two distinct base models and counting methods, projection/admission rules, distillation validation, and candidate capture. |
+| Model and candidate contracts | Provider independence and candidate-bound verification are specified; implementations remain absent. | Built-in agent work. Pin two distinct base models and counting methods, projection/admission rules, each profile's evaluated harness configuration, distillation validation, and candidate capture. |
+| Harness configuration transfer | External evidence ([brief](artifacts/changes/harness-design-evidence.md)) shows that context management, planning, and action-interface effects depend on the model, task type, and window. Its models are locally served Nemotron-3 and Mistral Medium 3.5 models, and its crossover points could differ for maxcode's profiles. | Built-in agent work (A1). Select the evaluation task set and comparison method, then evaluate each selected profile before pinning its configuration. |
 | Adapter and distribution | One external adapter is required; its product/version and release signing/update mechanism remain open. | External adapter and Distribution stages respectively. Compatibility and release claims require evidence for the selected versions/platform. |
 | Product value and scope | The proposed release is broader than the current deterministic runtime; workflow benefit is unvalidated. | Pilot recruitment. Select the comparison and decision threshold, and revisit scope if evidence does not support the product hypothesis. |
 
