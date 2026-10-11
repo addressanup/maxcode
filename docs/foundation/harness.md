@@ -402,3 +402,12 @@ with 4 skips in 258.215 seconds. The opt-in native grading passes all 60 runs
 in 127.947 seconds. Ruff, mypy, the demo and Python 3.9 syntax pass. All 208
 source, test, schema, configuration and task files match the image, and all 34
 installed package files match source.
+
+The subsequent [Linux supervisor units](../artifacts/changes/systemd-supervisor-units.md#verification-and-self-review)
+add the opt-in systemd backend, 29 tests and the systemd test image. On 11
+October 2026 the final native suite passes 448 tests with 54 expected skips
+(502 total, 294.341 seconds); the Debian image passes 492 with 10 skips in
+253.965 seconds. The Ubuntu 24.04 (systemd 255) and 26.04 (systemd 259)
+images each pass all 29 systemd tests and the 24 queue tests. Ruff, mypy, the
+demo, Python 3.9 syntax and a clean wheel install pass. All 211 tested files
+match each image, and all 35 installed package files match source.

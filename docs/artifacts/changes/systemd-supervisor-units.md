@@ -115,3 +115,38 @@ end them.
 Rollback removes the option, the module, its tests and the test image; units
 left behind can be listed with `systemctl --user list-units 'maxcode-*'` and
 removed by name.
+
+## Verification and self-review
+
+Verified source candidate: `77c0478e6bc133cd9bffc85813fa2801cb11098b`.
+
+11 October 2026. The native Mac is macOS 27.0.1 on arm64 with CPython 3.11.15.
+The existing Linux image is the digest-pinned Debian Bookworm base with CPython
+3.11.17 and no systemd. The systemd images run systemd as their first process
+in a privileged container with a private cgroup namespace on Docker Desktop's
+Linux 7.0.12 kernel: Ubuntu 24.04 with systemd 255 and CPython 3.12.3, and
+Ubuntu 26.04 with systemd 259 and CPython 3.14.4, each with a lingering
+UID 10001 user manager.
+
+| Check | Result |
+|---|---|
+| Native systemd tests | Ubuntu 24.04 and 26.04 each pass all 29 systemd tests (6 native, 23 with fakes; 1 skip that applies only without a manager) in about 13 seconds, and the 24 queue tests. The six native tests also passed five times in a row on 24.04 and three times on each release before the final run. |
+| Full native Mac suite | 502 total: 448 pass and 54 expected skips (the six native systemd tests among them) in 294.341 seconds. |
+| Full Linux suite | 492 pass and 10 skip (502 total) in 253.965 seconds; Ruff, mypy and the demo pass in the image. |
+| Static checks | Ruff and mypy (32 source/demo modules) pass. All 79 Python files parse as Python 3.9. |
+| Packaging | The wheel contains `systemd_units.py` and the updated schema; it installs on the Mac's CPython 3.9.6 under the constraints, `pip check` passes, and the 23 fake-manager tests pass against the installed package. |
+| Image correspondence | All 211 source, test, schema, configuration and task files match in the Debian, Ubuntu 24.04 and Ubuntu 26.04 images; all 35 installed package files match source. Debian image ID `sha256:a2937bde167d74647cd358f517aa434a84fb7973f69ecd1a30e4ad476754731a`. |
+| Documentation | All Markdown links and anchors, code fences and diff whitespace pass; the 73 numbered requirements and 29 release-test rows are unchanged. |
+
+During development the first native run hung: a test helper read the service's
+output while building an assertion message, which waits for the service to
+exit. The helper was fixed before any evidence run. The direct-mode contrast
+test first expected only `interrupted`; six runs showed `failed` five times,
+so it now accepts either outcome, as the findings explain.
+
+Solo self-review checked the fixed command and environment, name validation,
+the crash-window table against the code paths, the removal rule's refusal to
+stop units with unmeasured or nonzero task counts, the unchanged direct mode,
+and the documentation. This is self-review, not an independent audit. The
+evidence comes from containers on Docker Desktop's kernel; Ubuntu host and VM
+qualification remain F6 work.
