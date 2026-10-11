@@ -66,7 +66,9 @@ adapter for Claude plans. The F5
 [platform decision](../artifacts/changes/release-platform-decision.md) selects
 release targets, sandboxes and limit mechanisms; F5 remains open. The
 [native Mac evaluation tasks](../artifacts/changes/macos-native-eval-tasks.md)
-add the plan's 20 graded Swift and Xcode tasks; no agent runs them yet.
+add the plan's 20 graded Swift and Xcode tasks; no agent runs them yet. The
+planning-only [credential design](../artifacts/changes/credential-storage-design.md)
+proposes how A1 stores keys and ChatGPT sign-in.
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
 

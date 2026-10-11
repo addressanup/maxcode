@@ -278,13 +278,16 @@ discloses it as unavailable (Z1). maxcode must not offer a Claude account
 sign-in of its own, or collect, store, forward, or reuse Claude account
 credentials or session tokens. Claude plans are used only by the external-agent
 adapter running the user's unmodified Claude Code, signed in through
-Anthropic's own flow. Keys and plan tokens stay in the OS credential store and
-never enter configuration, prompts, logs, task records, or exports. A plan
+Anthropic's own flow. Keys and plan tokens stay in the OS credential store or
+the documented protected file store that S1 allows, and never enter
+configuration, prompts, logs, task records, or exports. A plan
 usage limit pauses or fails the run explicitly; it never switches to a metered
 key without a preconfigured policy. Each run records its credential mode
 without secret values, and usage reports distinguish plan usage and limit
 events from metered charges. Provider rules and sources are in the
-[sign-in brief](artifacts/changes/provider-sign-in.md).
+[sign-in brief](artifacts/changes/provider-sign-in.md); the proposed storage
+and sign-in flows are in the
+[credential design](artifacts/changes/credential-storage-design.md).
 
 **Later:** Routing different models to planning, editing, and review.
 

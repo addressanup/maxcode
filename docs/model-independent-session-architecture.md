@@ -234,9 +234,10 @@ managed edit path.
 Model access uses one of three credential modes, recorded per run without
 secret values: the user's API key, ChatGPT plan sign-in through OpenAI's
 official flow, or an external agent's own sign-in. Keys and plan tokens stay in
-the OS credential store and reach only the outbound adapter at dispatch; they
-never enter projections, snapshots, logs, or exports. The ChatGPT plan route
-constrains its profiles: Responses API only, `store: false`, `stream: true`,
+the OS credential store or a documented protected file and reach only the
+outbound adapter at dispatch; they never enter projections, snapshots, logs, or
+exports ([credential design](artifacts/changes/credential-storage-design.md)).
+The ChatGPT plan route constrains its profiles: Responses API only, `store: false`, `stream: true`,
 full history in each request (which stateless projections already supply), no
 `max_output_tokens`, an account-specific model catalog, a persistent opaque
 host identifier, and usage-limit errors that pause the run instead of switching
