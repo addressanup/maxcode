@@ -416,3 +416,12 @@ October 2026 the final native suite passes 448 tests with 54 expected skips
 images each pass all 29 systemd tests and the 24 queue tests. Ruff, mypy, the
 demo, Python 3.9 syntax and a clean wheel install pass. All 211 tested files
 match each image, and all 35 installed package files match source.
+
+The subsequent [Linux memory and process limits](../artifacts/changes/linux-resource-limits.md#verification-and-self-review)
+move the runtime format to 9 and add 35 tests. On 11 October 2026 the final
+native suite passes 464 tests with 60 expected skips (524 total, 301.584
+seconds); the Debian image passes 508 with 16 skips in 257.564 seconds. The
+Ubuntu 24.04 and 26.04 systemd images each pass 88 systemd, limit and queue
+tests with controllers enabled. Ruff, mypy, the demo, Python 3.9 syntax and a
+clean wheel install pass. All 214 tested files match each image, and all 36
+installed package files match source.

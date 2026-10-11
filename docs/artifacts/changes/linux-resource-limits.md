@@ -107,3 +107,57 @@ logging out ends it, as the selected service scope allows.
 
 Rollback restores the previous code and schemas. Databases already migrated to
 format 9 need the format-9 code or a restore from backup.
+
+## Verification and self-review
+
+Verified source candidate: `cf4d5a94af488ec08b463d505147f3575842c6fa`. Its
+`src/`, `tests/` and packaging files are identical to the code commit
+`bcd14a1ba11bac80e6396d662c26cbfd7a15f1c4`; the later commit changes only the
+systemd test image's readiness signal.
+
+11 October 2026. The native Mac is macOS 27.0.1 on arm64 with CPython 3.11.15.
+The Debian image is the existing digest-pinned Bookworm base with CPython
+3.11.17 and no systemd. The systemd images run systemd as their first process
+in a privileged container with a private cgroup namespace on Docker Desktop's
+Linux 7.0.12 kernel: Ubuntu 24.04 with systemd 255 and CPython 3.12.3, and
+Ubuntu 26.04 with systemd 259 and CPython 3.14.4. In both, the user manager had
+the `cpu`, `memory` and `pids` controllers.
+
+| Check | Result |
+|---|---|
+| Systemd containers | Each release passes 88 tests in about 30 seconds: the systemd unit, limit and resource-contract tests with fakes, the native unit and limit tests, and the queue tests, with 1 skip that applies only without a manager. The native limit and unit tests also passed four more times on 24.04 and three more times on 26.04. |
+| Full native Mac suite | 524 total: 464 pass and 60 expected skips in 301.584 seconds. |
+| Full Debian suite | 508 pass and 16 skip (524 total) in 257.564 seconds; Ruff, mypy and the demo pass in the image. |
+| Static checks | Ruff and mypy (33 source/demo modules) pass. All 82 Python files parse as Python 3.9. |
+| Packaging | The wheel contains `linux_limits.py`; it installs on the Mac's CPython 3.9.6 under the constraints, `pip check` passes, and the limit and admission tests pass against the installed package. |
+| Image correspondence | All 214 source, test, schema, configuration and task files match in the Debian, Ubuntu 24.04 and Ubuntu 26.04 images; all 36 installed package files match source. Debian image ID `sha256:b8fa764eb5090d70263eb9762b942c3925c9691cb4bfa0cee77ba5d500d460fd`. |
+| Documentation | All Markdown links and anchors, code fences and diff whitespace pass; the 73 numbered requirements and 29 release-test rows are unchanged. |
+
+What the native tests show: the counter finishes inside memory-only,
+process-only and combined limits, including a 1-task limit; a 4 MiB memory
+limit fails the run with `memory_limit_exceeded` and leaves no scope; a 3-task
+limit refuses the third fork with `EAGAIN`; a deliberately wrong expected value
+and a closed gate never start the command; and the CLI and the systemd-unit
+queue service apply limits end to end.
+
+Found during development:
+
+- A container where systemd started without the controllers accepted
+  `MemoryMax` and `TasksMax` but enforced neither, which is why the gate checks
+  the kernel files.
+- A `docker exec` during boot blocks the controllers. This corrected a wrong
+  finding in the [supervisor units brief](systemd-supervisor-units.md), and the
+  test image now signals readiness through `docker top`.
+- Ubuntu 26.04's `sleep` refuses to run under another name, so the readiness
+  marker became a shell argument.
+- Test fixtures that build older formats now drop the new column, as they
+  already did for the terminal column. Three test mistakes were fixed before
+  the evidence runs: a gate test closed its own reader, a queue test stopped
+  the dispatcher before it removed its unit, and cleanup needed to wait for the
+  manager to unload an emptied scope.
+
+Solo self-review checked the gate's ordering (scope, verification, release),
+the refusal paths, that the fixture's environment is reset after the gate, the
+terminal broker's refusal of limits, migration and fingerprint compatibility,
+and the documentation. This is self-review, not an independent audit, and the
+container evidence does not qualify Ubuntu hosts.
