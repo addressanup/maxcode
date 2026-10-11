@@ -168,6 +168,11 @@ Xcode compatibility for this harness. Those are research inputs, not selected
 or proven enforcement backends. Supported OS versions, CPU architectures, and
 service/permission mechanisms must be pinned before their respective platform
 builds and release qualification; none can be inferred from a moving CI runner.
+The [platform decision](artifacts/changes/release-platform-decision.md) pins
+them: macOS 26 and 27 on Apple silicon, Ubuntu 24.04 and 26.04 LTS on x86_64
+and arm64, Seatbelt or bubblewrap/Landlock sandboxes under the same OS user,
+and Linux limits through per-run systemd user units, with macOS limits
+unsupported. Each mechanism still needs native evidence before admission.
 
 ## Canonical state contract
 

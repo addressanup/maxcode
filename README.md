@@ -6,9 +6,11 @@ The [CLI specification](docs/cli-coding-harness.md) defines the product. The [se
 
 Linux and macOS are both first-release runtime targets. macOS must support native
 tools, including Xcode, without requiring Docker or a Linux VM. Current diagnostic
-tests are partial implementation evidence; OS versions, CPU architectures, and
-execution mechanisms still need qualification. In particular, macOS has no
-implemented whole-scope descendant-cleanup proof.
+tests are partial implementation evidence. The
+[platform decision](docs/artifacts/changes/release-platform-decision.md) selects
+macOS 26 and 27 on Apple silicon and Ubuntu 24.04 and 26.04 LTS on x86_64 and
+arm64, plus the sandbox and limit mechanisms; all still need qualification. In
+particular, macOS has no implemented whole-scope descendant-cleanup proof.
 
 ## Development loop
 

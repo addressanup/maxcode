@@ -62,7 +62,9 @@ records the user's first two model profiles, GPT-6.1 Sol and Claude Haiku 5.5,
 and the method and budget for choosing their harness settings. The
 [provider sign-in decision](../artifacts/changes/provider-sign-in.md) requires
 API keys and ChatGPT plan sign-in and selects Claude Code as the external
-adapter for Claude plans.
+adapter for Claude plans. The F5
+[platform decision](../artifacts/changes/release-platform-decision.md) selects
+release targets, sandboxes and limit mechanisms; F5 remains open.
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
 
