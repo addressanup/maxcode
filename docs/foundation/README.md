@@ -57,7 +57,9 @@ study. Steps 1 and 3 remain complete; no Foundation build, code, schema or
 format changed, and F6 still precedes built-in agent work. The user then chose
 to start the model-free [agent policy primitives](../artifacts/changes/agent-policy-primitives.md)
 early. They add no execution, inference or authority path; integration waits
-for F6.
+for F6. The planning-only [model evaluation plan](../artifacts/changes/model-evaluation-plan.md)
+records the user's first two model profiles, GPT-6.1 Sol and Claude Haiku 5.5,
+and the method and budget for choosing their harness settings.
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
 
