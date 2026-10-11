@@ -226,6 +226,19 @@ Any interface with a general shell tool is subject to the managed-edit limit in
 the CLI specification's Contract (F2, H2, I1); a shell-only interface has no
 managed edit path.
 
+Model access uses one of three credential modes, recorded per run without
+secret values: the user's API key, ChatGPT plan sign-in through OpenAI's
+official flow, or an external agent's own sign-in. Keys and plan tokens stay in
+the OS credential store and reach only the outbound adapter at dispatch; they
+never enter projections, snapshots, logs, or exports. The ChatGPT plan route
+constrains its profiles: Responses API only, `store: false`, `stream: true`,
+full history in each request (which stateless projections already supply), no
+`max_output_tokens`, an account-specific model catalog, a persistent opaque
+host identifier, and usage-limit errors that pause the run instead of switching
+to a metered key. maxcode never handles Claude account credentials; Claude
+plans run only inside the user's unmodified Claude Code under the
+external-agent adapter ([sign-in brief](artifacts/changes/provider-sign-in.md)).
+
 The adapter cannot promote repository content, tool output, or generated summaries into system or developer instructions. Explicitly adopted project guidance remains at user priority. If the target cannot represent the required distinction, capability negotiation rejects that model profile. A compatibility mapping can use an explicitly tested encoding, but it cannot claim identical behavior merely because the target accepts the request.
 
 Message formatting is model-specific. Hugging Face documents different chat control tokens and templates even for related models. Claude's Messages API uses a separate top-level system field, rather than a system role inside its messages list. These are examples of the differences the adapters handle. [Hugging Face chat templates](https://huggingface.co/docs/transformers/chat_templating), [Claude Messages API](https://platform.claude.com/docs/en/api/messages/create).

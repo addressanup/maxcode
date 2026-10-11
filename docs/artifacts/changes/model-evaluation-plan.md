@@ -8,6 +8,11 @@ margin. This change records those decisions and the method from the
 profile's harness configuration. It is planning only: running the plan needs
 A1's adapters and execution loop, which still wait for F6.
 
+Revised later on 11 October 2026 by the
+[provider sign-in decision](provider-sign-in.md): GPT-6.1 Sol's runs use the
+user's ChatGPT plan, and Claude Haiku 5.5's funding is decided before the pilot,
+because Claude plans cannot sign in to maxcode's own agent.
+
 ## Decisions
 
 | Decision | Selection | Basis |
@@ -18,6 +23,7 @@ A1's adapters and execution loop, which still wait for F6.
 | Usable windows | Sol 256,000 tokens; Haiku 96,000 tokens | Largest round value below each provider's repricing threshold (272K and 100K input tokens). |
 | Budget | Standard: 200 tasks, four setups, both models, after a 20-task pilot | About $1.7K–4.2K for the main run; see the estimate below. |
 | Decision rule | A significant success difference wins; otherwise the cheaper setup wins unless it scores more than 2 points lower | User-selected cost margin, fixed before any run. |
+| Test funding | Sol on the user's ChatGPT plan; Haiku on API credits or pay-as-you-go, chosen before the pilot | User requirement; Anthropic forbids third-party Claude sign-in ([sign-in brief](provider-sign-in.md)). |
 
 ## Provider facts checked on 11 October 2026
 
@@ -74,9 +80,10 @@ provider-scoped blobs under the
 ## Evaluation design
 
 Each model runs four setups that change one factor from its baseline, as in
-the study. Everything else is fixed: pinned reasoning effort, step and output
-limits, prompt-template revision and repetition thresholds (notice at five,
-stop at eight identical failing proposals).
+the study. Everything else is fixed: pinned reasoning effort, step limits,
+output limits where the route supports them, prompt-template revision and
+repetition thresholds (notice at five, stop at eight identical failing
+proposals).
 
 | Setup | Action interface | Working plan | Context policy | Usable window |
 |---|---|---|---|---|
@@ -126,9 +133,11 @@ and pin it only if it scores no more than 2 points below the best tested setup.
 The chosen harness configuration and this evaluation's ID enter the model
 profile and its AT-24 evidence.
 
-**Gates.** The 20 pilot tasks belong to the 200. The pilot runs S0 on both
-models, checks grading and harness behavior, and measures cost per task and the
-counting margin. If measured cost per task exceeds 1.5 times the upper
+**Gates.** The 20 pilot tasks belong to the 200. Before the pilot, confirm that
+`gpt-6.1-sol` is in the signed-in ChatGPT account's model catalog; otherwise
+record the closest catalog model as the strong profile. The pilot runs S0 on
+both models, checks grading and harness behavior, and measures cost per task
+and the counting margin. If measured cost per task exceeds 1.5 times the upper
 estimate ($7.50 for Sol or $0.38 for Haiku), stop and re-plan. When the harness
 is unchanged, the pilot's S0 runs also serve as a replicate that measures
 run-to-run variation. Spending stops at the stage estimates below.
@@ -160,6 +169,11 @@ them.
 | Combined-setup check, if needed | 50 tasks x 2 models = 100 | $105–262 |
 | Each drift check | 20 tasks x 2 models = 40 | $42–105 |
 
+Funding: Sol's runs draw on the user's ChatGPT plan, so its dollar figures are
+list-price equivalents for the decision rule, and plan limits can stretch the
+schedule. Haiku's runs, about $80–205 including the pilot, need a Max or Team
+plan's monthly API credits or pay-as-you-go usage.
+
 ## Risks and limits
 
 - Results transfer only to tasks like the set. Public tasks can differ from
@@ -174,6 +188,8 @@ them.
 - Haiku's small window drives more elision and distillation, so its cost
   estimate is the least certain.
 - Provider prices and model behavior can change during A1.
+- ChatGPT plan usage is a preview with usage limits; its rules and model
+  catalog can change before or during the evaluation.
 
 ## Scope, verification and rollback
 
