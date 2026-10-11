@@ -5,8 +5,7 @@ Tier 2, solo assurance, planning only, based on
 detailed design of how maxcode stores API keys and ChatGPT plan sign-in. It
 applies the [sign-in rules](provider-sign-in.md), S1, B2, P3 and the
 [same-user sandboxes](release-platform-decision.md) to the A1 build. Nothing
-here is implemented. The proposed defaults at the end need the user's
-confirmation before A1 builds them.
+here is implemented. The user has confirmed the defaults listed at the end.
 
 ## What is stored where
 
@@ -134,7 +133,9 @@ the profile index (P3). A locked or missing store pauses the run with
 - Redaction tests over events, exports, errors and logs.
 - Sandboxed processes cannot read the store (AT-16).
 
-## Proposed defaults to confirm
+## Confirmed defaults
+
+The user accepted these defaults on 11 October 2026.
 
 1. **No usable OS store** (common on headless Linux): refuse and explain,
    unless the user chose the file store. Codex and Claude Code fall back to a
