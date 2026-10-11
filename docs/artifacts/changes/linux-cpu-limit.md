@@ -87,3 +87,43 @@ yet cleaned automatically.
 
 Rollback restores the previous code and schema. Databases already at format 10
 need the format-10 code or a restore from backup.
+
+## Verification and self-review
+
+Verified source candidate: `eb3f0c0377d06a7c54669efd2d0ea279b9807534`.
+
+11 October 2026, on the same hosts as the
+[limits slice](linux-resource-limits.md#verification-and-self-review): the
+native Mac (macOS 27.0.1, CPython 3.11.15), the Debian image (CPython 3.11.17,
+no systemd), and the systemd images for Ubuntu 24.04 (systemd 255, CPython
+3.12.3) and 26.04 (systemd 259, CPython 3.14.4) on Docker Desktop's Linux
+7.0.12 kernel, each with the `cpu`, `memory` and `pids` controllers.
+
+| Check | Result |
+|---|---|
+| Systemd containers | Each release passes 104 tests in about 32 seconds: the systemd unit, limit, watcher and resource-contract tests with fakes, the native unit and limit tests, and the queue tests, with 1 skip that applies only without a manager. The 10 native limit tests passed five more times on 24.04 during development and three more times on 26.04 after the final run. |
+| Full native Mac suite | 540 total: 476 pass and 64 expected skips in 298.745 seconds. |
+| Full Debian suite | 520 pass and 20 skip (540 total) in 254.010 seconds; Ruff, mypy and the demo pass in the image. |
+| Static checks | Ruff and mypy (34 source/demo modules) pass. All 84 Python files parse as Python 3.9. |
+| Packaging | The wheel contains `cpu_watch.py`; it installs on the Mac's CPython 3.9.6 under the constraints, `pip check` passes, and the watcher, limit and admission tests pass against the installed package. |
+| Image correspondence | All 216 source, test, schema, configuration and task files match in the Debian, Ubuntu 24.04 and Ubuntu 26.04 images; all 37 installed package files match source. Debian image ID `sha256:168697108c8101d51863c73757693343bd1adf2b025bf20a9865b96da25a935a`. |
+| Documentation | All Markdown links and anchors, code fences and diff whitespace pass; the 73 numbered requirements and 29 release-test rows are unchanged. |
+
+What the native tests show: a 1 ms budget fails a counter run with
+`cpu_time_limit_exceeded` and leaves no scope, watcher unit or limit file; a
+20-second budget lets the run finish and the watcher exit; with a stand-in
+supervisor killed right after release, the watcher kills a busy loop with an
+800 ms budget more than 0.5 seconds after release and leaves its verdict; and
+with the watcher's process also killed, systemd restarts it and the restarted
+watcher enforces the budget.
+
+Found during development: a test helper reading `/proc/<pid>/status` saw
+`ESRCH` when the process exited mid-read, and a watcher PID of 0 would have
+made the test signal its own process group; both were fixed before the
+evidence runs. 16 tests were added.
+
+Solo self-review checked the release order (scope, limit files, watcher,
+ready file), the verdict-before-kill order in both enforcers, that a failed or
+unready watcher never releases the fixture, the format fence, the refusal of
+unknown stored controls, and the documentation. This is self-review, not an
+independent audit, and the container evidence does not qualify Ubuntu hosts.

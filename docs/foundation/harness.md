@@ -425,3 +425,12 @@ Ubuntu 24.04 and 26.04 systemd images each pass 88 systemd, limit and queue
 tests with controllers enabled. Ruff, mypy, the demo, Python 3.9 syntax and a
 clean wheel install pass. All 214 tested files match each image, and all 36
 installed package files match source.
+
+The subsequent [Linux CPU-time limit](../artifacts/changes/linux-cpu-limit.md#verification-and-self-review)
+moves the runtime format to 10 and adds 16 tests. On 11 October 2026 the final
+native suite passes 476 tests with 64 expected skips (540 total, 298.745
+seconds); the Debian image passes 520 with 20 skips in 254.010 seconds. The
+Ubuntu 24.04 and 26.04 systemd images each pass 104 systemd, limit, watcher and
+queue tests, including CPU budgets enforced after owner loss. Ruff, mypy, the
+demo, Python 3.9 syntax and a clean wheel install pass. All 216 tested files
+match each image, and all 37 installed package files match source.
