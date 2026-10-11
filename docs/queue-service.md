@@ -74,7 +74,9 @@ service's scope on 10 October 2026. Active owners must also survive dispatcher
 restart; OS logout survival is outside that scope. The
 [service contract](artifacts/changes/native-service-preflight.md) describes
 separate dispatcher/run jobs and the remaining integration/qualification work.
-The current foreground launcher has not become a native-manager backend.
+On Linux, the queue service can now start supervisors as
+[systemd user units](#linux-supervisor-units); the dispatcher itself is still
+not installed, and macOS has no runtime backend yet.
 
 ### Opt-in native lifecycle probes
 
@@ -87,7 +89,24 @@ cases. Explicitly running them registers temporary jobs in the current user's
 GUI domain; the linked brief gives the exact command and cleanup boundary.
 The three native cases pass on that profile; separate local worker and
 mocked-manager tests cover the probe helper's failure paths.
-Linux user-manager probes and actual runtime integration remain pending.
+
+### Linux supervisor units
+
+```sh
+harness service run --max-active 2 --supervisor-units systemd
+```
+
+On Linux, this starts each run's supervisor as a transient systemd user unit
+named `maxcode-<state hash>-<run_id>.service`. Stopping the dispatcher, even
+when systemd runs it, leaves those units and their runs alive. A restarted
+dispatcher watches existing units, never starts a second supervisor for a run
+that has a unit, and removes a unit only after its supervisor exits and no
+process remains in it. A pre-claim supervisor failure stops dispatch and keeps
+its failed unit until the next dispatcher start. The option needs a reachable
+user manager and fails with exit 8 before opening state otherwise; an
+unanswered manager query stops dispatch with exit 7. The default, `direct`,
+keeps detached child supervisors, which systemd stops together with a
+dispatcher unit. See the [change brief](artifacts/changes/systemd-supervisor-units.md).
 
 ## Admission, cancellation, and uncertainty
 

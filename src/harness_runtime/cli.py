@@ -20,8 +20,10 @@ from .linux_scope import ScopeUnavailable, capability as linux_scope_capability,
 from .native_service import preflight as service_preflight
 from .resource_limits import (ResourceLimitUnavailable, capability as resource_limit_capability,
                               parse_required_limits, require_limits)
-from .service import run_service, service_status
+from .service import SUPERVISOR_UNITS, run_service, service_status
 from .store import RUNTIME_FORMAT, TERMINAL, fixture_config, validate_max_active
+from .systemd_units import (SupervisorUnitStateUnknown, SupervisorUnitsUnavailable,
+                            require_available as require_supervisor_units)
 from .terminal_state import (TerminalUnavailable, capability as terminal_capability, decode_input,
                              require_available as require_terminal, terminal_config)
 from .workspace_cleanup import CleanupPreview
@@ -106,6 +108,8 @@ def parser():
     serve = service_sub.add_parser("run", help="Dispatch queued work until SIGINT or SIGTERM; keep supervisors alive",
                                    epilog="Example: harness service run --max-active 2")
     serve.add_argument("--max-active", type=int, required=True, help="Persist a concurrency limit of 1–32 runs")
+    serve.add_argument("--supervisor-units", choices=SUPERVISOR_UNITS, default="direct",
+                       help="Start supervisors as detached children (direct) or Linux systemd user units (systemd)")
     service_sub.add_parser("status", help="Show service lock and durable capacity reservations",
                            epilog="Example: harness service status")
     service_sub.add_parser("preflight", help="Observe the user service manager without opening state or installing jobs",
@@ -184,6 +188,8 @@ def dispatch(args):
         require_available()
     if command == "service" and args.service_command == "run":
         validate_max_active(args.max_active)
+        if args.supervisor_units == "systemd":
+            require_supervisor_units()
     if command == "run" and args.fixture == "terminal":
         require_terminal()
     if command == "input":
@@ -201,7 +207,8 @@ def dispatch(args):
         return None, CleanupPreview(runtime).preview(args.task_id), 0
     runtime = Runtime(args.state_dir)
     if command == "service":
-        result = run_service(runtime, args.max_active) if args.service_command == "run" else service_status(runtime)
+        result = (run_service(runtime, args.max_active, args.supervisor_units) if args.service_command == "run"
+                  else service_status(runtime))
         return None, {"service": result}, 0
     if command == "tasks":
         page = runtime.store.list_tasks_page(args.limit, args.cursor)
@@ -267,9 +274,9 @@ def main(argv=None):
                     "result": result, "error": None}
     except (StateError, OSError, KeyboardInterrupt) as exc:
         if isinstance(exc, (IncompatibleStore, WorkspaceUnsupported, ScopeUnavailable, TerminalUnavailable,
-                            ResourceLimitUnavailable)):
+                            ResourceLimitUnavailable, SupervisorUnitsUnavailable)):
             code = 8
-        elif isinstance(exc, (GitInterrupted, CleanupUnconfirmed)):
+        elif isinstance(exc, (GitInterrupted, CleanupUnconfirmed, SupervisorUnitStateUnknown)):
             code = 7
         elif isinstance(exc, Conflict):
             code = 11

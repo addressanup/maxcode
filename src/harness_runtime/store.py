@@ -468,6 +468,11 @@ class TaskStore:
             return [row[0] for row in db.execute(
                 "SELECT task_id FROM runtime_tasks WHERE state IN ('starting', 'running', 'stopping')")]
 
+    def task_for_run(self, run_id):
+        with self.database._transaction() as db:
+            row = db.execute("SELECT task_id FROM runtime_tasks WHERE run_id = ?", (run_id,)).fetchone()
+            return None if row is None else row[0]
+
     def queued_task_ids(self, limit):
         _integer(limit, 1, 32, "Queue page size")
         with self.database._transaction() as db:

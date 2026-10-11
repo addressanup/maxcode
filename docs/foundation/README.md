@@ -68,7 +68,10 @@ release targets, sandboxes and limit mechanisms; F5 remains open. The
 [native Mac evaluation tasks](../artifacts/changes/macos-native-eval-tasks.md)
 add the plan's 20 graded Swift and Xcode tasks; no agent runs them yet. The
 planning-only [credential design](../artifacts/changes/credential-storage-design.md)
-proposes how A1 stores keys and ChatGPT sign-in.
+proposes how A1 stores keys and ChatGPT sign-in. The first F5 build lets the
+Linux queue service start supervisors as
+[systemd user units](../artifacts/changes/systemd-supervisor-units.md); F5
+remains open.
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
 

@@ -3,9 +3,12 @@
 import signal
 import time
 
-from harness_state import Conflict, StateError
+from harness_state import Conflict, InvalidSnapshot, StateError
 from .control import service_lock
 from .store import validate_max_active
+from .systemd_units import UnitLauncher
+
+SUPERVISOR_UNITS = ("direct", "systemd")
 
 
 class ServiceBusy(Conflict):
@@ -14,6 +17,27 @@ class ServiceBusy(Conflict):
 
 class DispatchFailed(StateError):
     code = "supervisor_dispatch_failed"
+
+
+class DirectLauncher:
+    """Detached child supervisors; the service keeps each Popen until reaped."""
+
+    supervisor_units = "direct"
+
+    def __init__(self, runtime):
+        self.runtime = runtime
+
+    def refresh(self, handles):
+        pass
+
+    def launch(self, task_id):
+        return self.runtime.launch(task_id)
+
+    def release(self, handle):
+        pass
+
+    def reconcile(self):
+        return {}
 
 
 def service_status(runtime):
@@ -27,13 +51,15 @@ def service_status(runtime):
 class QueueService:
     """Single service-lock holder; admission still belongs to each supervisor."""
 
-    def __init__(self, runtime):
+    def __init__(self, runtime, launcher=None):
         self.runtime = runtime
+        self.launcher = launcher if launcher is not None else DirectLauncher(runtime)
         self.children = {}
 
     def tick(self, stopping=lambda: False):
-        # Keep the actual Popen objects until reaped; never signal saved PIDs.
+        # Keep each launch handle until its supervisor exits; never signal saved PIDs.
         pending = 0
+        self.launcher.refresh(self.children.values())
         for task_id, process in list(self.children.items()):
             code = process.poll()
             state = self.runtime.store.get(task_id)["run_state"]
@@ -41,6 +67,7 @@ class QueueService:
                 del self.children[task_id]
                 if code != 0 and state == "queued":
                     raise DispatchFailed("Supervisor exited before claiming a queued task; restart the service after repair")
+                self.launcher.release(process)
             elif state == "queued":
                 pending += 1
         self.runtime.reconcile_active()
@@ -57,7 +84,7 @@ class QueueService:
                 return
             if task_id in self.children:
                 continue
-            process = self.runtime.launch(task_id)
+            process = self.launcher.launch(task_id)
             if process is not None:
                 self.children[task_id] = process
                 free -= 1
@@ -65,8 +92,10 @@ class QueueService:
                     break
 
 
-def run_service(runtime, max_active):
+def run_service(runtime, max_active, supervisor_units="direct"):
     validate_max_active(max_active)
+    if supervisor_units not in SUPERVISOR_UNITS:
+        raise InvalidSnapshot("Supervisor units must be direct or systemd")
     stopping = False
 
     def shutdown(signum, frame):
@@ -80,8 +109,10 @@ def run_service(runtime, max_active):
         with service_lock(runtime.directory, wait_seconds=0.5) as acquired:
             if not acquired:
                 raise ServiceBusy("Another queue service holds this state directory")
+            launcher = UnitLauncher(runtime) if supervisor_units == "systemd" else DirectLauncher(runtime)
             runtime.store.configure_queue(max_active)
-            service = QueueService(runtime)
+            service = QueueService(runtime, launcher)
+            service.children.update(launcher.reconcile())
             while not stopping:
                 service.tick(lambda: stopping)
                 if not stopping:
@@ -92,4 +123,4 @@ def run_service(runtime, max_active):
         for sig, handler in handlers.items():
             signal.signal(sig, handler)
     return {"lock_held": False, "queue": runtime.store.queue_status(),
-            "reason_code": "service_stop_requested"}
+            "reason_code": "service_stop_requested", "supervisor_units": supervisor_units}

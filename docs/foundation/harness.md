@@ -45,6 +45,21 @@ Grading every task with Swift and Xcode is a native Mac opt-in:
 MAXCODE_MAC_EVAL_ORACLE=1 .venv/bin/python -m unittest discover -s tests -p test_eval_tasks.py -v
 ```
 
+Linux systemd user-unit tests run in a privileged container whose first process
+is systemd, on Ubuntu 24.04 by default; the Dockerfile names the Ubuntu 26.04
+base to pass as `BASE`. In containers, `is-system-running` can report
+`degraded` because kernel modules cannot load; the user manager still works.
+
+```sh
+docker build -f Dockerfile.systemd-tests -t maxcode-systemd-tests:local .
+docker run -d --rm --name maxcode-systemd-tests --privileged --cgroupns=private \
+  --tmpfs /run --tmpfs /run/lock maxcode-systemd-tests:local
+docker exec maxcode-systemd-tests systemctl is-system-running --wait
+docker exec -u maxcode -e MAXCODE_SYSTEMD_UNITS=1 maxcode-systemd-tests \
+  /opt/maxcode/bin/python -m unittest discover -s tests -p 'test_systemd*.py' -v
+docker stop maxcode-systemd-tests
+```
+
 CI installs a wheel on Linux and macOS with Python 3.11 and runs the checks plus
 demo. Actions and the Linux base image are pinned by commit/digest. Moving
 hosted runners are development coverage, not pinned release OS/CPU profiles.

@@ -1076,6 +1076,12 @@
                 },
                 "reason_code": {
                   "const": "service_stop_requested"
+                },
+                "supervisor_units": {
+                  "enum": [
+                    "direct",
+                    "systemd"
+                  ]
                 }
               },
               "required": [
