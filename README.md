@@ -1,6 +1,6 @@
 # Maxcode
 
-Maxcode is a proposed local-first CLI coding harness. The runtime owns tasks and execution state; models provide ephemeral inference through explicit adapters. The current implementation contains **session persistence, a diagnostic task runner, Git workspace provisioning, owned process records, and live-resource brokers for the counter and Git preparation**, written in Python with SQLite. It does not yet run coding agents or call models.
+Maxcode is a proposed local-first CLI coding harness. The runtime owns tasks and execution state; models provide ephemeral inference through explicit adapters. The current implementation contains **session persistence, a diagnostic task runner, Git workspace provisioning, owned process records, and live-resource brokers for the counter and Git preparation**, written in Python with SQLite. It does not yet run coding agents or call models. A separate `harness_agent` package holds model-free policy primitives for the future built-in agent; nothing calls them yet.
 
 The [CLI specification](docs/cli-coding-harness.md) defines the product. The [session architecture](docs/model-independent-session-architecture.md) defines model-independent state, resource ownership, context distillation, and model switching.
 
@@ -255,6 +255,8 @@ The store rejects unknown fields and versions, invalid calendar timestamps, dupl
 Ordinary commits preserve task/run identity, the complete protected instruction list, conversation history, operation identity, and resource ownership. They reject replay transitions for operations with unknown outcomes and changes to completed operations. A tool result can originate from an earlier model epoch if its recorded operation and owner are preserved. `expected_epoch` prevents stale runtime writes within this run session; invocation authentication and response admission belong to the future inbound adapter.
 
 Model-profile, model-epoch, swap-state, resource-owner, and protected instruction changes are rejected by ordinary commits. Those transitions need dedicated configuration or execution coordinators. New user instructions are append-only conversation records. Importing a fixture that describes an earlier switch, including `failed_after_commit`, does not demonstrate a working switch coordinator or resource recovery.
+
+`harness_agent` provides pure functions for the future built-in agent. `reduce_context` selects [staged context management](docs/model-independent-session-architecture.md#staged-context-management) for one projection from caller-supplied token counts. `validate_plan` checks a complete [working plan](docs/model-independent-session-architecture.md#working-plan). `repetition_decision` returns `continue`, `notice` or `stop` for the latest recorded proposal. They keep no state, call no model and are not called by the runtime. See the [policy primitives brief](docs/artifacts/changes/agent-policy-primitives.md).
 
 ## Storage and recovery limits
 

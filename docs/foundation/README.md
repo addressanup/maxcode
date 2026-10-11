@@ -54,7 +54,10 @@ On 11 October 2026 the planning-only
 [harness-design evidence update](../artifacts/changes/harness-design-evidence.md)
 refined built-in agent requirements and architecture from an external empirical
 study. Steps 1 and 3 remain complete; no Foundation build, code, schema or
-format changed, and F6 still precedes built-in agent work.
+format changed, and F6 still precedes built-in agent work. The user then chose
+to start the model-free [agent policy primitives](../artifacts/changes/agent-policy-primitives.md)
+early. They add no execution, inference or authority path; integration waits
+for F6.
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
 
