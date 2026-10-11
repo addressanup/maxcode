@@ -14,6 +14,7 @@ from pathlib import Path
 from harness_state import Conflict
 from .broker import _ProcessBroker
 from .control import child_environment
+from .processes import ProcessStopped
 from .terminal_state import decode_input
 
 
@@ -46,6 +47,9 @@ class TerminalBroker(_ProcessBroker):
         config = self._terminal_owner()["config"]
         if config["fixture"] != "terminal" or self._used:
             raise Conflict("The terminal broker accepts one fixed terminal attempt")
+        if self._limits:
+            # Admission rejects these; never run a limited request without its limits.
+            raise ProcessStopped("resource_limit_unavailable")
         try:
             self._master, self._slave = os.openpty()
             os.set_blocking(self._master, False)

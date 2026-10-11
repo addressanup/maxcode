@@ -90,9 +90,10 @@ Copy the returned `task_id` into the commands below. A new task needs a new idem
 Commands return one JSON response. `attach` returns retained events and base64 output after a finite wait; it is not an interactive terminal. Exit 10 means the wait expired without cancellation. A waited cancellation returns 5. A finished fixture returns 3 because verification and acceptance are unavailable; `status` remains a successful query with exit 0. Fixture execution never marks a task completed or accepted.
 
 `run --require-limits '{"memory_bytes":268435456,"processes":8}'` requests
-mandatory resource controls. The diagnostic profile returns exit 8 before
-creating a task because CPU, memory, disk and process enforcement are unavailable.
-`doctor` reports each control's scope and unsupported status. See the
+mandatory resource controls. On Linux with a systemd user manager, the counter
+fixture runs inside those memory and process limits, checked before it starts.
+CPU-time and disk limits, the terminal fixture and macOS still return exit 8
+before creating a task. `doctor` reports each control's status. See the
 [resource request contract](docs/diagnostic-runtime.md#mandatory-resource-requests)
 for all four keys, validation and retry behavior.
 

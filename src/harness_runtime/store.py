@@ -24,7 +24,7 @@ from .terminal_state import Terminals, new_terminal, settle_terminal, terminal_c
 ACTIVE = frozenset(("starting", "running", "stopping"))
 TERMINAL = frozenset(("finished", "failed", "cancelled", "interrupted"))
 PROCESS_FINAL = frozenset(("exited", "not_started", "unknown"))
-RUNTIME_FORMAT = 8
+RUNTIME_FORMAT = 9
 SESSION_COLUMN = "session_id TEXT REFERENCES sessions(session_id) DEFERRABLE INITIALLY DEFERRED"
 SESSION_DDL = (
     "CREATE UNIQUE INDEX runtime_session_identity ON runtime_tasks (session_id)",
@@ -48,7 +48,7 @@ QUEUE_DDL = (
 )
 DDL = (
     "CREATE TABLE runtime_format (version INTEGER NOT NULL)",
-    "INSERT INTO runtime_format VALUES (8)",
+    "INSERT INTO runtime_format VALUES (9)",
     """CREATE TABLE runtime_tasks (
         task_id TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE,
         launch_id TEXT NOT NULL UNIQUE, config TEXT NOT NULL,
@@ -60,7 +60,7 @@ DDL = (
         process_tracking TEXT NOT NULL DEFAULT 'direct_children',
         process_resources TEXT NOT NULL DEFAULT '[]',
         execution_scope TEXT NOT NULL DEFAULT '{"mode":"direct_child","state":"untracked","reason_code":null}',
-        %s, terminal TEXT
+        %s, terminal TEXT, resource_limits TEXT
     )""" % SESSION_COLUMN,
     """CREATE TABLE runtime_events (
         task_id TEXT NOT NULL REFERENCES runtime_tasks(task_id),
@@ -151,6 +151,11 @@ class TaskStore:
                     # Semantic version fence: old code must not ignore durable
                     # cleanup intent/outcomes in the workspace JSON.
                     db.execute("UPDATE runtime_format SET version = 8")
+                    versions = [8]
+                if versions == [8]:
+                    # Old code would launch a limited run without its limits.
+                    db.execute("ALTER TABLE runtime_tasks ADD COLUMN resource_limits TEXT")
+                    db.execute("UPDATE runtime_format SET version = 9")
                 elif versions != [RUNTIME_FORMAT]:
                     raise IncompatibleStore("Unsupported diagnostic runtime format")
 
@@ -193,6 +198,8 @@ class TaskStore:
         }
         if row["terminal"] is not None:
             snapshot["terminal"] = json.loads(row["terminal"])
+        if row["resource_limits"] is not None:
+            snapshot["resource_limits"] = json.loads(row["resource_limits"])
         return snapshot
 
     def _event(self, db, task_id, kind, resource_id=None, *, terminal_id=None, input_id=None):
@@ -266,7 +273,7 @@ class TaskStore:
                required_limits=None):
         # Never resolve an unrestricted receipt as success for a newly required
         # control. Reject before workspace normalization or a write transaction.
-        require_limits(required_limits)
+        limits = require_limits(required_limits, fixture=config.get("fixture") if type(config) is dict else None)
         if type(config) is not dict:
             raise InvalidSnapshot("Expected a diagnostic fixture configuration")
         if config.get("fixture") == "terminal" and set(config) == {"fixture", "lifetime_seconds", "output_limit"}:
@@ -283,6 +290,8 @@ class TaskStore:
         # Keep the historical default request fingerprint for original receipts.
         if process_scope != "direct_child":
             request["process_scope"] = process_scope
+        if limits:
+            request["required_limits"] = limits
         if workspace_request is not None:
             if type(workspace_request) is not dict or set(workspace_request) != {"repository", "base_revision"}:
                 raise InvalidSnapshot("Invalid workspace request")
@@ -306,14 +315,15 @@ class TaskStore:
                 "plan": None, "identity": None, "error_code": None, "error_message": None})
             db.execute("""INSERT INTO runtime_tasks
                 (task_id, run_id, launch_id, config, state, version, sequence, reason, created_at, updated_at,
-                 workspace, process_tracking, execution_scope, session_id, terminal)
-                VALUES (?, ?, ?, ?, 'queued', 1, 0, 'pending_fixture_start', ?, ?, ?, ?, ?, ?, ?)""",
+                 workspace, process_tracking, execution_scope, session_id, terminal, resource_limits)
+                VALUES (?, ?, ?, ?, 'queued', 1, 0, 'pending_fixture_start', ?, ?, ?, ?, ?, ?, ?, ?)""",
                        (task_id, run_id, launch_id, canonical_json(config), now, now, workspace,
                         "linux_subreaper" if process_scope == "linux_subreaper" else "direct_children",
                         canonical_json({"mode": process_scope,
                                         "state": "pending" if process_scope == "linux_subreaper" else "untracked",
                                         "reason_code": None}), session_id,
-                        canonical_json(new_terminal()) if config["fixture"] == "terminal" else None))
+                        canonical_json(new_terminal()) if config["fixture"] == "terminal" else None,
+                        canonical_json(limits) if limits else None))
             self._event(db, task_id, "task.submitted")
             return self._receipt(db, idempotency_key, digest, self._snapshot(self._row(db, task_id)))
 

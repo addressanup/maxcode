@@ -10,6 +10,16 @@ RUN apt-get update \
 # Lingering starts this user's manager at boot without a login session.
 RUN useradd --create-home --uid 10001 maxcode \
     && mkdir -p /var/lib/systemd/linger && touch /var/lib/systemd/linger/maxcode
+# A `docker exec` process during boot sits in the container's root control group
+# and stops systemd from enabling controllers. Once the user manager is up, a
+# process named maxcode-user-manager-ready appears in `docker top`, so callers
+# can wait without `docker exec`.
+RUN ln -s /usr/bin/sleep /usr/local/bin/maxcode-user-manager-ready \
+    && printf '%s\n' '[Unit]' 'Description=Show that the maxcode test user manager is ready' \
+       'Requires=user@10001.service' 'After=user@10001.service' '' '[Service]' \
+       'ExecStart=/usr/local/bin/maxcode-user-manager-ready infinity' '' \
+       '[Install]' 'WantedBy=multi-user.target' > /etc/systemd/system/maxcode-ready.service \
+    && systemctl enable maxcode-ready.service
 WORKDIR /work
 COPY pyproject.toml constraints.txt ./
 COPY src/ ./src/

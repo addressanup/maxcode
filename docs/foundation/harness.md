@@ -45,18 +45,23 @@ Grading every task with Swift and Xcode is a native Mac opt-in:
 MAXCODE_MAC_EVAL_ORACLE=1 .venv/bin/python -m unittest discover -s tests -p test_eval_tasks.py -v
 ```
 
-Linux systemd user-unit tests run in a privileged container whose first process
-is systemd, on Ubuntu 24.04 by default; the Dockerfile names the Ubuntu 26.04
-base to pass as `BASE`. In containers, `is-system-running` can report
-`degraded` because kernel modules cannot load; the user manager still works.
+Linux systemd tests run in a privileged container whose first process is
+systemd, on Ubuntu 24.04 by default; the Dockerfile names the Ubuntu 26.04 base
+to pass as `BASE`. Do not `docker exec` into the container while it boots: that
+process lands in the container's root control group and stops systemd from
+enabling the memory, CPU and process controllers. Wait for the
+`maxcode-user-manager-ready` process in `docker top` instead. Opting in with
+`MAXCODE_SYSTEMD_UNITS=1` also runs the native limit tests, which fail rather
+than skip when the controllers are missing.
 
 ```sh
 docker build -f Dockerfile.systemd-tests -t maxcode-systemd-tests:local .
 docker run -d --rm --name maxcode-systemd-tests --privileged --cgroupns=private \
   --tmpfs /run --tmpfs /run/lock maxcode-systemd-tests:local
-docker exec maxcode-systemd-tests systemctl is-system-running --wait
-docker exec -u maxcode -e MAXCODE_SYSTEMD_UNITS=1 maxcode-systemd-tests \
-  /opt/maxcode/bin/python -m unittest discover -s tests -p 'test_systemd*.py' -v
+until docker top maxcode-systemd-tests | grep -q maxcode-user-manager-ready; do sleep 0.5; done
+docker exec -u maxcode -w /work/tests -e MAXCODE_SYSTEMD_UNITS=1 maxcode-systemd-tests \
+  /opt/maxcode/bin/python -m unittest -v test_systemd_units test_systemd_platform \
+  test_linux_limits test_linux_limits_platform
 docker stop maxcode-systemd-tests
 ```
 

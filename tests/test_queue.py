@@ -20,7 +20,7 @@ import jsonschema
 from harness_state import Artifact, InvalidSnapshot, SessionStore, StorageError
 from harness_runtime.control import Runtime, child_environment, service_lock
 from harness_runtime.service import DispatchFailed, QueueService, run_service, service_status
-from harness_runtime.store import ACTIVE, TERMINAL, TaskStore, fixture_config
+from harness_runtime.store import ACTIVE, RUNTIME_FORMAT, TERMINAL, TaskStore, fixture_config
 
 
 TIMEOUT = 60
@@ -135,7 +135,7 @@ class QueueStoreTests(unittest.TestCase):
         self.assertEqual(reopened.submit(config, idempotency_key="old"), receipt)
         self.assertEqual(reopened.configure_queue(1)["available"], 0)
         with reopened.database._transaction() as db:
-            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 8)
+            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], RUNTIME_FORMAT)
             self.assertEqual(db.execute("SELECT receipt FROM runtime_requests WHERE key = 'old'").fetchone()[0], receipt_bytes)
 
     def test_migration_fault_rolls_back_new_objects_and_version(self):

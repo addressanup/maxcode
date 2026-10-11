@@ -256,18 +256,22 @@ records the exact supported boundary.
 ## Mandatory resource requests
 
 `run --require-limits JSON` declares mandatory limits for the requested run.
-The current trusted diagnostic profile cannot enforce any of the four controls,
-so a nonempty valid request returns exit 8 with `resource_limit_unavailable`.
-This happens before opening state, resolving an old receipt, creating a task,
-probing the PTY/process scope, preparing Git or starting a supervisor. It applies
-to both fixtures and `--enqueue` as well as immediate dispatch.
+On Linux, the counter fixture can be limited by `memory_bytes` and `processes`
+when the systemd user manager is reachable and its control group has the
+`memory` and `pids` controllers. Every other request returns exit 8 with
+`resource_limit_unavailable`: `cpu_time_ms` and `disk_bytes` everywhere, any
+control for the terminal fixture, and any control on macOS or on hosts without
+that manager. Rejection happens before opening state, resolving an old receipt,
+creating a task, probing the PTY/process scope, preparing Git or starting a
+supervisor, for `--enqueue` as well as immediate dispatch.
 
 ```sh
 harness run --fixture counter --idempotency-key limited-demo --require-limits '{"memory_bytes":268435456,"processes":8}'
 ```
 
-This example is rejected; it starts no work. Every supplied control is
-mandatory. There is no automatic retry with fewer controls.
+On a supported Linux host this example runs the counter with a 256 MiB memory
+limit and an 8-task limit; elsewhere it is rejected and starts no work. Every
+supplied control is mandatory. There is no automatic retry with fewer controls.
 
 | Key | Unit | Requested scope |
 |---|---|---|
@@ -292,22 +296,37 @@ the keyword was omitted; explicit JSON `null` is invalid.
 Rejection creates no receipt and reserves no idempotency key. A caller that
 deliberately removes the requirements makes an unrestricted submission.
 
-`doctor` now includes `resource_limits` with `schema_version=1`,
-`profile=trusted_diagnostic` and four control entries. Each has `supported=false`,
-its `unit` and `requested_scope`, and
-`reason_code=resource_limit_backend_unavailable`. These describe requested scopes,
-not observed usage or active enforcement. The existing capability boolean remains
-false. Queue concurrency, output retention and the finite fixture do not supply
-CPU, memory, disk or process limits. Inherited host restrictions are not verified
-or adopted as runtime guarantees.
+Admitted limits are stored with the task (runtime format 9), shown as the
+snapshot's `resource_limits` object and included in the idempotency
+fingerprint, so a retry with different limits conflicts.
 
-The field is optional in the response schema for historical compatibility;
-new responses always include it. Schema consumers must use the updated packaged
-schema. Formats remain canonical 2 / runtime 8. No nonempty resource policy is
-persisted or accepted. A future enforcement backend needs durable policy identity,
-launch-time control, descendant coverage and failure evidence before admission.
-This [first F5 slice](artifacts/changes/resource-admission-contract.md) does not
-change the trusted-user boundary or qualify an installed OS service.
+### Linux enforcement
+
+The supervisor starts the fixture with `systemd-run --user --scope`, which puts
+the fixture and everything it starts in a new control group with `MemoryMax`,
+`MemorySwapMax=0` and `TasksMax`; the supervisor stays outside it. A shell gate
+inside the scope waits until the supervisor has confirmed, from the kernel's
+`memory.max`, `memory.swap.max` and `pids.max` files, that the requested values
+are in force. If that check fails or the scope does not appear within 10
+seconds, the fixture never runs and the run fails with
+`resource_limit_unavailable`. An out-of-memory kill fails the run with
+`memory_limit_exceeded`. A process limit refuses new processes and threads, so
+it is stricter than its name. The kernel keeps enforcing both limits if the
+supervisor is lost; a supervisor lost before the check finishes leaves the
+fixture unstarted. Workspace preparation commands are not limited. See the
+[change brief](artifacts/changes/linux-resource-limits.md).
+
+`doctor` includes `resource_limits` with `schema_version=2`,
+`profile=trusted_diagnostic` and four control entries. Each has `supported`, its
+`unit` and `requested_scope`, a `reason_code` when unsupported, the `mechanism`
+when supported and the `fixtures` it applies to. The response schema still
+accepts the earlier version-1 report. The `resource_limits` capability boolean
+stays false until all four controls are enforced. Queue concurrency, output
+retention and the finite fixture do not supply limits, and inherited host
+restrictions are not adopted as runtime guarantees. The
+[first F5 slice](artifacts/changes/resource-admission-contract.md) defined this
+admission contract. Neither slice changes the trusted-user boundary or
+qualifies an installed OS service.
 
 ## CLI outcomes and limits
 

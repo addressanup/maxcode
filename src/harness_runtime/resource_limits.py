@@ -1,12 +1,16 @@
 """Mandatory resource requests for the trusted diagnostic execution profile.
 
-No native resource enforcement backend is implemented. Availability of an OS
-API or an inherited process limit must never make one of these controls supported.
+Linux enforces memory and process limits for the counter fixture through a
+gated systemd user scope when the user manager has both controllers. Every
+other control, fixture and host rejects nonempty requests before effects.
+Availability of an OS API or an inherited process limit never makes a control
+supported.
 """
 
 import json
 
 from harness_state import InvalidSnapshot, StateError
+from . import linux_limits
 
 
 MAX_VALUE = 2**53 - 1
@@ -17,6 +21,9 @@ _CONTROLS = {
     "disk_bytes": ("bytes", "run_owned_storage"),
     "processes": ("count", "run_process_tree"),
 }
+_MECHANISMS = {"memory_bytes": "cgroup_memory_max_without_swap", "processes": "cgroup_pids_max_counting_threads"}
+_UNAVAILABLE = {"cpu_time_ms": "cpu_time_enforcement_unavailable", "disk_bytes": "disk_enforcement_unavailable"}
+LIMITED_FIXTURES = ("counter",)
 
 
 class ResourceLimitUnavailable(StateError):
@@ -51,22 +58,34 @@ def parse_required_limits(raw):
     return validate_required_limits(value)
 
 
-def require_limits(value):
+def supported_controls():
+    """Controls this host enforces, and why the others are unavailable."""
+    available, reason = linux_limits.backend_status()
+    return (set(_MECHANISMS) if available else set()), reason
+
+
+def require_limits(value, fixture="counter"):
+    """Return the validated request, or raise unless every control is enforced."""
     # None is the API's omitted keyword, never an accepted JSON request.
     limits = validate_required_limits({} if value is None else value)
-    if limits:
+    if not limits:
+        return None
+    supported = supported_controls()[0] if fixture in LIMITED_FIXTURES else set()
+    missing = sorted(set(limits) - supported)
+    if missing:
         raise ResourceLimitUnavailable(
             "Mandatory resource controls are unavailable in the trusted diagnostic profile: %s. "
-            "No resource-limited execution was admitted." % ", ".join(sorted(limits)))
+            "No resource-limited execution was admitted." % ", ".join(missing))
+    return limits
 
 
 def capability():
-    return {
-        "schema_version": 1,
-        "profile": "trusted_diagnostic",
-        "controls": {
-            name: {"supported": False, "unit": unit, "requested_scope": scope,
-                   "reason_code": "resource_limit_backend_unavailable"}
-            for name, (unit, scope) in _CONTROLS.items()
-        },
-    }
+    supported, reason = supported_controls()
+    controls = {}
+    for name, (unit, scope) in _CONTROLS.items():
+        enforced = name in supported
+        controls[name] = {"supported": enforced, "unit": unit, "requested_scope": scope,
+                          "reason_code": None if enforced else _UNAVAILABLE.get(name, reason),
+                          "mechanism": _MECHANISMS[name] if enforced else None,
+                          "fixtures": list(LIMITED_FIXTURES) if enforced else []}
+    return {"schema_version": 2, "profile": "trusted_diagnostic", "controls": controls}

@@ -183,7 +183,7 @@ def dispatch(args):
         }, 0
     # Capability rejection must precede opening (and migrating) durable state.
     if command == "run":
-        require_limits(args.require_limits)
+        require_limits(args.require_limits, fixture=args.fixture)
     if command == "run" and args.process_scope == "linux-subreaper":
         require_available()
     if command == "service" and args.service_command == "run":

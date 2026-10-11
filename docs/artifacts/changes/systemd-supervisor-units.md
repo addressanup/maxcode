@@ -84,12 +84,14 @@ left alone, because stopping it would kill processes whose effects are unknown.
 - **Ubuntu 24.04, systemd 255.** The user manager has the `cpu`, `memory` and
   `pids` controllers. An exited, empty unit reports no control group; a
   leftover background process keeps the group, with a task count of 1.
-- **Ubuntu 26.04, systemd 259.** No controllers are enabled until a unit asks
-  for one, so the user manager starts with none, and a unit that holds a
-  leftover process reports no task count. The removal rule treats an
-  unmeasured count as not empty, so such units are kept. The limits slice must
-  check delegation through the manager, not by reading the user manager's
-  controller list.
+- **Ubuntu 26.04, systemd 259.** In these runs the user manager had no
+  controllers, and a unit that held a leftover process reported no task count.
+  The removal rule treats an unmeasured count as not empty, so such units were
+  kept. *Correction, found in the
+  [limits slice](linux-resource-limits.md):* systemd 259 does enable the
+  controllers. They were missing because a `docker exec` during boot left a
+  process in the container's root control group, which blocks systemd from
+  enabling them. Both releases behave the same after a clean boot.
 - **Both.** A second unit with a loaded name is refused. A program that does
   not exist creates no unit. With `Type=exec`, `systemd-run` reports a start
   that fails. In containers, `systemd-modules-load.service` fails because no

@@ -22,7 +22,7 @@ from harness_runtime.control import Runtime, child_environment, owner_lock
 from harness_runtime.cli import main
 from harness_runtime.processes import ProcessOwner, ProcessStopped
 from harness_runtime.session_projection import project_checkpoint
-from harness_runtime.store import ACTIVE, TERMINAL, TaskStore, fixture_config
+from harness_runtime.store import ACTIVE, RUNTIME_FORMAT, TERMINAL, TaskStore, fixture_config
 from harness_runtime.terminal_broker import TerminalBroker
 from harness_runtime.terminal_state import TerminalUnavailable, decode_input, terminal_config
 from session_assertions import assert_session_history
@@ -231,6 +231,7 @@ class TerminalStoreTests(unittest.TestCase):
             task = receipt["snapshot"]["task_id"]
             with store.database._transaction(write=True) as db:
                 db.execute("ALTER TABLE runtime_tasks DROP COLUMN terminal")
+                db.execute("ALTER TABLE runtime_tasks DROP COLUMN resource_limits")
                 db.execute("UPDATE runtime_format SET version = 6")
                 before = {table: [tuple(row) for row in db.execute("SELECT * FROM " + table)]
                           for table in ("runtime_requests", "runtime_events", "snapshots", "artifacts", "events", "requests")}
@@ -240,7 +241,7 @@ class TerminalStoreTests(unittest.TestCase):
             with reopened.database._transaction() as db:
                 for table, rows in before.items():
                     self.assertEqual([tuple(row) for row in db.execute("SELECT * FROM " + table)], rows)
-                self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 8)
+                self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], RUNTIME_FORMAT)
             assert_session_history(self, reopened, task)
 
     def test_unavailable_terminal_rejects_before_database_creation(self):

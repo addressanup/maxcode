@@ -94,129 +94,478 @@
   ],
   "$defs": {
     "resourceLimits": {
-      "type": "object",
-      "properties": {
-        "schema_version": {
-          "const": 1
-        },
-        "profile": {
-          "const": "trusted_diagnostic"
-        },
-        "controls": {
+      "oneOf": [
+        {
           "type": "object",
           "properties": {
-            "cpu_time_ms": {
-              "type": "object",
-              "properties": {
-                "supported": {
-                  "const": false
-                },
-                "unit": {
-                  "const": "milliseconds"
-                },
-                "requested_scope": {
-                  "const": "run_process_tree"
-                },
-                "reason_code": {
-                  "const": "resource_limit_backend_unavailable"
-                }
-              },
-              "required": [
-                "supported",
-                "unit",
-                "requested_scope",
-                "reason_code"
-              ],
-              "additionalProperties": false
+            "schema_version": {
+              "const": 1
             },
-            "memory_bytes": {
-              "type": "object",
-              "properties": {
-                "supported": {
-                  "const": false
-                },
-                "unit": {
-                  "const": "bytes"
-                },
-                "requested_scope": {
-                  "const": "run_process_tree"
-                },
-                "reason_code": {
-                  "const": "resource_limit_backend_unavailable"
-                }
-              },
-              "required": [
-                "supported",
-                "unit",
-                "requested_scope",
-                "reason_code"
-              ],
-              "additionalProperties": false
+            "profile": {
+              "const": "trusted_diagnostic"
             },
-            "disk_bytes": {
+            "controls": {
               "type": "object",
               "properties": {
-                "supported": {
-                  "const": false
+                "cpu_time_ms": {
+                  "type": "object",
+                  "properties": {
+                    "supported": {
+                      "const": false
+                    },
+                    "unit": {
+                      "const": "milliseconds"
+                    },
+                    "requested_scope": {
+                      "const": "run_process_tree"
+                    },
+                    "reason_code": {
+                      "const": "resource_limit_backend_unavailable"
+                    }
+                  },
+                  "required": [
+                    "supported",
+                    "unit",
+                    "requested_scope",
+                    "reason_code"
+                  ],
+                  "additionalProperties": false
                 },
-                "unit": {
-                  "const": "bytes"
+                "memory_bytes": {
+                  "type": "object",
+                  "properties": {
+                    "supported": {
+                      "const": false
+                    },
+                    "unit": {
+                      "const": "bytes"
+                    },
+                    "requested_scope": {
+                      "const": "run_process_tree"
+                    },
+                    "reason_code": {
+                      "const": "resource_limit_backend_unavailable"
+                    }
+                  },
+                  "required": [
+                    "supported",
+                    "unit",
+                    "requested_scope",
+                    "reason_code"
+                  ],
+                  "additionalProperties": false
                 },
-                "requested_scope": {
-                  "const": "run_owned_storage"
+                "disk_bytes": {
+                  "type": "object",
+                  "properties": {
+                    "supported": {
+                      "const": false
+                    },
+                    "unit": {
+                      "const": "bytes"
+                    },
+                    "requested_scope": {
+                      "const": "run_owned_storage"
+                    },
+                    "reason_code": {
+                      "const": "resource_limit_backend_unavailable"
+                    }
+                  },
+                  "required": [
+                    "supported",
+                    "unit",
+                    "requested_scope",
+                    "reason_code"
+                  ],
+                  "additionalProperties": false
                 },
-                "reason_code": {
-                  "const": "resource_limit_backend_unavailable"
+                "processes": {
+                  "type": "object",
+                  "properties": {
+                    "supported": {
+                      "const": false
+                    },
+                    "unit": {
+                      "const": "count"
+                    },
+                    "requested_scope": {
+                      "const": "run_process_tree"
+                    },
+                    "reason_code": {
+                      "const": "resource_limit_backend_unavailable"
+                    }
+                  },
+                  "required": [
+                    "supported",
+                    "unit",
+                    "requested_scope",
+                    "reason_code"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [
-                "supported",
-                "unit",
-                "requested_scope",
-                "reason_code"
-              ],
-              "additionalProperties": false
-            },
-            "processes": {
-              "type": "object",
-              "properties": {
-                "supported": {
-                  "const": false
-                },
-                "unit": {
-                  "const": "count"
-                },
-                "requested_scope": {
-                  "const": "run_process_tree"
-                },
-                "reason_code": {
-                  "const": "resource_limit_backend_unavailable"
-                }
-              },
-              "required": [
-                "supported",
-                "unit",
-                "requested_scope",
-                "reason_code"
+                "cpu_time_ms",
+                "memory_bytes",
+                "disk_bytes",
+                "processes"
               ],
               "additionalProperties": false
             }
           },
           "required": [
-            "cpu_time_ms",
-            "memory_bytes",
-            "disk_bytes",
-            "processes"
+            "schema_version",
+            "profile",
+            "controls"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "schema_version": {
+              "const": 2
+            },
+            "profile": {
+              "const": "trusted_diagnostic"
+            },
+            "controls": {
+              "type": "object",
+              "properties": {
+                "cpu_time_ms": {
+                  "type": "object",
+                  "properties": {
+                    "supported": {
+                      "const": false
+                    },
+                    "unit": {
+                      "const": "milliseconds"
+                    },
+                    "requested_scope": {
+                      "const": "run_process_tree"
+                    },
+                    "reason_code": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "minLength": 1
+                    },
+                    "mechanism": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "minLength": 1
+                    },
+                    "fixtures": {
+                      "type": "array",
+                      "items": {
+                        "enum": [
+                          "counter"
+                        ]
+                      },
+                      "uniqueItems": true
+                    }
+                  },
+                  "required": [
+                    "supported",
+                    "unit",
+                    "requested_scope",
+                    "reason_code",
+                    "mechanism",
+                    "fixtures"
+                  ],
+                  "additionalProperties": false,
+                  "if": {
+                    "properties": {
+                      "supported": {
+                        "const": true
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "reason_code": {
+                        "type": "null"
+                      },
+                      "mechanism": {
+                        "type": "string"
+                      },
+                      "fixtures": {
+                        "minItems": 1
+                      }
+                    }
+                  },
+                  "else": {
+                    "properties": {
+                      "reason_code": {
+                        "type": "string"
+                      },
+                      "mechanism": {
+                        "type": "null"
+                      },
+                      "fixtures": {
+                        "maxItems": 0
+                      }
+                    }
+                  }
+                },
+                "memory_bytes": {
+                  "type": "object",
+                  "properties": {
+                    "supported": {
+                      "type": "boolean"
+                    },
+                    "unit": {
+                      "const": "bytes"
+                    },
+                    "requested_scope": {
+                      "const": "run_process_tree"
+                    },
+                    "reason_code": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "minLength": 1
+                    },
+                    "mechanism": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "minLength": 1
+                    },
+                    "fixtures": {
+                      "type": "array",
+                      "items": {
+                        "enum": [
+                          "counter"
+                        ]
+                      },
+                      "uniqueItems": true
+                    }
+                  },
+                  "required": [
+                    "supported",
+                    "unit",
+                    "requested_scope",
+                    "reason_code",
+                    "mechanism",
+                    "fixtures"
+                  ],
+                  "additionalProperties": false,
+                  "if": {
+                    "properties": {
+                      "supported": {
+                        "const": true
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "reason_code": {
+                        "type": "null"
+                      },
+                      "mechanism": {
+                        "type": "string"
+                      },
+                      "fixtures": {
+                        "minItems": 1
+                      }
+                    }
+                  },
+                  "else": {
+                    "properties": {
+                      "reason_code": {
+                        "type": "string"
+                      },
+                      "mechanism": {
+                        "type": "null"
+                      },
+                      "fixtures": {
+                        "maxItems": 0
+                      }
+                    }
+                  }
+                },
+                "disk_bytes": {
+                  "type": "object",
+                  "properties": {
+                    "supported": {
+                      "const": false
+                    },
+                    "unit": {
+                      "const": "bytes"
+                    },
+                    "requested_scope": {
+                      "const": "run_owned_storage"
+                    },
+                    "reason_code": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "minLength": 1
+                    },
+                    "mechanism": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "minLength": 1
+                    },
+                    "fixtures": {
+                      "type": "array",
+                      "items": {
+                        "enum": [
+                          "counter"
+                        ]
+                      },
+                      "uniqueItems": true
+                    }
+                  },
+                  "required": [
+                    "supported",
+                    "unit",
+                    "requested_scope",
+                    "reason_code",
+                    "mechanism",
+                    "fixtures"
+                  ],
+                  "additionalProperties": false,
+                  "if": {
+                    "properties": {
+                      "supported": {
+                        "const": true
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "reason_code": {
+                        "type": "null"
+                      },
+                      "mechanism": {
+                        "type": "string"
+                      },
+                      "fixtures": {
+                        "minItems": 1
+                      }
+                    }
+                  },
+                  "else": {
+                    "properties": {
+                      "reason_code": {
+                        "type": "string"
+                      },
+                      "mechanism": {
+                        "type": "null"
+                      },
+                      "fixtures": {
+                        "maxItems": 0
+                      }
+                    }
+                  }
+                },
+                "processes": {
+                  "type": "object",
+                  "properties": {
+                    "supported": {
+                      "type": "boolean"
+                    },
+                    "unit": {
+                      "const": "count"
+                    },
+                    "requested_scope": {
+                      "const": "run_process_tree"
+                    },
+                    "reason_code": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "minLength": 1
+                    },
+                    "mechanism": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "minLength": 1
+                    },
+                    "fixtures": {
+                      "type": "array",
+                      "items": {
+                        "enum": [
+                          "counter"
+                        ]
+                      },
+                      "uniqueItems": true
+                    }
+                  },
+                  "required": [
+                    "supported",
+                    "unit",
+                    "requested_scope",
+                    "reason_code",
+                    "mechanism",
+                    "fixtures"
+                  ],
+                  "additionalProperties": false,
+                  "if": {
+                    "properties": {
+                      "supported": {
+                        "const": true
+                      }
+                    }
+                  },
+                  "then": {
+                    "properties": {
+                      "reason_code": {
+                        "type": "null"
+                      },
+                      "mechanism": {
+                        "type": "string"
+                      },
+                      "fixtures": {
+                        "minItems": 1
+                      }
+                    }
+                  },
+                  "else": {
+                    "properties": {
+                      "reason_code": {
+                        "type": "string"
+                      },
+                      "mechanism": {
+                        "type": "null"
+                      },
+                      "fixtures": {
+                        "maxItems": 0
+                      }
+                    }
+                  }
+                }
+              },
+              "required": [
+                "cpu_time_ms",
+                "memory_bytes",
+                "disk_bytes",
+                "processes"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "schema_version",
+            "profile",
+            "controls"
           ],
           "additionalProperties": false
         }
-      },
-      "required": [
-        "schema_version",
-        "profile",
-        "controls"
-      ],
-      "additionalProperties": false
+      ]
     },
     "controlCursor": {
       "type": "object",
@@ -492,6 +841,33 @@
         },
         "terminal": {
           "$ref": "#/$defs/terminal"
+        },
+        "resource_limits": {
+          "type": "object",
+          "properties": {
+            "cpu_time_ms": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "memory_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "disk_bytes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            },
+            "processes": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 9007199254740991
+            }
+          },
+          "additionalProperties": false,
+          "minProperties": 1
         }
       },
       "required": [
@@ -893,7 +1269,8 @@
                 5,
                 6,
                 7,
-                8
+                8,
+                9
               ]
             },
             "state_directory": {

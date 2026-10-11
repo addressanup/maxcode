@@ -5,8 +5,10 @@ import json
 
 def remove_session_bindings(db):
     """Test-only downgrade inside a private fixture's transaction."""
-    if "terminal" in {row[1] for row in db.execute("PRAGMA table_info(runtime_tasks)")}:
-        db.execute("ALTER TABLE runtime_tasks DROP COLUMN terminal")
+    columns = {row[1] for row in db.execute("PRAGMA table_info(runtime_tasks)")}
+    for column in ("terminal", "resource_limits"):
+        if column in columns:
+            db.execute("ALTER TABLE runtime_tasks DROP COLUMN " + column)
     db.execute("DROP TABLE runtime_session_events")
     db.execute("DROP INDEX runtime_session_identity")
     db.execute("ALTER TABLE runtime_tasks DROP COLUMN session_id")

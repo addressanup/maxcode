@@ -19,7 +19,7 @@ import jsonschema
 from harness_state import Conflict, IdempotencyConflict, InvalidSnapshot, StorageError
 from harness_runtime.control import Runtime, child_environment
 from harness_runtime.git_workspace import Git, GitInterrupted, Workspaces, workspace_request
-from harness_runtime.store import TaskStore, fixture_config
+from harness_runtime.store import RUNTIME_FORMAT, TaskStore, fixture_config
 from harness_runtime.supervisor import supervise
 
 # Positive Python-process completion allowance, separate from Git's own limit.
@@ -441,7 +441,7 @@ supervise(runtime, sys.argv[2])
         self.assertEqual(migrated.submit(fixture_config(), idempotency_key="legacy"), old_receipt)
         self.assertIsNone(migrated.get(receipt["snapshot"]["task_id"])["workspace"])
         with migrated.database._transaction() as db:
-            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 8)
+            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], RUNTIME_FORMAT)
 
     def test_cli_repository_task_and_diff_contract(self):
         code, response = self.cli("run", "--fixture", "counter", "--steps", "1", "--interval-ms", "1",

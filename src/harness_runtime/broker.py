@@ -13,8 +13,10 @@ from typing import Optional
 
 from harness_state import Conflict
 from .control import child_environment
-from .processes import run_process, signal_child
+from .linux_limits import SCOPE_TIMEOUT_SECONDS, LimitGate
+from .processes import ProcessStopped, run_process, signal_child
 from .store import ACTIVE
+from .systemd_units import SupervisorUnitsUnavailable
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,8 @@ class _ProcessBroker:
         # A later command cannot refresh a stale owner's generation.
         self._generation = owner.generation
         self._scope = snapshot["execution_scope"]["mode"]
+        self._limits = snapshot.get("resource_limits")
+        self._gate: Optional[LimitGate] = None
         self._binding: Optional[ProcessBinding] = None
         self._process: Optional[subprocess.Popen[bytes]] = None
         self._argv: tuple[str, ...] = ()
@@ -106,11 +110,15 @@ class _ProcessBroker:
         self._require_resource(resource_id)
         if self._process is not None:
             raise Conflict("The broker already holds this process handle")
+        gate_fd = self._gate.read_fd if self._gate else None
         # Retain immediately, before any launch-success write or callback.
         self._process = subprocess.Popen(self._argv, cwd=str(self._cwd), env=self._environment,
                                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                          stderr=subprocess.STDOUT if self._merge_stderr else subprocess.PIPE,
-                                         start_new_session=True, close_fds=True)
+                                         start_new_session=True, close_fds=True,
+                                         pass_fds=() if gate_fd is None else (gate_fd,))
+        if self._gate:
+            self._gate.started()
         return self._process
 
     def record(self, resource_id, state, **fields):
@@ -120,17 +128,19 @@ class _ProcessBroker:
 
     def stop_reason(self):
         self._require_owner()
-        return self._owner.stop_reason()
+        return self._owner.stop_reason() or (self._gate.failure if self._gate else None)
 
     def poll_io(self):
         """Optional nonblocking owner I/O before each stop/admission decision."""
+        if self._gate and self._process is not None:
+            self._gate.poll(self._process.pid)
 
     def read_output(self, fd, size):
         return os.read(fd, size)
 
     def exit_reason(self):
         """Transport-specific failure evidence required before recording exit."""
-        return None
+        return self._gate.exit_reason() if self._gate else None
 
     def signal(self, resource_id, sig, *, emergency=False):
         self._require_resource(resource_id)
@@ -176,9 +186,22 @@ class CounterBroker(_ProcessBroker):
         config = self._require_owner()["config"]
         argv = (sys.executable, "-I", str(Path(__file__).with_name("fixture.py")),
                 "--steps", str(config["steps"]), "--interval-ms", str(config["interval_ms"]))
-        return self._run(argv, cwd=cwd, env=child_environment(),
-                         timeout=config["steps"] * config["interval_ms"] / 1000 + 5,
-                         merge_stderr=True, on_start=self._started, on_output=self._output)
+        environment = child_environment()
+        timeout = config["steps"] * config["interval_ms"] / 1000 + 5
+        if self._limits:
+            try:
+                self._gate = LimitGate(self._owner.store.database.path.parent, self._run_id, self._limits,
+                                       argv, environment)
+            except SupervisorUnitsUnavailable:
+                raise ProcessStopped("resource_limit_unavailable") from None
+            argv, environment = tuple(self._gate.argv), self._gate.environment
+            timeout += SCOPE_TIMEOUT_SECONDS
+        try:
+            return self._run(argv, cwd=cwd, env=environment, timeout=timeout,
+                             merge_stderr=True, on_start=self._started, on_output=self._output)
+        finally:
+            if self._gate:
+                self._gate.close()
 
     def _started(self, pid):
         self._require_owner()

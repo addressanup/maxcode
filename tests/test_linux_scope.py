@@ -21,7 +21,7 @@ from harness_state import Conflict, IdempotencyConflict, InvalidSnapshot
 from harness_runtime.cli import main
 from harness_runtime.control import Runtime, child_environment
 from harness_runtime.linux_scope import ScopeUnavailable
-from harness_runtime.store import TaskStore, fixture_config
+from harness_runtime.store import RUNTIME_FORMAT, TaskStore, fixture_config
 from harness_runtime.supervisor import supervise
 
 
@@ -114,7 +114,7 @@ class ScopeStoreTests(unittest.TestCase):
                          {"mode": "direct_child", "state": "untracked", "reason_code": None})
         validate_snapshot(receipt["snapshot"])
         with migrated.database._transaction() as db:
-            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 8)
+            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], RUNTIME_FORMAT)
 
     def test_unavailable_cli_mode_rejects_without_creating_a_task(self):
         stdout = io.StringIO()

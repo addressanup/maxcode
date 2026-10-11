@@ -14,7 +14,6 @@ import time
 from pathlib import Path
 
 from harness_state import StateError, StorageError
-from .control import child_environment
 from .native_service import _user_manager_socket
 
 SYSTEMD_RUN = "/usr/bin/systemd-run"
@@ -154,6 +153,8 @@ class SystemdUnits:
 
     def launch(self, task_id, run_id):
         """Start one supervisor unit; return its name, or raise OSError if none exists."""
+        # The store imports this module through resource limits; control imports the store.
+        from .control import child_environment
         name = unit_name(self.directory, run_id)
         argv = [SYSTEMD_RUN, "--user", "--no-ask-password", "--quiet", "--unit=" + name,
                 "--description=maxcode supervisor " + run_id,

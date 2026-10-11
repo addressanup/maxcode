@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import jsonschema
 import harness_runtime
-from harness_state import InvalidSnapshot
+from harness_state import IdempotencyConflict, InvalidSnapshot
 from harness_runtime.cli import dispatch, main, parser
 from harness_runtime.control import Runtime, child_environment
 from harness_runtime.resource_limits import (
@@ -25,6 +25,21 @@ from session_assertions import assert_session_history
 
 
 CONTROLS = ("cpu_time_ms", "memory_bytes", "disk_bytes", "processes")
+ENFORCED = ("memory_bytes", "processes")
+BACKEND = "harness_runtime.resource_limits.linux_limits.backend_status"
+
+
+def no_backend():
+    return patch(BACKEND, return_value=(False, "systemd_user_manager_unavailable"))
+
+
+def backend():
+    return patch(BACKEND, return_value=(True, None))
+
+
+def schema_validator():
+    schema = json.loads(Path(harness_runtime.__file__).with_name("diagnostic-cli.v1.schema.json").read_text())
+    return jsonschema.Draft202012Validator(schema)
 
 
 class ResourceLimitContractTests(unittest.TestCase):
@@ -61,20 +76,44 @@ class ResourceLimitContractTests(unittest.TestCase):
             with self.subTest(raw=raw[:60]), self.assertRaises(InvalidSnapshot):
                 parse_required_limits(raw)
 
-    def test_all_requested_controls_fail_and_diagnostics_cannot_enable_them(self):
-        report = capability()
-        self.assertEqual(set(report["controls"]), set(CONTROLS))
-        for name in CONTROLS:
-            self.assertFalse(report["controls"][name]["supported"])
-            report["controls"][name]["supported"] = True
-            with self.subTest(name=name), self.assertRaises(ResourceLimitUnavailable) as caught:
-                require_limits({name: 1})
-            self.assertIn(name, str(caught.exception))
-            self.assertFalse(capability()["controls"][name]["supported"])
-        with self.assertRaises(ResourceLimitUnavailable) as caught:
-            require_limits(dict.fromkeys(CONTROLS, 987654321))
+    def test_without_a_backend_every_control_fails_and_diagnostics_cannot_enable_them(self):
+        with no_backend():
+            report = capability()
+            self.assertEqual(set(report["controls"]), set(CONTROLS))
+            for name in CONTROLS:
+                self.assertFalse(report["controls"][name]["supported"])
+                report["controls"][name]["supported"] = True
+                with self.subTest(name=name), self.assertRaises(ResourceLimitUnavailable) as caught:
+                    require_limits({name: 1})
+                self.assertIn(name, str(caught.exception))
+                self.assertFalse(capability()["controls"][name]["supported"])
+            with self.assertRaises(ResourceLimitUnavailable) as caught:
+                require_limits(dict.fromkeys(CONTROLS, 987654321))
         self.assertNotIn("987654321", str(caught.exception))
         self.assertIn(", ".join(sorted(CONTROLS)), str(caught.exception))
+
+    def test_a_backend_enforces_only_memory_and_processes_for_the_counter(self):
+        with backend():
+            request = {"memory_bytes": 64 << 20, "processes": 16}
+            self.assertEqual(require_limits(request), request)
+            self.assertEqual(require_limits(request, fixture="counter"), request)
+            for name in ("cpu_time_ms", "disk_bytes"):
+                with self.subTest(name=name), self.assertRaises(ResourceLimitUnavailable) as caught:
+                    require_limits(dict(request, **{name: 5}))
+                self.assertIn(name, str(caught.exception))
+                self.assertNotIn("memory_bytes", str(caught.exception))
+            for fixture in ("terminal", None):
+                with self.subTest(fixture=fixture), self.assertRaises(ResourceLimitUnavailable):
+                    require_limits({"processes": 4}, fixture=fixture)
+            report = capability()
+        for name in CONTROLS:
+            control = report["controls"][name]
+            self.assertEqual(control["supported"], name in ENFORCED)
+            self.assertEqual(control["fixtures"], ["counter"] if name in ENFORCED else [])
+            self.assertEqual(control["reason_code"] is None, name in ENFORCED)
+            self.assertEqual(control["mechanism"] is None, name not in ENFORCED)
+        self.assertEqual(report["controls"]["cpu_time_ms"]["reason_code"], "cpu_time_enforcement_unavailable")
+        self.assertEqual(report["controls"]["disk_bytes"]["reason_code"], "disk_enforcement_unavailable")
 
 
 class ResourceLimitStoreTests(unittest.TestCase):
@@ -91,19 +130,24 @@ class ResourceLimitStoreTests(unittest.TestCase):
     def test_store_rejects_before_transaction_workspace_or_receipt_lookup(self):
         original = self.store.submit(fixture_config(), idempotency_key="existing")
         before = self.dump()
-        for config in (fixture_config(), terminal_config()):
-            for key in ("new", "existing"):
-                for name in CONTROLS:
-                    with self.subTest(fixture=config["fixture"], key=key, name=name):
-                        with patch.object(self.store.database, "_transaction") as transaction, \
-                                patch("harness_runtime.store.normalize_workspace_request") as workspace, \
-                                patch.object(self.store, "_request") as receipt:
-                            with self.assertRaises(ResourceLimitUnavailable):
-                                self.store.submit(config, idempotency_key=key, required_limits={name: 1},
-                                                  workspace_request={"repository": "/absent", "base_revision": None})
-                            transaction.assert_not_called()
-                            workspace.assert_not_called()
-                            receipt.assert_not_called()
+        for available in (False, True):
+            for config in (fixture_config(), terminal_config()):
+                for key in ("new", "existing"):
+                    for name in CONTROLS:
+                        if available and config["fixture"] == "counter" and name in ENFORCED:
+                            continue
+                        with self.subTest(available=available, fixture=config["fixture"], key=key, name=name):
+                            with (backend() if available else no_backend()), \
+                                    patch.object(self.store.database, "_transaction") as transaction, \
+                                    patch("harness_runtime.store.normalize_workspace_request") as workspace, \
+                                    patch.object(self.store, "_request") as receipt:
+                                with self.assertRaises(ResourceLimitUnavailable):
+                                    self.store.submit(config, idempotency_key=key, required_limits={name: 1},
+                                                      workspace_request={"repository": "/absent",
+                                                                         "base_revision": None})
+                                transaction.assert_not_called()
+                                workspace.assert_not_called()
+                                receipt.assert_not_called()
         self.assertEqual(self.dump(), before)
         assert_session_history(self, self.store, original["snapshot"]["task_id"])
 
@@ -111,16 +155,47 @@ class ResourceLimitStoreTests(unittest.TestCase):
         for index, config in enumerate((fixture_config(), terminal_config())):
             key = "original-%d" % index
             receipt = self.store.submit(config, idempotency_key=key)
+            self.assertNotIn("resource_limits", receipt["snapshot"])
             task = receipt["snapshot"]["task_id"]
             self.store.cancel(task, idempotency_key="cancel-%d" % index)
             before = self.dump()
             reopened = TaskStore(self.runtime.directory / "state.sqlite3")
             self.assertEqual(reopened.submit(config, idempotency_key=key, required_limits={}), receipt)
             self.assertEqual(reopened.submit(config, idempotency_key=key, required_limits=None), receipt)
-            with self.assertRaises(ResourceLimitUnavailable):
+            with no_backend(), self.assertRaises(ResourceLimitUnavailable):
                 reopened.submit(config, idempotency_key=key, required_limits={"memory_bytes": 1})
             self.assertEqual(self.dump(), before)
             assert_session_history(self, self.store, task)
+
+    def test_admitted_limits_are_stored_fingerprinted_and_schema_valid(self):
+        limits = {"memory_bytes": 128 << 20, "processes": 32}
+        with backend():
+            receipt = self.store.submit(fixture_config(), idempotency_key="limited", required_limits=limits)
+            snapshot = receipt["snapshot"]
+            self.assertEqual(snapshot["resource_limits"], limits)
+            self.assertEqual(self.store.get(snapshot["task_id"])["resource_limits"], limits)
+            self.assertEqual(self.store.submit(fixture_config(), idempotency_key="limited",
+                                               required_limits=dict(reversed(list(limits.items())))), receipt)
+            for changed in ({"memory_bytes": 128 << 20}, {"memory_bytes": 64 << 20, "processes": 32}, None):
+                with self.subTest(changed=changed), self.assertRaises(IdempotencyConflict):
+                    self.store.submit(fixture_config(), idempotency_key="limited", required_limits=changed)
+            plain = self.store.submit(fixture_config(), idempotency_key="plain")
+            with self.assertRaises(IdempotencyConflict):
+                self.store.submit(fixture_config(), idempotency_key="plain", required_limits=limits)
+        self.assertNotIn("resource_limits", plain["snapshot"])
+        with sqlite3.connect(str(self.runtime.directory / "state.sqlite3")) as db:
+            stored = dict(db.execute("SELECT task_id, resource_limits FROM runtime_tasks"))
+        self.assertEqual(json.loads(stored[snapshot["task_id"]]), limits)
+        self.assertIsNone(stored[plain["snapshot"]["task_id"]])
+        validator = schema_validator()
+        validator.validate({"schema_version": 1, "command": "status", "operation_id": None,
+                            "result": {"snapshot": snapshot}, "error": None})
+        for invalid in ({}, {"memory_bytes": 0}, {"memory_bytes": "1"}, {"threads": 1}):
+            changed = dict(snapshot, resource_limits=invalid)
+            with self.subTest(invalid=invalid), self.assertRaises(jsonschema.ValidationError):
+                validator.validate({"schema_version": 1, "command": "status", "operation_id": None,
+                                    "result": {"snapshot": changed}, "error": None})
+        assert_session_history(self, self.store, snapshot["task_id"])
 
     def test_invalid_api_requests_never_open_a_submission_transaction(self):
         for request in ([], {"processes": True}, {"disk_bytes": 0}, {"cpu": 1}):
@@ -135,8 +210,7 @@ class ResourceLimitCliTests(unittest.TestCase):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name) / "unopened"
-        schema = json.loads(Path(harness_runtime.__file__).with_name("diagnostic-cli.v1.schema.json").read_text())
-        self.validator = jsonschema.Draft202012Validator(schema)
+        self.validator = schema_validator()
 
     def cli(self, *args):
         result = subprocess.run(
@@ -155,10 +229,14 @@ class ResourceLimitCliTests(unittest.TestCase):
         self.validator.validate(response)
         return code, response
 
-    def test_cli_denies_each_control_for_both_fixtures_and_dispatch_modes(self):
+    def test_cli_denies_each_unenforced_control_for_both_fixtures_and_dispatch_modes(self):
+        # The subprocess sees this host's real backend; skip only what it enforces.
+        enforced = {name for name, control in capability()["controls"].items() if control["supported"]}
         for fixture in ("counter", "terminal"):
             for enqueue in ([], ["--enqueue"]):
                 for name in CONTROLS:
+                    if fixture == "counter" and name in enforced:
+                        continue
                     with self.subTest(fixture=fixture, enqueue=enqueue, control=name):
                         code, response = self.cli(
                             "run", "--fixture", fixture, "--idempotency-key", "uncreated",
@@ -177,6 +255,7 @@ class ResourceLimitCliTests(unittest.TestCase):
                 "--process-scope", "linux-subreaper", "--require-limits", '{"processes":1}',
             ])
             with contextlib.ExitStack() as stack:
+                stack.enter_context(no_backend())
                 guards = [stack.enter_context(patch("harness_runtime.cli." + name)) for name in (
                     "Runtime", "require_available", "require_terminal", "workspace_request")]
                 with self.assertRaises(ResourceLimitUnavailable):
@@ -209,11 +288,11 @@ class ResourceLimitCliTests(unittest.TestCase):
     def test_rejection_preserves_current_legacy_and_future_databases(self):
         runtime = Runtime(self.directory)
         receipt = runtime.store.submit(fixture_config(), idempotency_key="existing")
-        for version in (8, 7, 999):
+        for version in (9, 8, 7, 999):
             with runtime.store.database._transaction(write=True) as db:
                 db.execute("UPDATE runtime_format SET version = ?", (version,))
             before = {path.name: path.read_bytes() for path in self.directory.iterdir()}
-            for raw, code in (('{"memory_bytes":1}', 8), ('{"disk_bytes":0}', 2)):
+            for raw, code in (('{"cpu_time_ms":1}', 8), ('{"disk_bytes":0}', 2)):
                 actual, response = self.cli("run", "--fixture", "counter", "--idempotency-key", "existing",
                                              "--require-limits", raw)
                 self.assertEqual(actual, code)
@@ -246,18 +325,31 @@ class ResourceLimitCliTests(unittest.TestCase):
         code, response = self.cli("doctor")
         self.assertEqual(code, 0)
         self.assertEqual(response["result"]["resource_limits"], capability())
+        self.assertEqual(response["result"]["resource_limits"]["schema_version"], 2)
         self.assertFalse(response["result"]["capabilities"]["resource_limits"])
         self.assertTrue(response["result"]["capabilities"]["run_concurrency_limit"])
         self.assertFalse((self.directory / "state.sqlite3").exists())
         historical = copy.deepcopy(response)
         del historical["result"]["resource_limits"]
         self.validator.validate(historical)
+        legacy = copy.deepcopy(response)
+        legacy["result"]["resource_limits"] = {
+            "schema_version": 1, "profile": "trusted_diagnostic",
+            "controls": {name: {"supported": False, "unit": control["unit"],
+                                "requested_scope": control["requested_scope"],
+                                "reason_code": "resource_limit_backend_unavailable"}
+                         for name, control in response["result"]["resource_limits"]["controls"].items()}}
+        self.validator.validate(legacy)
         for name in CONTROLS:
-            for field, value in (("supported", True), ("unit", "unknown"), ("requested_scope", "one_process"),
-                                 ("reason_code", None), ("unexpected", 1)):
+            control = response["result"]["resource_limits"]["controls"][name]
+            flipped = {"supported": not control["supported"]}
+            for changes in (flipped, {"unit": "unknown"}, {"requested_scope": "one_process"}, {"unexpected": 1},
+                            {"reason_code": None if control["reason_code"] else "x"},
+                            {"mechanism": None if control["mechanism"] else "x"},
+                            {"fixtures": [] if control["fixtures"] else ["counter"]}):
                 changed = copy.deepcopy(response)
-                changed["result"]["resource_limits"]["controls"][name][field] = value
-                with self.subTest(name=name, field=field), self.assertRaises(jsonschema.ValidationError):
+                changed["result"]["resource_limits"]["controls"][name].update(changes)
+                with self.subTest(name=name, changes=changes), self.assertRaises(jsonschema.ValidationError):
                     self.validator.validate(changed)
             changed = copy.deepcopy(response)
             del changed["result"]["resource_limits"]["controls"][name]
