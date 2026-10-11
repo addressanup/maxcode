@@ -184,3 +184,21 @@ or dependency, and it does not move F6 or start A1. Verification covers local
 links/anchors, requirement and release-test counts, the cited provider facts
 and the power and budget arithmetic. Review is self-review. Rollback reverts
 the document edits; no data migration exists.
+
+## Verification and self-review
+
+Verified source candidate: `56218e8df9b77c54f5b448eded66087dd2301e57`.
+
+11 October 2026, documentation only. All 43 Markdown files and 423 local
+links/anchors, code fences and diff whitespace pass. The 73 numbered
+requirements and 29 release-test rows are unchanged. Provider facts were read
+from the linked official pages on this date. The power figures are exact
+two-sided McNemar calculations over 200 paired tasks, and the budget figures
+follow from the stated assumptions; both were recomputed for this brief. No
+Python, schema, dependency or CI file changed, so runtime suites were not
+rerun; the agent primitives' verification remains current.
+
+Solo self-review checked each cited figure against its source, the user's three
+selections, consistency across this brief, the specification, architecture and
+backlog, and that no text claims a run, a credential or a pinned harness
+configuration. This is self-review, not an independent audit.
