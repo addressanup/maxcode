@@ -378,3 +378,12 @@ passed on an earlier candidate before a behavior-neutral rename. Two passing
 Linux runs do not establish timing reliability for the existing scope cases.
 No runtime path calls the package; formats 2/8, schemas and dependencies are
 unchanged.
+
+The subsequent [native Mac evaluation tasks](../artifacts/changes/macos-native-eval-tasks.md#verification-and-self-review)
+add 20 Swift/Xcode tasks, a grader and nine tests, and copy `evals/` into the
+Linux image. On 11 October 2026 the final native suite passes 425 tests with 48
+expected skips (473 total, 277.671 seconds), and the Linux image passes 469
+with 4 skips in 258.215 seconds. The opt-in native grading passes all 60 runs
+in 127.947 seconds. Ruff, mypy, the demo and Python 3.9 syntax pass. All 208
+source, test, schema, configuration and task files match the image, and all 34
+installed package files match source.

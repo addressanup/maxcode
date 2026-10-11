@@ -84,3 +84,33 @@ packages that fetch dependencies, hidden or build paths, hidden checks outside
 The Linux test image now copies `evals/` so the structure tests run there.
 No runtime module, CLI, schema, format or dependency changes. Rollback deletes
 `evals/`, the two test files and the image lines, and reverts the documents.
+
+## Verification and self-review
+
+Verified source candidate: `e179353991397841147a8fbc65295c3fbc500372`.
+
+11 October 2026. The native Mac is macOS 27.0.1 build 26A434 on arm64 with
+Xcode 27.0 (27A266a), Swift 6.4 and CPython 3.11.15. The Linux image is the
+existing digest-pinned Debian Bookworm base with CPython 3.11.17, UID 10001 and
+`--init`.
+
+| Check | Result |
+|---|---|
+| Native grading (opt-in) | 60 runs in 127.947 seconds: every original fails its hidden checks, every reference solution passes, every logic task's visible tests pass before the fix, and every other task fails to build before its fix. |
+| Failure reasons | The nine non-logic originals fail with the intended errors: missing `Bundle.module`, unsafe shared mutable state, unconstrained generics, main-actor calls from outside the actor, an unresolved module dependency, `Regex` availability, sending a non-Sendable value, missing protocol conformance and an unmarked throwing call. |
+| Full native Mac suite | 473 total: 425 pass and 48 expected skips in 277.671 seconds. |
+| Full Linux suite | 469 pass and 4 skip (473 total) in 258.215 seconds; Ruff, mypy and the demo pass in the image. |
+| Static checks | Ruff passes; mypy covers the unchanged 31 source/demo modules. All 76 Python files parse as Python 3.9, and the structure tests pass on the Mac's CPython 3.9.6. |
+| Image correspondence | All 208 source, test, schema, configuration and task files match the tested image; all 34 installed package files match source. Image ID `sha256:4924b3f51bb6a13f621cd28a0f3c94d889ec5ccbf613167739d4206597eb867f`. |
+| Documentation | All Markdown links and anchors, code fences and diff whitespace pass; the 73 numbered requirements and 29 release-test rows are unchanged. |
+
+During prototyping, one `xcodebuild -list` call without `-derivedDataPath`
+created a SlugKit entry in the user's DerivedData folder. Every file in it was
+newer than the call, and it was removed. The grader always passes its own
+DerivedData path.
+
+Solo self-review checked each task's instruction against its hidden checks,
+the overlay and command rules, the minimal grading environment, the opt-in
+gate, and the test counts above. One hidden check was rewritten before its
+first run because it asserted misaligned columns. This is self-review, not an
+independent audit.
