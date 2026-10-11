@@ -93,3 +93,36 @@ integration still waits for F6 and the A1–A3 briefs.
 
 Rollback removes the package, its tests and the documentation lines that cite
 this brief. No data, format, schema or dependency migration exists.
+
+## Verification and self-review
+
+Verified source candidate: `eb65f9c87e4040c81adc5d03f7a834e0f042a577`.
+
+11 October 2026. The native Mac is macOS 27.0.1 build 26A434 / Darwin 27.0.0
+arm64, CPython 3.11.15 and SQLite 3.53.1. The Linux image uses the existing
+digest-pinned Debian Bookworm base on Linux 7.0.12-linuxkit aarch64, CPython
+3.11.17, SQLite 3.40.1, UID 10001 and `--init`.
+
+| Check | Result |
+|---|---|
+| 31 new unit tests | Pass on CPython 3.11 and on the Mac's CPython 3.9.6, from source and from the installed wheel. |
+| Fault injection | Each of 18 single-rule faults applied to a temporary copy of `harness_agent` fails at least one test. One fault first survived; a distillation test gained middle turns so it now fails. |
+| Full native Mac suite | 464 total: 417 pass and 47 expected skips in 290.100 seconds. |
+| Full Linux suite | 461 pass and 3 opt-in launchd tests skip (464 total) in 249.333 seconds; Ruff, mypy and the demo pass in the image. |
+| Static checks | Ruff and mypy pass on both profiles; mypy covers 31 source/demo modules. All 74 Python files parse as Python 3.9. |
+| Packaging | The wheel contains the five `harness_agent` files and all 34 package files match source. A clean CPython 3.9 environment installs it under the constraints and imports it. |
+| Image correspondence | All 82 source/test/schema/config files match the tested image; all 34 installed package files match its source. Image ID `sha256:009a0c0cebab5d847e2306a40d1d42a23f1dba12c77353abedb1ce3e30e60c3d`. |
+| Demo and dependencies | The persistence demo passes; `pip check` reports no broken requirements. |
+| Documentation | All 42 Markdown files and 414 local links/anchors, code fences and diff whitespace pass. The 73 numbered requirements and 29 release-test rows are unchanged. |
+
+Both full suites first ran on an earlier candidate and passed without failures.
+A behavior-neutral local rename in `reduce_context` followed, so both suites
+were repeated on the final candidate. Earlier Linux full runs for other slices
+failed in existing scope cases; two passing runs do not establish timing
+reliability.
+
+Solo self-review covered input strictness, unhashable values, integer
+thresholds, determinism, nonmutation of inputs, JSON-compatible results,
+Python 3.9 compatibility, effect boundaries and documentation claims. No runtime
+or CLI module imports `harness_agent`, and no model, tool, storage or network
+call exists in it. This is self-review, not an independent audit.

@@ -355,3 +355,17 @@ a later full attempt repeats scope failures and is stopped after an owner-loss
 test stalls. Isolated passes do not resolve those failures. The brief retains
 the observations; full Linux regression qualification needs a controlled runner
 and investigation. This does not qualify installed runtime services or complete F5.
+
+The subsequent [agent policy primitives](../artifacts/changes/agent-policy-primitives.md#verification-and-self-review)
+add the model-free `harness_agent` package by user decision before F6. Its 31
+tests pass on CPython 3.11 and the Mac's CPython 3.9, and each of 18 injected
+single-rule faults fails at least one of them. On 11 October 2026 the final
+native suite passes 417 tests with 47 expected skips (464 total, 290.100
+seconds); the Linux image passes 461 tests with 3 opt-in skips in 249.333
+seconds. Ruff, mypy (31 modules), the demo, dependency checks, Python 3.9 syntax
+and a clean wheel install pass. All 82 source/test/schema/config files match the
+image, and all 34 installed package files match its source. Both suites also
+passed on an earlier candidate before a behavior-neutral rename. Two passing
+Linux runs do not establish timing reliability for the existing scope cases.
+No runtime path calls the package; formats 2/8, schemas and dependencies are
+unchanged.
