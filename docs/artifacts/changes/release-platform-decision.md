@@ -82,3 +82,23 @@ F5/F6 backlog rows, orchestration plan and foundation status. Verification
 covers local links/anchors, requirement and release-test counts and each cited
 fact against its source. Review is self-review. Rollback reverts the document
 edits; no data migration exists.
+
+## Verification and self-review
+
+Verified source candidate: `06d21d8d5ce0006db6b83729768c21485d4b6459`.
+
+11 October 2026, documentation only. All 45 Markdown files and 446 local
+links/anchors, code fences and diff whitespace pass. The 73 numbered
+requirements and 29 release-test rows are unchanged. Each cited fact was read
+from its linked source on this date. On the diagnostic Mac, `/usr/bin/sandbox-exec`
+ran an allow-all profile, a deny-write profile blocked a write to its directory,
+and the manual marks the tool deprecated. `xcodebuild -version` reports Xcode
+27.0 (27A266a); `swift --version` reports Swift 6.4. These are observations,
+not sandbox or Xcode qualification. No Python, schema, dependency or CI file
+changed, so runtime suites were not rerun.
+
+Solo self-review checked the user's four selections, every fact against its
+source, that no text claims an implemented sandbox, limit or service, and
+consistency across the specification, architecture, README, backlog,
+orchestration plan and foundation status. This is self-review, not an
+independent audit.
