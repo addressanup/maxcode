@@ -98,6 +98,8 @@ Rollback reverts these document edits and needs no data migration.
 
 ## Verification and self-review
 
+Verified source candidate: `5d4cf21cd68697fd22f4fb3592af3df909c62411`.
+
 11 October 2026, documentation only. All 41 Markdown files and 401 local
 links/anchors, code fences and diff whitespace pass. The 73 numbered
 requirements and 29 release-test rows remain; AT-08, AT-23, AT-24 and AT-28
