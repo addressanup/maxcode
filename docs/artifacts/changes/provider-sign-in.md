@@ -95,3 +95,20 @@ schema or dependency is added. Verification covers local links/anchors,
 requirement and release-test counts and every provider rule against its source.
 Review is self-review. Rollback reverts the document edits; no data migration
 exists.
+
+## Verification and self-review
+
+Verified source candidate: `cccde461d24015b326cad2364220e00bcba2a827`.
+
+11 October 2026, documentation only. All 44 Markdown files and 432 local
+links/anchors, code fences and diff whitespace pass. The 73 numbered
+requirements and 29 release-test rows remain; AT-11 and AT-16 are extended.
+Every provider rule was read from the linked official OpenAI and Anthropic
+pages on this date. No Python, schema, dependency or CI file changed, so
+runtime suites were not rerun.
+
+Solo self-review checked each rule against its source, the user's three
+choices, the stricter reading where Anthropic's pages differ, consistency across
+the specification, architecture, backlog and evaluation plan, and that no text
+describes reading or reusing another product's credentials. This is
+self-review, not legal advice or an independent audit.
