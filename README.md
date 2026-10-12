@@ -100,8 +100,11 @@ composes with the limits below, inside the same scope.
 `run --require-limits '{"memory_bytes":268435456,"processes":8}'` requests
 mandatory resource controls. On Linux with a systemd user manager, the counter
 fixture runs inside those memory and process limits, checked before it starts;
-`cpu_time_ms` adds a watcher that stops it at its CPU-time budget. Disk limits,
-the terminal fixture and macOS still return exit 8 before creating a task. `doctor` reports each control's status. See the
+`cpu_time_ms` adds a watcher that stops it at its CPU-time budget. On Linux
+where the sandbox works, `disk_bytes` bounds a workless run's writable
+filesystem to a size-capped tmpfs; the request implies `--sandbox` and cannot
+carry a workspace. The terminal fixture and macOS still return exit 8 before
+creating a task. `doctor` reports each control's status. See the
 [resource request contract](docs/diagnostic-runtime.md#mandatory-resource-requests)
 for all four keys, validation and retry behavior.
 

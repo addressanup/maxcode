@@ -18,9 +18,11 @@ from harness_runtime.broker import CounterBroker
 from harness_runtime.cli import main
 from harness_runtime.control import Runtime, owner_lock
 from harness_runtime.processes import ProcessOwner, ProcessStopped
-from harness_runtime.sandbox import (BWRAP, SANDBOX_EXEC, SECRET_DIRECTORIES, SECRET_FILES, SEATBELT_SERVICES,
-                                     SWIFTPM_DIAGNOSTICS, SandboxPolicy, SandboxUnavailable, bubblewrap_arguments,
-                                     capability, config_directory, policy_for, seatbelt_profile, wrap)
+from harness_runtime.resource_limits import ResourceLimitUnavailable
+from harness_runtime.sandbox import (BWRAP, DISK_GATE, SANDBOX_EXEC, SECRET_DIRECTORIES, SECRET_FILES,
+                                     SEATBELT_SERVICES, SWIFTPM_DIAGNOSTICS, UNSHARE, SandboxPolicy,
+                                     SandboxUnavailable, bubblewrap_arguments, capability, config_directory,
+                                     disk_capability, policy_for, seatbelt_profile, wrap)
 from harness_runtime.store import fixture_config
 from harness_runtime.supervisor import supervise
 from harness_runtime.terminal_broker import TerminalBroker
@@ -127,6 +129,106 @@ class BubblewrapArgumentTests(unittest.TestCase):
                                           "--unshare-net", "--new-session"])
         networked = bubblewrap_arguments(SandboxPolicy((), (), (), Path("/t"), network=True), uid=1000)
         self.assertNotIn("--unshare-net", networked)
+
+    def test_disk_policy_binds_a_capped_scratch_and_drops_mount_power(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            run_tmp = Path(os.path.realpath(temporary))
+            policy = policy_for([], run_tmp, Path("/missing-state"), disk_bytes=4 << 20)
+            arguments = bubblewrap_arguments(policy, uid=1000)
+        joined = " ".join(arguments)
+        self.assertNotIn("--tmpfs /tmp", joined)
+        self.assertIn("--bind %s /tmp" % run_tmp, joined)
+        self.assertNotIn("--bind %s %s" % (run_tmp, run_tmp), joined)
+        self.assertEqual(arguments[-4:], ["--cap-drop", "CAP_SYS_ADMIN", "--chdir", "/tmp"])
+
+
+class DiskLimitTests(unittest.TestCase):
+    def report(self, platform="linux", *, executable=True, code=0, error=None):
+        def run(argv, **options):
+            self.calls.append(argv)
+            if error:
+                raise error
+            return subprocess.CompletedProcess(argv, code)
+        self.calls = []
+        with mock.patch.object(sandbox.sys, "platform", platform), \
+                mock.patch.object(sandbox.os, "access", return_value=executable):
+            return disk_capability(run=run)
+
+    def test_the_probe_must_show_the_cap_holds(self):
+        self.assertEqual(self.report(), {"schema_version": 1, "mechanism": "sandbox_tmpfs_size_cap",
+                                         "available": True, "reason_code": None})
+        probe = self.calls[0]
+        self.assertEqual(probe[0], UNSHARE)
+        self.assertEqual(probe[1:6], ["--user", "--map-root-user", "--mount", "--propagation", "private"])
+        gate = probe.index(DISK_GATE)
+        self.assertEqual(probe[gate + 1], "maxcode-disk-probe")
+        self.assertIn(BWRAP, probe)
+        self.assertIn("--cap-drop", probe)
+        self.assertIn("dd if=/dev/zero", probe[-1])
+        for platform, kwargs, reason in (
+                ("darwin", {}, "disk_platform_unsupported"),
+                ("linux", {"executable": False}, "disk_tool_unavailable"),
+                ("linux", {"code": 1}, "user_namespaces_unavailable"),
+                ("linux", {"error": subprocess.TimeoutExpired(["x"], 1)}, "sandbox_probe_failed")):
+            with self.subTest(platform=platform, kwargs=kwargs):
+                report = self.report(platform, **kwargs)
+                self.assertEqual((report["available"], report["reason_code"]), (False, reason))
+                if platform != "linux":
+                    self.assertEqual(self.calls, [])
+
+    def test_disk_wrap_requires_bubblewrap_and_a_workless_run(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            run_tmp = Path(os.path.realpath(temporary))
+            policy = policy_for([], run_tmp, Path("/missing-state"), disk_bytes=4 << 20)
+            for report in (AVAILABLE, dict(AVAILABLE, available=False, reason_code="x")):
+                with self.subTest(report=report), self.assertRaises(SandboxUnavailable):
+                    wrap(["/bin/true"], policy, {}, report=report)
+            work = run_tmp / "workspace"
+            work.mkdir()
+            with self.assertRaises(SandboxUnavailable):
+                wrap(["/bin/true"], policy_for([work], run_tmp, Path("/missing-state"), disk_bytes=1), {},
+                     report=dict(AVAILABLE, backend="bubblewrap"))
+            argv, environment = wrap(["/bin/payload"], policy, {},
+                                     report=dict(AVAILABLE, backend="bubblewrap"))
+        self.assertEqual(argv[0], UNSHARE)
+        self.assertEqual(argv[1:7], ["--user", "--map-root-user", "--mount", "--propagation", "private", "--"])
+        gate = argv.index(DISK_GATE)
+        self.assertEqual(argv[gate + 1:gate + 4], ["maxcode-disk-gate", str(4 << 20), str(run_tmp)])
+        inner = argv[argv.index(BWRAP):]
+        self.assertIn("--bind %s /tmp" % run_tmp, " ".join(inner))
+        self.assertEqual(inner[-2:], ["--", "/bin/payload"])
+        self.assertEqual(environment["TMPDIR"], "/tmp/")
+
+    @unittest.skipUnless(sys.platform == "linux", "bounded tmpfs needs Linux user namespaces")
+    def test_the_cap_bounds_writes_remounts_and_descendants(self):
+        if not disk_capability()["available"]:
+            self.skipTest("no working bounded tmpfs on this host")
+        with tempfile.TemporaryDirectory() as temporary:
+            run_tmp = Path(temporary) / "run"
+            run_tmp.mkdir()
+            policy = policy_for([], run_tmp, Path(temporary) / "state", disk_bytes=4 << 20)
+
+            def execute(script):
+                argv, environment = wrap(["/bin/sh", "-c", script], policy, {})
+                return subprocess.run(argv, env=environment, capture_output=True, text=True, timeout=30)
+
+            under = execute("dd if=/dev/zero bs=1M count=2 of=/tmp/a conv=fsync")
+            self.assertEqual(under.returncode, 0, under.stderr)
+            for name, script in (
+                    ("over cap", "dd if=/dev/zero bs=6M count=1 of=/tmp/b conv=fsync"),
+                    ("descendant", "/bin/sh -c 'dd if=/dev/zero bs=6M count=1 of=/tmp/c conv=fsync'"),
+                    ("remount", "mount -o remount,rw /tmp"),
+                    ("host write", "echo x > '%s/x'" % run_tmp)):
+                with self.subTest(name=name):
+                    self.assertNotEqual(execute(script).returncode, 0)
+            # A nested-namespace tmpfs escape can only hold RAM, never host
+            # storage: whatever it writes must stay invisible in the capped
+            # filesystem and in run_tmp on the host.
+            escape = execute("unshare -Urm /bin/sh -c 'mount -t tmpfs tmpfs /tmp && "
+                             "dd if=/dev/zero bs=6M count=1 of=/tmp/e' || true; test ! -e /tmp/e")
+            self.assertEqual(escape.returncode, 0, escape.stderr)
+        self.assertFalse((run_tmp / "x").exists())
+        self.assertFalse((run_tmp / "e").exists())
 
 
 class CapabilityTests(unittest.TestCase):
@@ -343,6 +445,42 @@ class SandboxRunTests(unittest.TestCase):
         spawn.assert_not_called()
         self.assertEqual(len(run_tmp), 1)
         self.assertFalse(run_tmp[0].exists())
+
+    def test_disk_limits_force_the_sandbox_and_stay_fingerprinted(self):
+        disk = {"schema_version": 1, "mechanism": "sandbox_tmpfs_size_cap",
+                "available": True, "reason_code": None}
+        with mock.patch("harness_runtime.resource_limits.disk_capability", return_value=disk), \
+                mock.patch.object(sandbox, "capability", return_value=AVAILABLE), \
+                mock.patch.object(self.store.database, "_transaction", wraps=self.store.database._transaction) \
+                as transaction:
+            receipt = self.store.submit(fixture_config(steps=1), idempotency_key="disk",
+                                        required_limits={"disk_bytes": 4 << 20})
+            snapshot = receipt["snapshot"]
+            self.assertEqual(snapshot["sandbox"], {"required": True, "backend": "seatbelt"})
+            self.assertEqual(snapshot["resource_limits"], {"disk_bytes": 4 << 20})
+            self.assertEqual(self.store.submit(fixture_config(steps=1), idempotency_key="disk",
+                                               required_limits={"disk_bytes": 4 << 20}), receipt)
+            for changed in ({"disk_bytes": 2 << 20}, {}, None):
+                with self.subTest(changed=changed), self.assertRaises(IdempotencyConflict):
+                    self.store.submit(fixture_config(steps=1), idempotency_key="disk", required_limits=changed)
+            before = transaction.call_count
+            with self.assertRaises(ResourceLimitUnavailable):
+                self.store.submit(fixture_config(), idempotency_key="disk-workspace",
+                                  required_limits={"disk_bytes": 1},
+                                  workspace_request={"repository": "/absent", "base_revision": None})
+            self.assertEqual(transaction.call_count, before)
+            validator().validate({"schema_version": 1, "command": "status", "operation_id": None,
+                                  "result": {"snapshot": snapshot}, "error": None})
+
+    def test_a_disk_limited_run_without_the_sandbox_never_launches(self):
+        broker, record = self._claimed_broker(CounterBroker)
+        broker._limits = {"disk_bytes": 4 << 20}
+        broker._sandbox = None
+        with mock.patch("harness_runtime.broker.subprocess.Popen") as spawn, \
+                self.assertRaises(ProcessStopped) as stopped:
+            broker.run_counter(self.runtime.directory)
+        self.assertEqual(stopped.exception.reason, "disk_limit_unavailable")
+        spawn.assert_not_called()
 
     @unittest.skipUnless(capability()["available"], "no usable sandbox on this host")
     def test_fixtures_really_run_inside_the_sandbox(self):

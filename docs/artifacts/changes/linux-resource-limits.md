@@ -85,7 +85,7 @@ after a manager restart, so the launch-time check remains the guarantee.
 | `memory_bytes` | Enforced on Linux | The scope's `memory.max`: anonymous memory, page cache and kernel memory used by the fixture tree. The kernel reclaims cache first and kills a process when usage cannot be reduced; usage can briefly exceed the limit. |
 | `processes` | Enforced on Linux | The scope's `pids.max`, which counts threads as well as processes, so it is stricter than the request's name. |
 | `cpu_time_ms` | Unavailable | The kernel offers only a CPU rate limit, not a total. A total needs a watcher; one inside the supervisor would stop enforcing when the supervisor is lost. A watcher that survives owner loss is the next slice. |
-| `disk_bytes` | Unavailable | No backend measures run-owned storage. |
+| `disk_bytes` | Enforced on Linux for workless runs | A size-capped tmpfs inside the command sandbox becomes the run's only writable filesystem; see the [disk-limit note](linux-disk-limit.md) for mechanism and limits. |
 
 Workspace preparation commands are trusted runtime commands with their own
 deadlines and output caps; the limits cover the fixture's process tree only.

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 
 from harness_state import Conflict, StateError
@@ -42,6 +43,14 @@ def _inside(path, parent):
 
 def _resolve(path):
     try:
+        if sys.version_info >= (3, 13):
+            # Path.resolve() no longer reports symlink loops on newer Pythons;
+            # strict realpath does, as ELOOP. A missing leaf still resolves,
+            # matching the old non-strict semantics.
+            try:
+                return Path(os.path.realpath(path, strict=True))
+            except FileNotFoundError:
+                return Path(os.path.realpath(path))
         return Path(path).resolve()
     except RuntimeError as exc:
         # Python 3.9–3.12 report symlink loops as RuntimeError, not OSError.

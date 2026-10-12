@@ -111,7 +111,8 @@ class _ProcessBroker:
         run_tmp = Path(tempfile.mkdtemp(prefix="maxcode-run-", dir=tempfile.gettempdir())).resolve()
         try:
             workspaces = [] if Path(cwd).resolve() == directory else [Path(cwd)]
-            policy = policy_for(workspaces, run_tmp, directory)
+            policy = policy_for(workspaces, run_tmp, directory,
+                                disk_bytes=(self._limits or {}).get("disk_bytes", 0))
             argv, environment = wrap(list(argv), policy, environment)
         except (SandboxUnavailable, OSError):
             shutil.rmtree(run_tmp, ignore_errors=True)
@@ -212,11 +213,16 @@ class CounterBroker(_ProcessBroker):
                 "--steps", str(config["steps"]), "--interval-ms", str(config["interval_ms"]))
         environment = child_environment()
         timeout = config["steps"] * config["interval_ms"] / 1000 + 5
+        if (self._limits or {}).get("disk_bytes") and not self._sandbox:
+            # Never run a disk-limited task outside the mount namespace.
+            raise ProcessStopped("disk_limit_unavailable")
         if self._sandbox:
             argv, environment, cwd = self._sandboxed(argv, environment, cwd)
-        if self._limits:
+        scoped = {name: (self._limits or {})[name] for name in ("memory_bytes", "processes", "cpu_time_ms")
+                  if self._limits and name in self._limits}
+        if scoped:
             try:
-                self._gate = LimitGate(self._owner.store.database.path.parent, self._run_id, self._limits,
+                self._gate = LimitGate(self._owner.store.database.path.parent, self._run_id, scoped,
                                        argv, environment)
             except (SupervisorUnitsUnavailable, LimitUnavailable, StorageError):
                 raise ProcessStopped("resource_limit_unavailable") from None

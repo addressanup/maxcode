@@ -395,7 +395,7 @@
                   "type": "object",
                   "properties": {
                     "supported": {
-                      "const": false
+                      "type": "boolean"
                     },
                     "unit": {
                       "const": "bytes"

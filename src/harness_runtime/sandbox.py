@@ -11,7 +11,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional
 
@@ -19,7 +19,13 @@ from harness_state import StateError
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 BWRAP = "/usr/bin/bwrap"
+UNSHARE = "/usr/bin/unshare"
+MOUNT = "/usr/bin/mount"
+SHELL = "/bin/sh"
 PROBE_TIMEOUT_SECONDS = 10
+# Runs inside a fresh user+mount namespace: mount the size-capped scratch
+# filesystem over the run directory, then hand off to the wrapped command.
+DISK_GATE = 'mount -t tmpfs -o "size=$1" tmpfs "$2" || exit 111; shift 2; exec "$@"'
 # Common secret locations, relative to the home directory (user decision, 11 October 2026).
 SECRET_DIRECTORIES = (".ssh", ".aws", ".gnupg", ".kube", ".azure", ".config/gcloud", ".password-store",
                       "Library/Keychains")
@@ -47,6 +53,7 @@ class SandboxPolicy:
     hidden: tuple[Path, ...]
     run_tmp: Path
     network: bool = False
+    disk_bytes: int = 0
 
 
 def config_directory():
@@ -60,7 +67,7 @@ def _resolved(path):
     return Path(os.path.realpath(path))
 
 
-def policy_for(workspaces, run_tmp, state_directory, *, hidden=()):
+def policy_for(workspaces, run_tmp, state_directory, *, hidden=(), disk_bytes=0):
     """The user-approved policy: write the workspaces and run_tmp, hide state and secrets."""
     home = Path.home()
     writable = tuple(_resolved(path) for path in (*workspaces, run_tmp))
@@ -68,7 +75,7 @@ def policy_for(workspaces, run_tmp, state_directory, *, hidden=()):
     secrets = [home / name for name in SECRET_DIRECTORIES + SECRET_FILES]
     hidden_paths = tuple(dict.fromkeys(_resolved(path) for path in (
         state_directory, config_directory(), *secrets, *hidden)))
-    return SandboxPolicy(writable, protected, hidden_paths, _resolved(run_tmp))
+    return SandboxPolicy(writable, protected, hidden_paths, _resolved(run_tmp), disk_bytes=disk_bytes)
 
 
 def tool_environment(environment, policy):
@@ -138,8 +145,19 @@ def seatbelt_profile(policy, *, darwin_temp=None, home=None):
 
 def bubblewrap_arguments(policy, *, uid=None):
     uid = os.getuid() if uid is None else uid
-    arguments = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+    arguments = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+    if policy.disk_bytes:
+        # The capped tmpfs mounted over run_tmp becomes the only writable
+        # filesystem; dropping CAP_SYS_ADMIN keeps the payload from mounting
+        # over it in this namespace.
+        arguments += ["--bind", str(policy.run_tmp), "/tmp"]
+    else:
+        arguments += ["--tmpfs", "/tmp"]
     for path in policy.writable:
+        # In disk mode the run directory reaches the child only through the
+        # capped tmpfs bound at /tmp.
+        if policy.disk_bytes and path == policy.run_tmp:
+            continue
         arguments += ["--bind", str(path), str(path)]
     for path in policy.protected:
         if os.path.lexists(path):
@@ -153,7 +171,10 @@ def bubblewrap_arguments(policy, *, uid=None):
     arguments += ["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts"]
     if not policy.network:
         arguments.append("--unshare-net")
-    return arguments + ["--new-session"]
+    arguments.append("--new-session")
+    if policy.disk_bytes:
+        arguments += ["--cap-drop", "CAP_SYS_ADMIN", "--chdir", "/tmp"]
+    return arguments
 
 
 def backend():
@@ -169,6 +190,43 @@ def require_sandbox(required):
         raise SandboxUnavailable("A sandboxed run needs a working sandbox on this host: %s"
                                  % report["reason_code"])
     return {"required": True, "backend": report["backend"]}
+
+
+def disk_capability(run=subprocess.run):
+    """Whether a run's writable surface can be a size-capped tmpfs, proven live."""
+    report: dict[str, Optional[object]] = {"schema_version": 1, "mechanism": "sandbox_tmpfs_size_cap",
+                                           "available": False, "reason_code": None}
+    if sys.platform != "linux":
+        report["reason_code"] = "disk_platform_unsupported"
+        return report
+    for tool in (BWRAP, UNSHARE, MOUNT):
+        if not os.access(tool, os.X_OK):
+            report["reason_code"] = "disk_tool_unavailable"
+            return report
+    mountpoint = tempfile.mkdtemp(prefix="maxcode-disk-probe-")
+    try:
+        probe = ([UNSHARE, "--user", "--map-root-user", "--mount", "--propagation", "private", "--",
+                  SHELL, "-c", DISK_GATE, "maxcode-disk-probe", "1048576", mountpoint,
+                  BWRAP, "--ro-bind", "/", "/", "--dev", "/dev", "--bind", mountpoint, "/tmp",
+                  "--unshare-user", "--unshare-net", "--new-session", "--cap-drop", "CAP_SYS_ADMIN",
+                  "--chdir", "/tmp", "--", SHELL, "-c",
+                  # A write past the 1 MiB cap must fail; a success would mean
+                  # the cap silently did not apply.
+                  "if dd if=/dev/zero bs=2M count=1 of=/tmp/probe 2>/dev/null; then exit 1; fi"])
+        try:
+            result = run(probe, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, close_fds=True,
+                         timeout=PROBE_TIMEOUT_SECONDS, check=False)
+        except (subprocess.TimeoutExpired, OSError):
+            report["reason_code"] = "sandbox_probe_failed"
+            return report
+        if result.returncode != 0:
+            report["reason_code"] = "user_namespaces_unavailable"
+            return report
+        report["available"] = True
+        return report
+    finally:
+        shutil.rmtree(mountpoint, ignore_errors=True)
 
 
 def capability(run=subprocess.run):
@@ -274,6 +332,16 @@ def wrap(argv, policy, environment, *, report=None):
     for path in policy.writable:
         if not path.is_dir():
             raise SandboxUnavailable("Writable sandbox roots must be existing directories")
+    if policy.disk_bytes:
+        if report["backend"] != "bubblewrap" or policy.writable != (policy.run_tmp,):
+            raise SandboxUnavailable("disk_bytes bounds only a bubblewrap run without a workspace")
+        # Inside the sandbox the run sees /tmp as its only writable filesystem,
+        # which the outer gate mounts as the size-capped tmpfs over run_tmp.
+        environment = tool_environment(environment, replace(policy, run_tmp=Path("/tmp")))
+        wrapped = [BWRAP, *bubblewrap_arguments(policy), "--", *argv]
+        return ([UNSHARE, "--user", "--map-root-user", "--mount", "--propagation", "private",
+                 "--", SHELL, "-c", DISK_GATE, "maxcode-disk-gate", str(policy.disk_bytes),
+                 str(policy.run_tmp)] + wrapped, environment)
     environment = tool_environment(environment, policy)
     if report["backend"] == "seatbelt":
         return [SANDBOX_EXEC, "-p", seatbelt_profile(policy), "--", *argv], environment

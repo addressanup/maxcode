@@ -259,12 +259,18 @@ records the exact supported boundary.
 On Linux, the counter fixture can be limited by `memory_bytes`, `processes`
 and `cpu_time_ms` when the systemd user manager is reachable and its control
 group has the `memory` and `pids` controllers; `cpu_time_ms` also needs the
-kernel's `cgroup.kill` file (Linux 5.14 or later). Every other request returns
-exit 8 with `resource_limit_unavailable`: `disk_bytes` everywhere, any control
-for the terminal fixture, and any control on macOS or on hosts without that
-manager. Rejection happens before opening state, resolving an old receipt,
-creating a task, probing the PTY/process scope, preparing Git or starting a
-supervisor, for `--enqueue` as well as immediate dispatch.
+kernel's `cgroup.kill` file (Linux 5.14 or later). The same fixture can be
+limited by `disk_bytes` where the command sandbox works: the request implies
+`--sandbox`, and inside the sandbox the only writable filesystem is a tmpfs
+size-capped to the request, bound at `/tmp` by a private-namespace gate. A
+disk request cannot carry a workspace request, since workspace storage is not
+yet under the bound. Every other request returns exit 8 with
+`resource_limit_unavailable`: `disk_bytes` on macOS and on hosts without user
+namespaces, any control for the terminal fixture, and any control on macOS or
+on hosts without that manager. Rejection happens before opening state,
+resolving an old receipt, creating a task, probing the PTY/process scope,
+preparing Git or starting a supervisor, for `--enqueue` as well as immediate
+dispatch.
 
 ```sh
 harness run --fixture counter --idempotency-key limited-demo --require-limits '{"memory_bytes":268435456,"processes":8}'
@@ -279,7 +285,7 @@ supplied control is mandatory. There is no automatic retry with fewer controls.
 |---|---|---|
 | `cpu_time_ms` | Milliseconds of cumulative CPU time | All run execution processes, including preparation and descendants, over the run lifetime; not wall time or CPU bandwidth. |
 | `memory_bytes` | Bytes of resident memory | Aggregate across the run's execution processes, including descendants. |
-| `disk_bytes` | Allocated bytes | Aggregate run-owned workspace, scratch and output storage; shared runtime history/storage needs its own retention policy. |
+| `disk_bytes` | Allocated bytes | Aggregate run-owned scratch and output storage: the size-capped tmpfs that is the run's only writable filesystem. The cap is RAM-backed, not a host-disk quota, and workspace storage is not yet covered, so disk requests refuse workspaces for now. Shared runtime history/storage is outside the scope and needs its own retention policy. |
 | `processes` | Concurrent processes | All run execution processes, including descendants; not admitted-run slots. |
 
 Values must be integers from 1 through 9,007,199,254,740,991. Unknown fields,

@@ -133,7 +133,10 @@ class NativeServiceProbeTests(unittest.TestCase):
         report["manager_reachable"] = True
         with patch("harness_runtime.resource_limits.linux_limits.enforceable",
                    return_value=dict.fromkeys(("memory_bytes", "processes", "cpu_time_ms"),
-                                              "systemd_user_manager_unavailable")):
+                                              "systemd_user_manager_unavailable")), \
+                patch("harness_runtime.resource_limits.disk_capability",
+                      return_value={"schema_version": 1, "mechanism": "sandbox_tmpfs_size_cap",
+                                    "available": False, "reason_code": "disk_enforcement_unavailable"}):
             for name in ("cpu_time_ms", "memory_bytes", "disk_bytes", "processes"):
                 with self.subTest(name=name), self.assertRaises(ResourceLimitUnavailable):
                     require_limits({name: 1})

@@ -2,15 +2,17 @@
 
 Linux enforces memory, process and CPU-time limits for the counter fixture
 through a gated systemd user scope when the user manager has the required
-controllers. Every other control, fixture and host rejects nonempty requests
-before effects. Availability of an OS API or an inherited process limit never
-makes a control supported.
+controllers, and disk limits for workless runs through a size-capped tmpfs
+inside the command sandbox. Every other control, fixture and host rejects
+nonempty requests before effects. Availability of an OS API or an inherited
+process limit never makes a control supported.
 """
 
 import json
 
 from harness_state import InvalidSnapshot, StateError
 from . import linux_limits
+from .sandbox import disk_capability
 
 
 MAX_VALUE = 2**53 - 1
@@ -22,7 +24,8 @@ _CONTROLS = {
     "processes": ("count", "run_process_tree"),
 }
 _MECHANISMS = {"memory_bytes": "cgroup_memory_max_without_swap", "processes": "cgroup_pids_max_counting_threads",
-               "cpu_time_ms": "cgroup_cpu_usage_watcher_and_kill"}
+               "cpu_time_ms": "cgroup_cpu_usage_watcher_and_kill",
+               "disk_bytes": "sandbox_tmpfs_size_cap"}
 LIMITED_FIXTURES = ("counter",)
 
 
@@ -60,7 +63,7 @@ def parse_required_limits(raw):
 
 def supported_controls():
     """Each control mapped to None when this host enforces it, else a reason."""
-    return dict(linux_limits.enforceable(), disk_bytes="disk_enforcement_unavailable")
+    return dict(linux_limits.enforceable(), disk_bytes=disk_capability()["reason_code"])
 
 
 def require_limits(value, fixture="counter"):

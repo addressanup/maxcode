@@ -17,7 +17,7 @@ from harness_state import (Artifact, Conflict, IdempotencyConflict, Incompatible
                            InvalidSnapshot, NotFound, SessionStore)
 from harness_state.validation import canonical_json
 from .git_workspace import _path_within, workspace_request as normalize_workspace_request
-from .resource_limits import require_limits
+from .resource_limits import ResourceLimitUnavailable, require_limits
 from .sandbox import require_sandbox
 from .session_projection import project_checkpoint, validate_checkpoint_event
 from .terminal_state import Terminals, new_terminal, settle_terminal, terminal_config
@@ -286,8 +286,12 @@ class TaskStore:
                required_limits=None, sandbox_required=False):
         # Never resolve an unrestricted receipt as success for a newly required
         # control. Reject before workspace normalization or a write transaction.
-        sandbox_request = require_sandbox(sandbox_required)
         limits = require_limits(required_limits, fixture=config.get("fixture") if type(config) is dict else None)
+        if limits and "disk_bytes" in limits and workspace_request is not None:
+            # The cap covers only sandbox-bound scratch; workspace storage
+            # enforcement arrives with agent execution.
+            raise ResourceLimitUnavailable("disk_bytes cannot bound a requested workspace")
+        sandbox_request = require_sandbox(sandbox_required or bool(limits and "disk_bytes" in limits))
         if type(config) is not dict:
             raise InvalidSnapshot("Expected a diagnostic fixture configuration")
         if config.get("fixture") == "terminal" and set(config) == {"fixture", "lifetime_seconds", "output_limit"}:

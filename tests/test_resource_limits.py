@@ -27,14 +27,25 @@ from session_assertions import assert_session_history
 CONTROLS = ("cpu_time_ms", "memory_bytes", "disk_bytes", "processes")
 ENFORCED = ("memory_bytes", "processes", "cpu_time_ms")
 BACKEND = "harness_runtime.resource_limits.linux_limits.enforceable"
+DISK = "harness_runtime.resource_limits.disk_capability"
+
+
+def _patched(cgroup, disk_reason):
+    stack = contextlib.ExitStack()
+    stack.enter_context(patch(BACKEND, return_value=cgroup))
+    stack.enter_context(patch(DISK, return_value={
+        "schema_version": 1, "mechanism": "sandbox_tmpfs_size_cap",
+        "available": disk_reason is None, "reason_code": disk_reason}))
+    return stack
 
 
 def no_backend():
-    return patch(BACKEND, return_value=dict.fromkeys(ENFORCED, "systemd_user_manager_unavailable"))
+    return _patched(dict.fromkeys(ENFORCED, "systemd_user_manager_unavailable"),
+                    "disk_enforcement_unavailable")
 
 
-def backend(**reasons):
-    return patch(BACKEND, return_value=dict(dict.fromkeys(ENFORCED), **reasons))
+def backend(disk_reason="disk_enforcement_unavailable", **reasons):
+    return _patched(dict(dict.fromkeys(ENFORCED), **reasons), disk_reason)
 
 
 def schema_validator():
@@ -112,6 +123,25 @@ class ResourceLimitContractTests(unittest.TestCase):
             self.assertEqual(control["reason_code"] is None, name in ENFORCED)
             self.assertEqual(control["mechanism"] is None, name not in ENFORCED)
         self.assertEqual(report["controls"]["disk_bytes"]["reason_code"], "disk_enforcement_unavailable")
+
+    def test_disk_bounds_a_workless_counter_run_where_the_sandbox_supports_it(self):
+        with backend(disk_reason=None):
+            request = {"disk_bytes": 8 << 20}
+            self.assertEqual(require_limits(request, fixture="counter"), request)
+            for fixture in ("terminal", None):
+                with self.subTest(fixture=fixture), self.assertRaises(ResourceLimitUnavailable) as caught:
+                    require_limits(request, fixture=fixture)
+                self.assertIn("disk_bytes", str(caught.exception))
+            report = capability()
+        control = report["controls"]["disk_bytes"]
+        self.assertTrue(control["supported"])
+        self.assertEqual(control["mechanism"], "sandbox_tmpfs_size_cap")
+        self.assertEqual(control["fixtures"], ["counter"])
+        self.assertIsNone(control["reason_code"])
+        schema = json.loads(Path(harness_runtime.__file__).with_name(
+            "diagnostic-cli.v1.schema.json").read_text())
+        jsonschema.Draft202012Validator(
+            {"$ref": "#/$defs/resourceLimits", "$defs": schema["$defs"]}).validate(report)
 
     def test_cpu_time_needs_cgroup_kill(self):
         with backend(cpu_time_ms="cgroup_kill_unavailable"):
@@ -302,8 +332,10 @@ class ResourceLimitCliTests(unittest.TestCase):
             with runtime.store.database._transaction(write=True) as db:
                 db.execute("UPDATE runtime_format SET version = ?", (version,))
             before = {path.name: path.read_bytes() for path in self.directory.iterdir()}
+            # disk_bytes is refused on every host for the terminal fixture;
+            # its valid-value request must still exit 8 without touching state.
             for raw, code in (('{"disk_bytes":1}', 8), ('{"disk_bytes":0}', 2)):
-                actual, response = self.cli("run", "--fixture", "counter", "--idempotency-key", "existing",
+                actual, response = self.cli("run", "--fixture", "terminal", "--idempotency-key", "existing",
                                              "--require-limits", raw)
                 self.assertEqual(actual, code)
                 self.assertIsNone(response["result"])
@@ -325,7 +357,10 @@ class ResourceLimitCliTests(unittest.TestCase):
         with store.database._transaction() as db:
             before = list(db.iterdump())
         code, response = self.cli(*args, "--require-limits", '{"disk_bytes":1}')
-        self.assertEqual(code, 8)
+        if capability()["controls"]["disk_bytes"]["supported"]:
+            self.assertEqual((code, response["error"]["code"]), (11, "idempotency_conflict"))
+        else:
+            self.assertEqual(code, 8)
         self.assertIsNone(response["result"])
         with store.database._transaction() as db:
             self.assertEqual(list(db.iterdump()), before)
