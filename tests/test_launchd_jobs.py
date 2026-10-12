@@ -164,7 +164,8 @@ class LaunchdJobsTests(unittest.TestCase):
                                  str(self.directory), "--task-id", "task-" + "d" * 32],
             "EnvironmentVariables": child_environment(), "WorkingDirectory": str(self.directory),
             "RunAtLoad": True, "KeepAlive": False, "AbandonProcessGroup": False, "Umask": 0o077,
-            "StandardInPath": "/dev/null", "StandardOutPath": "/dev/null", "StandardErrorPath": "/dev/null"})
+            "StandardInPath": "/dev/null", "StandardOutPath": "/dev/null", "StandardErrorPath": "/dev/null",
+            "ProcessType": "Interactive"})
 
     def test_refused_bootstrap_watches_a_loaded_label_or_removes_the_plist(self):
         self.launchctl.jobs[self.label] = {"pid": 7, "status": 0}

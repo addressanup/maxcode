@@ -54,7 +54,7 @@ directory (mode 0700) in the state directory, then runs
 `launchctl bootstrap gui/<uid> <plist>`. The job runs the same supervisor
 command with the existing minimal environment, `RunAtLoad=true`,
 `KeepAlive=false` (never restarted), default process-group cleanup, a 0077
-umask and no output. A failed bootstrap is followed by a query: a loaded label
+umask, no output and `ProcessType=Interactive` (see the correction below). A failed bootstrap is followed by a query: a loaded label
 is watched, not relaunched; an absent label means no job exists, and the plist
 is removed.
 
@@ -79,6 +79,14 @@ when its main process exited.
 **Code reuse.** The queue service's unit launcher now takes either the systemd
 or the launchd backend; both supply the same states, launch, removal, listing
 and exit-status operations.
+
+*Correction, found in the [service install slice](service-install.md):* the
+first version set no `ProcessType`. launchd then applies light resource limits,
+which on a busy Mac stretched a fixture's 50 ms sleeps about threefold: a
+40-step run took 6.98 seconds and missed its deadline, against 2.25 seconds with
+`ProcessType=Interactive`, the class macOS uses for apps. Supervisor jobs now
+use it because runs are work the user requested and waits on. The earlier
+native runs passed while the Mac was less loaded.
 
 ## Compatibility, risks and rollback
 

@@ -127,14 +127,19 @@ class LaunchdSupervisorJobTests(unittest.TestCase):
         prefix = job_prefix(self.state) + "run-"
         return [line.split("\t")[2] for line in listing.splitlines()[1:] if line.split("\t")[-1].startswith(prefix)]
 
-    def wait(self, condition, seconds=TIMEOUT):
+    def wait(self, condition, seconds=TIMEOUT, describe=None):
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             value = condition()
             if value:
                 return value
             time.sleep(0.05)
-        self.fail("Timed out waiting for a launchd condition")
+        self.fail("Timed out waiting for a launchd condition" + ("; observed %r" % (describe(),) if describe else ""))
+
+    def finished(self, task):
+        self.wait(lambda: self.state_of(task) == "finished",
+                  describe=lambda: {key: self.runtime.status(task).get(key) for key in (
+                      "run_state", "reason_code", "exit_code", "process_pid", "owner_token")})
 
     def argv(self, *args):
         return [self.python, "-s", "-m", "harness_runtime", "--state-dir", str(self.state)] + list(args)
@@ -184,8 +189,9 @@ class LaunchdSupervisorJobTests(unittest.TestCase):
     def dispatcher_job(self, units):
         label = "org.maxcode.test.%s.dispatcher" % uuid.uuid4().hex
         self.extra_labels.append(label)
+        # Direct supervisors inherit this job's limits; match the runtime's supervisor jobs.
         self.bootstrap(label, self.argv("service", "run", "--max-active", "1", "--supervisor-units", units),
-                       EnvironmentVariables=self.environment)
+                       EnvironmentVariables=self.environment, ProcessType="Interactive")
         self.wait(lambda: service_status(self.runtime)["lock_held"])
         return label
 
@@ -208,7 +214,7 @@ class LaunchdSupervisorJobTests(unittest.TestCase):
         self.wait(lambda: not service_status(self.runtime)["lock_held"])
         self.assertEqual(self.state_of(task), "running")
         self.assertEqual(self.store.get(task)["owner_token"], owner)
-        self.wait(lambda: self.state_of(task) == "finished")
+        self.finished(task)
         self.assertEqual(len(self.starts(task)), 1)
         restarted = self.start()
         self.wait(lambda: self.jobs() == [])
@@ -224,7 +230,7 @@ class LaunchdSupervisorJobTests(unittest.TestCase):
         self.wait(lambda: not service_status(self.runtime)["lock_held"])
         self.assertEqual(self.state_of(task), "running")
         self.assertEqual(self.jobs(), [])
-        self.wait(lambda: self.state_of(task) == "finished")
+        self.finished(task)
 
     def test_existing_job_blocks_relaunch_until_it_exits(self):
         task = self.submit("blocked")

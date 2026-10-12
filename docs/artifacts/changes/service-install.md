@@ -42,9 +42,11 @@ Install writes the file atomically (mode 0600), reloads the manager, then runs
 **macOS.** The agent plist goes in `~/Library/LaunchAgents`, where launchd
 loads it at each login. It uses `RunAtLoad`, restarts only after an
 unsuccessful exit (`KeepAlive` with `SuccessfulExit=false`, at most every 5
-seconds), a 0077 umask and no output. Install writes the plist atomically (mode
-0600); if the agent is loaded it is booted out first, then bootstrapped into
-`gui/<uid>` and enabled. The same protected-folder refusal as for launchd jobs
+seconds), a 0077 umask and no output. It keeps launchd's default light
+resource limits, which only delay its dispatch polling; the supervisor jobs it
+starts are `Interactive`. Install writes the plist atomically (mode 0600); if
+the agent is loaded it is booted out first, then bootstrapped into `gui/<uid>`
+and enabled. The same protected-folder refusal as for launchd jobs
 applies to the interpreter, package and state directory.
 
 **Safe install.** Install refuses with exit 11 while a foreground

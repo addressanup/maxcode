@@ -157,6 +157,9 @@ class LaunchdJobs:
             "EnvironmentVariables": child_environment(), "WorkingDirectory": str(self.directory),
             "RunAtLoad": True, "KeepAlive": False, "AbandonProcessGroup": False, "Umask": 0o077,
             "StandardInPath": "/dev/null", "StandardOutPath": "/dev/null", "StandardErrorPath": "/dev/null",
+            # Without it launchd applies light limits that stretched 50 ms fixture
+            # timers about threefold on a busy Mac. Runs are user-requested work.
+            "ProcessType": "Interactive",
         }
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(descriptor, "wb") as output:

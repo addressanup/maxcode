@@ -145,7 +145,8 @@ harness service run --max-active 2 --supervisor-units launchd
 
 On macOS, this starts each run's supervisor as a launchd job labelled
 `org.maxcode.<state hash>.<run_id>` in the user's `gui/<uid>` domain, from a
-private plist in the state directory's `launchd/` folder. It follows the Linux
+private plist in the state directory's `launchd/` folder. Jobs use
+`ProcessType=Interactive`, because launchd otherwise throttles them. It follows the Linux
 rules: stopping the dispatcher leaves jobs running, a restarted dispatcher
 watches loaded jobs and never starts a second supervisor for a run, and only
 exited jobs are removed. macOS keeps background jobs out of `~/Desktop`,
