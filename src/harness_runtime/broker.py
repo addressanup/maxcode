@@ -5,8 +5,10 @@ Records describe ownership; only this process's retained Popen authorizes contro
 """
 
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
@@ -15,6 +17,7 @@ from harness_state import Conflict, StorageError
 from .control import child_environment
 from .linux_limits import SCOPE_TIMEOUT_SECONDS, LimitGate, LimitUnavailable
 from .processes import ProcessStopped, run_process, signal_child
+from .sandbox import SandboxUnavailable, policy_for, wrap
 from .store import ACTIVE
 from .systemd_units import SupervisorUnitsUnavailable
 
@@ -46,6 +49,8 @@ class _ProcessBroker:
         self._generation = owner.generation
         self._scope = snapshot["execution_scope"]["mode"]
         self._limits = snapshot.get("resource_limits")
+        self._sandbox = snapshot.get("sandbox")
+        self._run_tmp: Optional[Path] = None
         self._gate: Optional[LimitGate] = None
         self._binding: Optional[ProcessBinding] = None
         self._process: Optional[subprocess.Popen[bytes]] = None
@@ -94,6 +99,25 @@ class _ProcessBroker:
         finally:
             # Even a failed launch is not retried through the same broker.
             self._closed = True
+
+    def _sandboxed(self, argv, environment, cwd):
+        """Wrap the fixture command in the OS sandbox, inside any limit scope.
+
+        Raises ProcessStopped rather than launching unfenced. The private run
+        folder is the only writable root when the run has no workspace, and the
+        state directory and secrets are hidden.
+        """
+        directory = Path(self._owner.store.database.path.parent).resolve()
+        run_tmp = Path(tempfile.mkdtemp(prefix="maxcode-run-", dir=tempfile.gettempdir())).resolve()
+        try:
+            workspaces = [] if Path(cwd).resolve() == directory else [Path(cwd)]
+            policy = policy_for(workspaces, run_tmp, directory)
+            argv, environment = wrap(list(argv), policy, environment)
+        except (SandboxUnavailable, OSError):
+            shutil.rmtree(run_tmp, ignore_errors=True)
+            raise ProcessStopped("sandbox_unavailable") from None
+        self._run_tmp = run_tmp
+        return argv, environment, run_tmp if not workspaces else Path(cwd)
 
     def admit(self, purpose, argv, cwd):
         self._require_owner()
@@ -188,6 +212,8 @@ class CounterBroker(_ProcessBroker):
                 "--steps", str(config["steps"]), "--interval-ms", str(config["interval_ms"]))
         environment = child_environment()
         timeout = config["steps"] * config["interval_ms"] / 1000 + 5
+        if self._sandbox:
+            argv, environment, cwd = self._sandboxed(argv, environment, cwd)
         if self._limits:
             try:
                 self._gate = LimitGate(self._owner.store.database.path.parent, self._run_id, self._limits,
@@ -202,6 +228,8 @@ class CounterBroker(_ProcessBroker):
         finally:
             if self._gate:
                 self._gate.close()
+            if self._run_tmp:
+                shutil.rmtree(self._run_tmp, ignore_errors=True)
 
     def _started(self, pid):
         self._require_owner()

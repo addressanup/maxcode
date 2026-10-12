@@ -89,6 +89,14 @@ Copy the returned `task_id` into the commands below. A new task needs a new idem
 
 Commands return one JSON response. `attach` returns retained events and base64 output after a finite wait; it is not an interactive terminal. Exit 10 means the wait expired without cancellation. A waited cancellation returns 5. A finished fixture returns 3 because verification and acceptance are unavailable; `status` remains a successful query with exit 0. Fixture execution never marks a task completed or accepted.
 
+`run --sandbox` runs the fixture inside the host's OS sandbox — Seatbelt on
+macOS, bubblewrap on Linux. The child can write only to its workspace (or a
+private run folder) and approved temp areas, cannot use the network and cannot
+read maxcode state, configuration or credentials. If no sandbox works here the
+submission is refused with exit 8 before any task exists. The request is
+stored with the task and joins its idempotency fingerprint. On Linux it
+composes with the limits below, inside the same scope.
+
 `run --require-limits '{"memory_bytes":268435456,"processes":8}'` requests
 mandatory resource controls. On Linux with a systemd user manager, the counter
 fixture runs inside those memory and process limits, checked before it starts;
@@ -171,8 +179,9 @@ Check that this Mac or Linux host can fence in a command:
 It runs fixed probes inside the OS sandbox (Seatbelt on macOS, bubblewrap on
 Linux): workspace and private-temp writes work; writes elsewhere, reads of
 secrets and maxcode state, network connections and child-process escapes fail.
-Exit 0 means every boundary held; 8 means no sandbox works here. Nothing runs
-agent commands inside it yet; that arrives with model-directed execution. See
+Exit 0 means every boundary held; 8 means no sandbox works here. The same
+sandbox optionally fences fixture runs (`run --sandbox`); agent commands still
+arrive with model-directed execution. See
 the [sandbox brief](docs/artifacts/changes/sandbox-backends.md).
 The selected [first-service scope](docs/artifacts/changes/native-service-preflight.md)
 preserves work across client closure and dispatcher restart while logged in;

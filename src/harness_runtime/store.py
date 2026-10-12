@@ -18,13 +18,14 @@ from harness_state import (Artifact, Conflict, IdempotencyConflict, Incompatible
 from harness_state.validation import canonical_json
 from .git_workspace import _path_within, workspace_request as normalize_workspace_request
 from .resource_limits import require_limits
+from .sandbox import require_sandbox
 from .session_projection import project_checkpoint, validate_checkpoint_event
 from .terminal_state import Terminals, new_terminal, settle_terminal, terminal_config
 
 ACTIVE = frozenset(("starting", "running", "stopping"))
 TERMINAL = frozenset(("finished", "failed", "cancelled", "interrupted"))
 PROCESS_FINAL = frozenset(("exited", "not_started", "unknown"))
-RUNTIME_FORMAT = 10
+RUNTIME_FORMAT = 11
 SESSION_COLUMN = "session_id TEXT REFERENCES sessions(session_id) DEFERRABLE INITIALLY DEFERRED"
 SESSION_DDL = (
     "CREATE UNIQUE INDEX runtime_session_identity ON runtime_tasks (session_id)",
@@ -48,7 +49,7 @@ QUEUE_DDL = (
 )
 DDL = (
     "CREATE TABLE runtime_format (version INTEGER NOT NULL)",
-    "INSERT INTO runtime_format VALUES (10)",
+    "INSERT INTO runtime_format VALUES (11)",
     """CREATE TABLE runtime_tasks (
         task_id TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE,
         launch_id TEXT NOT NULL UNIQUE, config TEXT NOT NULL,
@@ -60,7 +61,7 @@ DDL = (
         process_tracking TEXT NOT NULL DEFAULT 'direct_children',
         process_resources TEXT NOT NULL DEFAULT '[]',
         execution_scope TEXT NOT NULL DEFAULT '{"mode":"direct_child","state":"untracked","reason_code":null}',
-        %s, terminal TEXT, resource_limits TEXT
+        %s, terminal TEXT, resource_limits TEXT, sandbox TEXT
     )""" % SESSION_COLUMN,
     """CREATE TABLE runtime_events (
         task_id TEXT NOT NULL REFERENCES runtime_tasks(task_id),
@@ -160,6 +161,12 @@ class TaskStore:
                 if versions == [9]:
                     # Format-9 code would run a stored CPU budget without enforcing it.
                     db.execute("UPDATE runtime_format SET version = 10")
+                    versions = [10]
+                if versions == [10]:
+                    # Format-10 code would run a stored sandbox requirement
+                    # without fencing the process in.
+                    db.execute("ALTER TABLE runtime_tasks ADD COLUMN sandbox TEXT")
+                    db.execute("UPDATE runtime_format SET version = 11")
                 elif versions != [RUNTIME_FORMAT]:
                     raise IncompatibleStore("Unsupported diagnostic runtime format")
 
@@ -204,6 +211,8 @@ class TaskStore:
             snapshot["terminal"] = json.loads(row["terminal"])
         if row["resource_limits"] is not None:
             snapshot["resource_limits"] = json.loads(row["resource_limits"])
+        if row["sandbox"] is not None:
+            snapshot["sandbox"] = json.loads(row["sandbox"])
         return snapshot
 
     def _event(self, db, task_id, kind, resource_id=None, *, terminal_id=None, input_id=None):
@@ -274,9 +283,10 @@ class TaskStore:
         return receipt
 
     def submit(self, config, *, idempotency_key, workspace_request=None, process_scope="direct_child",
-               required_limits=None):
+               required_limits=None, sandbox_required=False):
         # Never resolve an unrestricted receipt as success for a newly required
         # control. Reject before workspace normalization or a write transaction.
+        sandbox_request = require_sandbox(sandbox_required)
         limits = require_limits(required_limits, fixture=config.get("fixture") if type(config) is dict else None)
         if type(config) is not dict:
             raise InvalidSnapshot("Expected a diagnostic fixture configuration")
@@ -294,6 +304,8 @@ class TaskStore:
         # Keep the historical default request fingerprint for original receipts.
         if process_scope != "direct_child":
             request["process_scope"] = process_scope
+        if sandbox_request:
+            request["sandbox"] = sandbox_request
         if limits:
             request["required_limits"] = limits
         if workspace_request is not None:
@@ -319,15 +331,16 @@ class TaskStore:
                 "plan": None, "identity": None, "error_code": None, "error_message": None})
             db.execute("""INSERT INTO runtime_tasks
                 (task_id, run_id, launch_id, config, state, version, sequence, reason, created_at, updated_at,
-                 workspace, process_tracking, execution_scope, session_id, terminal, resource_limits)
-                VALUES (?, ?, ?, ?, 'queued', 1, 0, 'pending_fixture_start', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 workspace, process_tracking, execution_scope, session_id, terminal, resource_limits, sandbox)
+                VALUES (?, ?, ?, ?, 'queued', 1, 0, 'pending_fixture_start', ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                        (task_id, run_id, launch_id, canonical_json(config), now, now, workspace,
                         "linux_subreaper" if process_scope == "linux_subreaper" else "direct_children",
                         canonical_json({"mode": process_scope,
                                         "state": "pending" if process_scope == "linux_subreaper" else "untracked",
                                         "reason_code": None}), session_id,
                         canonical_json(new_terminal()) if config["fixture"] == "terminal" else None,
-                        canonical_json(limits) if limits else None))
+                        canonical_json(limits) if limits else None,
+                        canonical_json(sandbox_request) if sandbox_request else None))
             self._event(db, task_id, "task.submitted")
             return self._receipt(db, idempotency_key, digest, self._snapshot(self._row(db, task_id)))
 

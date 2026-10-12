@@ -102,9 +102,22 @@ and 1 when a boundary fails.
   sandbox (AT-13's build/check fixture), with the flags above.
 - Where no sandbox works, the runner refuses and doctor and the check say why.
 
+## Run wiring (added after this brief)
+
+`run --sandbox` now persists `{"required": true, "backend": ...}` on the task
+(runtime format 11) and joins the idempotency fingerprint. The dedicated
+supervisor wraps the fixture command at the process boundary: Seatbelt on
+macOS, bubblewrap on Linux, inside the `systemd-run` scope when limits also
+apply. A run without a workspace executes from a private per-run folder; the
+state directory, configuration and credential paths stay hidden. A wrapping
+failure stops the run with `sandbox_unavailable` and nothing launches
+unfenced. The terminal fixture keeps its PTY.
+
 ## Compatibility, risks and rollback
 
-No database or format change. Doctor gains an optional `sandbox` object; the
+The persisted field moves diagnostic runtime format to 11; format-10 code
+cannot open an upgraded state directory, so it cannot run a sandboxed task
+without the fence. Doctor gains an optional `sandbox` object; the
 `security_isolation` capability stays false until model-directed execution
 runs inside the sandbox by default.
 

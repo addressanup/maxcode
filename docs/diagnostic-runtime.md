@@ -302,6 +302,23 @@ Admitted limits are stored with the task (runtime format 10), shown as the
 snapshot's `resource_limits` object and included in the idempotency
 fingerprint, so a retry with different limits conflicts.
 
+`run --sandbox` declares that the fixture process must execute inside the
+host's OS sandbox. The capability is checked before durable state opens; when
+no sandbox works the submission is refused with exit 8 and leaves no receipt
+or task. An admitted request is stored with the task (runtime format 11),
+shown as the snapshot's `sandbox` object (`required` plus the probed
+`backend`) and included in the idempotency fingerprint, so a retry that drops
+the requirement conflicts with the stored one. At launch the dedicated
+supervisor wraps the fixture command in Seatbelt on macOS or bubblewrap on
+Linux: the child may read the system, write only to the workspace (or, without
+one, a private run folder used as its working directory) and per-user temp
+areas, may not use the network, and cannot see maxcode's state, configuration
+or credential paths. A wrapping failure stops the run with
+`sandbox_unavailable` before the fixture starts; the run never silently
+executes unfenced. On Linux the wrapper sits inside the `systemd-run` scope,
+so a run can carry limits and the sandbox together. The terminal fixture keeps
+its PTY inside the sandbox.
+
 ### Linux enforcement
 
 The supervisor starts the fixture with `systemd-run --user --scope`, which puts
@@ -344,8 +361,9 @@ inside the host's OS sandbox: `backend` is `seatbelt` on macOS and
 `bubblewrap` on Linux, `available` records whether the probe passed and
 `reason_code` names the failure (`sandbox_platform_unsupported`,
 `sandbox_tool_unavailable`, `sandbox_probe_failed`,
-`user_namespaces_unavailable`). No command in the diagnostic profile runs
-inside the sandbox yet, so the `security_isolation` capability stays false.
+`user_namespaces_unavailable`). Sandboxing remains opt-in per run and only
+covers the fixed fixture command, so the `security_isolation` capability stays
+false until agent-directed execution is fenced and qualified.
 
 `sandbox check` opens no state. It builds the user-approved policy over
 temporary folders and runs fixed probes inside the sandbox: workspace and

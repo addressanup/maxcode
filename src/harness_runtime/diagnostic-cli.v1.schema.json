@@ -869,6 +869,25 @@
           },
           "additionalProperties": false,
           "minProperties": 1
+        },
+        "sandbox": {
+          "type": "object",
+          "properties": {
+            "required": {
+              "const": true
+            },
+            "backend": {
+              "enum": [
+                "seatbelt",
+                "bubblewrap"
+              ]
+            }
+          },
+          "required": [
+            "required",
+            "backend"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [
@@ -1272,7 +1291,8 @@
                 7,
                 8,
                 9,
-                10
+                10,
+                11
               ]
             },
             "state_directory": {

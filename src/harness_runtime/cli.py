@@ -20,7 +20,8 @@ from .linux_scope import ScopeUnavailable, capability as linux_scope_capability,
 from .native_service import preflight as service_preflight
 from .resource_limits import (ResourceLimitUnavailable, capability as resource_limit_capability,
                               parse_required_limits, require_limits)
-from .sandbox import SandboxUnavailable, capability as sandbox_capability, self_check as sandbox_self_check
+from .sandbox import (SandboxUnavailable, capability as sandbox_capability,
+                      require_sandbox, self_check as sandbox_self_check)
 from .service import SUPERVISOR_UNITS, run_service, service_status
 from .service_install import install as install_service, installation, uninstall as uninstall_service
 from .store import RUNTIME_FORMAT, TERMINAL, fixture_config, validate_max_active
@@ -63,6 +64,7 @@ def parser():
                      help="Mandatory JSON cpu_time_ms, memory_bytes, disk_bytes or processes limits; currently unsupported")
     run.add_argument("--idempotency-key", required=True)
     run.add_argument("--enqueue", action="store_true", help="Submit without client dispatch; a running service may start it")
+    run.add_argument("--sandbox", action="store_true", help="Run the fixture inside the OS sandbox; exit 8 if unavailable")
     run.add_argument("--wait-seconds", type=int, default=0, help="Wait 0–120 seconds; timeout never cancels")
     run.add_argument("--repository", help="Local repository for a retained, task-specific Git worktree")
     run.add_argument("--base-revision", help="Full commit ID (default: HEAD observed during preparation)")
@@ -203,6 +205,8 @@ def dispatch(args):
     # Capability rejection must precede opening (and migrating) durable state.
     if command == "run":
         require_limits(args.require_limits, fixture=args.fixture)
+        if args.sandbox:
+            require_sandbox(True)
     if command == "run" and args.process_scope == "linux-subreaper":
         require_available()
     if command == "service" and args.service_command == "run":
@@ -268,7 +272,7 @@ def dispatch(args):
         request = workspace_request(args.repository, args.base_revision) if args.repository else None
         receipt = runtime.store.submit(config, idempotency_key=args.idempotency_key, workspace_request=request,
                                        process_scope=args.process_scope.replace("-", "_"),
-                                       required_limits=args.require_limits)
+                                       required_limits=args.require_limits, sandbox_required=args.sandbox)
         task_id = receipt["snapshot"]["task_id"]
     else:
         task_id = args.task_id

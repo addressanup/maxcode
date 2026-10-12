@@ -160,6 +160,17 @@ def backend():
     return {"darwin": "seatbelt", "linux": "bubblewrap"}.get(sys.platform)
 
 
+def require_sandbox(required):
+    """A sandboxed request must be enforceable before any submission effect."""
+    if not required:
+        return None
+    report = capability()
+    if not report["available"]:
+        raise SandboxUnavailable("A sandboxed run needs a working sandbox on this host: %s"
+                                 % report["reason_code"])
+    return {"required": True, "backend": report["backend"]}
+
+
 def capability(run=subprocess.run):
     """Whether this host can sandbox a command, proven by running one."""
     name = backend()

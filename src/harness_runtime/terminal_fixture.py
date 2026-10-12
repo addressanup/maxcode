@@ -14,6 +14,10 @@ def main():
     parser.add_argument("--ready-fd", type=int, required=True)
     parser.add_argument("--lifetime-seconds", type=int, required=True)
     args = parser.parse_args()
+    if os.getsid(0) != os.getpid():
+        # A sandbox wrapper such as bwrap --new-session may set the session on
+        # its own init process instead; claim the session here.
+        os.setsid()
     if not 1 <= args.lifetime_seconds <= 60 or os.getsid(0) != os.getpid():
         raise RuntimeError("Invalid fixed terminal launch")
     signal.alarm(args.lifetime_seconds + 5)

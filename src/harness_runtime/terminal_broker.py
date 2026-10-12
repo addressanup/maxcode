@@ -2,6 +2,7 @@
 
 import errno
 import fcntl
+import shutil
 import os
 import struct
 import subprocess
@@ -67,8 +68,15 @@ class TerminalBroker(_ProcessBroker):
             os.set_blocking(self._ready_reader, False)
             argv = (sys.executable, "-I", str(self._fixture_path),
                     "--lifetime-seconds", str(config["lifetime_seconds"]), "--ready-fd", str(self._ready_writer))
-            return self._run(argv, cwd=cwd, env=child_environment(), timeout=config["lifetime_seconds"] + 5,
-                             merge_stderr=True, on_start=self._started, on_output=self._output)
+            environment = child_environment()
+            if self._sandbox:
+                argv, environment, cwd = self._sandboxed(argv, environment, cwd)
+            try:
+                return self._run(argv, cwd=cwd, env=environment, timeout=config["lifetime_seconds"] + 5,
+                                 merge_stderr=True, on_start=self._started, on_output=self._output)
+            finally:
+                if self._run_tmp:
+                    shutil.rmtree(self._run_tmp, ignore_errors=True)
         finally:
             if self._stream is not None:
                 self._stream.close()
