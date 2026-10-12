@@ -443,3 +443,13 @@ Ubuntu 24.04 and 26.04 systemd images each pass 104 systemd, limit, watcher and
 queue tests, including CPU budgets enforced after owner loss. Ruff, mypy, the
 demo, Python 3.9 syntax and a clean wheel install pass. All 216 tested files
 match each image, and all 37 installed package files match source.
+
+The subsequent [macOS supervisor jobs](../artifacts/changes/launchd-supervisor-jobs.md#verification-and-self-review)
+add the launchd backend and 21 tests. On 11 October 2026 the final native
+suite passes 491 tests with 70 expected skips (561 total, 286.952 seconds);
+the Debian image passes 535 with 26 skips in 263.151 seconds. The 6 opt-in
+native launchd tests pass on this Mac from a relocated runtime copy, and the
+Ubuntu 24.04 and 26.04 images each pass 119 systemd, limit, queue and launchd
+tests. Ruff, mypy, the demo, Python 3.9 syntax and a clean wheel install pass.
+All 219 tested files match each image, and all 38 installed package files
+match source.

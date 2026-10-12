@@ -95,3 +95,45 @@ macOS 27.0.1, not yet on macOS 26.
 
 Rollback removes the option, module and tests; leftover jobs can be listed with
 `launchctl list | grep org.maxcode.` and removed by label.
+
+## Verification and self-review
+
+Verified source candidate: `90bf898ab0439c0045b2130676d44124e14f9bdd`.
+
+11 October 2026. The native Mac is macOS 27.0.1 on arm64; the checkout's
+interpreter is CPython 3.11.15 managed by uv outside the Desktop. The Linux
+evidence uses the same Debian image and Ubuntu 24.04 and 26.04 systemd images
+as the earlier F5 slices.
+
+| Check | Result |
+|---|---|
+| Native launchd jobs | All 6 opt-in tests pass in about 24 seconds, using a copy of the runtime in a temporary directory, and passed three more times before the final run. Each run left no `org.maxcode.` job and no temporary directory behind. |
+| Full native Mac suite | 561 total: 491 pass and 70 expected skips in 286.952 seconds. |
+| Full Debian suite | 535 pass and 26 skip (561 total) in 263.151 seconds; Ruff, mypy and the demo pass in the image. |
+| Systemd containers | Because the unit launcher is now shared, Ubuntu 24.04 and 26.04 each rerun 119 systemd, limit, watcher, queue and launchd-fake tests: all pass, with 1 skip that applies only without a manager. |
+| Static checks | Ruff and mypy (35 source/demo modules) pass. All 87 Python files parse as Python 3.9. |
+| Packaging | The wheel contains `launchd_jobs.py`; it installs on the Mac's CPython 3.9.6 under the constraints, `pip check` passes, and the launchd and systemd fake-manager tests pass against the installed package. From that installation outside the Desktop, launchd mode is available. |
+| Image correspondence | All 219 source, test, schema, configuration and task files match in the Debian, Ubuntu 24.04 and Ubuntu 26.04 images; all 38 installed package files match source. Debian image ID `sha256:f58ae95e33ec8c0bca0e1f7c2dc04904cb831e2d75e57f1d49f164ba43163066`. |
+| Documentation | All Markdown links and anchors, code fences and diff whitespace pass; the 73 numbered requirements and 29 release-test rows are unchanged. |
+
+What the native tests show: a launchd-mode dispatcher runs a supervisor job
+once and removes it with its plist; when the dispatcher itself runs as a
+launchd job and is booted out, the supervisor job keeps the run alive under
+the same owner until it finishes, and a restarted dispatcher removes the job;
+in direct mode the supervisor also survives a booted-out dispatcher job, but
+no launchd job tracks it; an existing job blocks a relaunch until it exits; a
+failing pre-claim job stops dispatch until the next start, which removes it
+and runs the task once; and a plist without a job is removed at start.
+
+Found during development: one probe job that imported maxcode from the
+Desktop checkout stalled until it was booted out, and may have caused a macOS
+privacy prompt; later probes and tests never touch the Desktop from a job. An
+older systemd test used `launchd` as its example of an invalid mode and
+started a real service once the mode became valid; it registered no jobs and
+now uses `upstart`. 21 tests were added.
+
+Solo self-review checked the protected-folder refusal, the fixed label and
+plist, the bootstrap-refusal and two-view absence checks, that only exited jobs
+of this state directory are booted out, the shared launcher refactor, and the
+documentation. This is self-review, not an independent audit. macOS 26 is not
+yet tested.
