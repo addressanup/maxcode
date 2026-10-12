@@ -502,3 +502,20 @@ runs where no backend exists. The Ubuntu 24.04 and 26.04 systemd images each
 pass 120 systemd, limit, queue, install and sandbox tests, including real
 sandboxed counter and terminal fixtures plus a run combining limits and the
 sandbox. Ruff, mypy and Python 3.9 syntax/install pass.
+
+The subsequent [Linux disk limit](../artifacts/changes/linux-disk-limit.md#verification)
+enforces `disk_bytes` for workless counter runs: the request implies the
+command sandbox, whose only writable filesystem becomes a size-capped tmpfs
+bound at `/tmp` by a private user/mount-namespace gate outside bubblewrap. The
+bound holds under owner loss because it is a kernel mount, and the payload's
+mount power is dropped. Workspaces stay outside the bound and are refused with
+`resource_limit_unavailable`. A Python 3.13+ `Path.resolve` change that had
+silently disabled symlink-loop detection in the cleanup reference scan was
+fixed during qualification. On 12 October 2026 the final native suite passes
+531 tests with 85 expected skips (616 total, 320.207 seconds); the Debian
+image passes 571 with 45 skips in 265.866 seconds, refusing disk requests
+where user namespaces are unavailable. The Ubuntu 24.04 and 26.04 systemd
+images each pass 573 with 43 skips (254.898 and 221.149 seconds), including
+real capped-filesystem writes, mount-escape refusals, a disk+scope run and a
+disk-only run finishing inside the fence. Ruff, mypy and Python 3.9
+syntax/install pass.
