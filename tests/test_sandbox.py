@@ -472,6 +472,21 @@ class SandboxRunTests(unittest.TestCase):
             validator().validate({"schema_version": 1, "command": "status", "operation_id": None,
                                   "result": {"snapshot": snapshot}, "error": None})
 
+    def test_a_sandboxed_command_cannot_read_a_planted_credential(self):
+        if not capability()["available"]:
+            self.skipTest("no usable sandbox on this host")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(os.path.realpath(temporary))
+            run_tmp = root / "tmp"
+            run_tmp.mkdir()
+            credential = root / "credential-profiles.json"
+            credential.write_text("secret-material")
+            policy = policy_for([], run_tmp, root / "state", hidden=(credential,))
+            argv, environment = wrap(["/bin/sh", "-c", "cat '%s'" % credential], policy, {})
+            result = subprocess.run(argv, env=environment, capture_output=True, timeout=20)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn(b"secret-material", result.stdout + result.stderr)
+
     def test_a_disk_limited_run_without_the_sandbox_never_launches(self):
         broker, record = self._claimed_broker(CounterBroker)
         broker._limits = {"disk_bytes": 4 << 20}

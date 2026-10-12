@@ -15,6 +15,7 @@ from harness_state.store import DATABASE_VERSION
 
 from . import VERSION
 from .control import Runtime, state_directory
+from .credentials import CredentialUnavailable, add_key, remove as remove_credential, status as credential_status
 from .git_workspace import GitInterrupted, Git, Workspaces, WorkspaceError, WorkspaceUnsupported, workspace_request
 from .linux_scope import ScopeUnavailable, capability as linux_scope_capability, require_available
 from .native_service import preflight as service_preflight
@@ -130,6 +131,19 @@ def parser():
     sandbox_sub = sandbox.add_subparsers(dest="sandbox_command", required=True, parser_class=Parser)
     sandbox_sub.add_parser("check", help="Run fixed probes inside the sandbox and report each boundary",
                            epilog="Example: harness sandbox check; exit 8 means no sandbox works here")
+    auth = sub.add_parser("auth", help="Manage provider credentials without opening state",
+                          epilog="Example: harness auth add-key --provider openai < key.txt")
+    auth_sub = auth.add_subparsers(dest="auth_command", required=True, parser_class=Parser)
+    auth_sub.add_parser("status", help="List credential profiles and store availability; never prints secrets")
+    add_key_parser = auth_sub.add_parser(
+        "add-key", help="Read an API key from stdin and store it under a new credential profile",
+        epilog="The key comes from a pipe or an echo-off prompt, never an argument")
+    add_key_parser.add_argument("--provider", choices=["openai", "anthropic"], required=True)
+    add_key_parser.add_argument("--label", help="A display label for the profile")
+    add_key_parser.add_argument("--store", choices=["auto", "keychain", "secret-service", "file"], default="auto",
+                                help="auto uses this platform's OS store; file keeps the key in a protected 0600 file")
+    logout = auth_sub.add_parser("logout", help="Remove one credential profile and its stored secret")
+    logout.add_argument("profile", help="The cred-… profile ID from auth status")
     sub.add_parser("doctor", help="Report this slice's actual capabilities",
                    epilog="Example: harness doctor")
     return root
@@ -169,6 +183,19 @@ def dispatch(args):
     if command == "sandbox":
         report = sandbox_self_check()
         return None, {"sandbox_check": report}, 0 if report["passed"] else 1
+    if command == "auth":
+        if args.auth_command == "status":
+            return None, {"auth": dict(credential_status(), operation="status")}, 0
+        if args.auth_command == "add-key":
+            if sys.stdin.isatty():
+                import getpass
+                secret = getpass.getpass("API key: ")
+            else:
+                secret = sys.stdin.read()
+            profile = add_key(args.provider, secret, label=args.label, store=args.store)
+            return None, {"auth": {"operation": "add-key", "profile": profile}}, 0
+        removed = remove_credential(args.profile)
+        return None, {"auth": {"operation": "logout", "profile": removed}}, 0
     if command == "doctor":
         preflight_report = service_preflight()
         linux_scope = linux_scope_capability()
@@ -178,6 +205,7 @@ def dispatch(args):
                    "error_code": None}
         except (WorkspaceError, OSError) as exc:
             git = {"available": False, "version": None, "error_code": getattr(exc, "code", "git_unavailable")}
+        credentials = credential_status()
         return None, {
             "version": VERSION, "platform": platform.system(), "python": platform.python_version(),
             "sqlite": sqlite3.sqlite_version, "database_format": DATABASE_VERSION, "diagnostic_runtime_format": RUNTIME_FORMAT,
@@ -186,12 +214,14 @@ def dispatch(args):
             "resource_limits": resource_limit_capability(),
             "service_preflight": preflight_report,
             "sandbox": sandbox_capability(),
+            "credentials": credentials,
             "capabilities": {"counter_fixture": True, "durable_submission": True,
                              "task_control_replay": True, "bounded_output_replay": True,
                              "owned_fixture_cancellation": True, "supervisor_loss_detection": True,
                              "coding_agents": False, "model_calls": False, "pty": terminal["available"],
                              "terminal_fixture": terminal["available"], "bounded_terminal_input": terminal["available"],
-                             "security_isolation": False, "credential_store": False,
+                             "security_isolation": False,
+                             "credential_store": any(store["available"] for store in credentials["stores"].values()),
                              "approval_enforcement": False, "git_workspaces": git["available"],
                              "workspace_diff": git["available"], "workspace_cleanup": git["available"],
                              "workspace_cleanup_preview": git["available"],
@@ -318,7 +348,7 @@ def main(argv=None):
                     "result": result, "error": None}
     except (StateError, OSError, KeyboardInterrupt) as exc:
         if isinstance(exc, (IncompatibleStore, WorkspaceUnsupported, ScopeUnavailable, TerminalUnavailable,
-                            SandboxUnavailable,
+                            SandboxUnavailable, CredentialUnavailable,
                             ResourceLimitUnavailable, SupervisorUnitsUnavailable)):
             code = 8
         elif isinstance(exc, (GitInterrupted, CleanupUnconfirmed, SupervisorUnitStateUnknown)):

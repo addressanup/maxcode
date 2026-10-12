@@ -519,3 +519,13 @@ images each pass 573 with 43 skips (254.898 and 221.149 seconds), including
 real capped-filesystem writes, mount-escape refusals, a disk+scope run and a
 disk-only run finishing inside the fence. Ruff, mypy and Python 3.9
 syntax/install pass.
+
+The subsequent [credential store](../artifacts/changes/credential-stores.md)
+lands the A1 storage half: a mode-0600 profile index in the per-user config
+directory, file, Keychain (ctypes, never the `security` CLI) and Secret
+Service (`secret-tool`, secrets on stdin) stores, `auth
+status|add-key|logout` commands that never open the state directory, and
+doctor reporting. ChatGPT `auth login` remains deferred. On 12 October 2026
+the final native suite passes 549 tests with 87 expected skips (636 total);
+the Debian image runs the 19 credential tests, including a real-subprocess
+stub `secret-tool`. Ruff, mypy and Python 3.9 syntax/install pass.

@@ -4,8 +4,10 @@ Tier 2, solo assurance, planning only, based on
 `84e3bb1b996609568d96b96b8985ef91cbd1443e`. On 11 October 2026 the user asked for a
 detailed design of how maxcode stores API keys and ChatGPT plan sign-in. It
 applies the [sign-in rules](provider-sign-in.md), S1, B2, P3 and the
-[same-user sandboxes](release-platform-decision.md) to the A1 build. Nothing
-here is implemented. The user has confirmed the defaults listed at the end.
+[same-user sandboxes](release-platform-decision.md) to the A1 build. The user
+has confirmed the defaults listed at the end. On 12 October 2026 the profile
+index, all three secret stores and `auth status|add-key|logout`
+[landed](credential-stores.md); the ChatGPT `login` flow remains unimplemented.
 
 ## What is stored where
 

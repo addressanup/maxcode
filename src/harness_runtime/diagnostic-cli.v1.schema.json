@@ -9,6 +9,7 @@
     },
     "command": {
       "enum": [
+        "auth",
         "run",
         "tasks",
         "status",
@@ -1387,6 +1388,44 @@
             },
             "sandbox": {
               "$ref": "#/$defs/sandboxCapability"
+            },
+            "credentials": {
+              "type": "object",
+              "required": [
+                "profiles",
+                "stores",
+                "environment"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "profiles": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/credentialProfile"
+                  }
+                },
+                "stores": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/$defs/credentialStoreReport"
+                  }
+                },
+                "environment": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "required": [
+                      "present"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "present": {
+                        "type": "boolean"
+                      }
+                    }
+                  }
+                }
+              }
             }
           },
           "required": [
@@ -1568,6 +1607,68 @@
             "sandbox_check"
           ],
           "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "auth"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "auth": {
+              "type": "object",
+              "required": [
+                "operation"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "operation": {
+                  "enum": [
+                    "status",
+                    "add-key",
+                    "logout"
+                  ]
+                },
+                "profiles": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/credentialProfile"
+                  }
+                },
+                "stores": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/$defs/credentialStoreReport"
+                  }
+                },
+                "environment": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "object",
+                    "required": [
+                      "present"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "present": {
+                        "type": "boolean"
+                      }
+                    }
+                  }
+                },
+                "profile": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/credentialProfile"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
         }
       ]
     },
@@ -3265,6 +3366,86 @@
         "passed"
       ],
       "additionalProperties": false
+    },
+    "credentialProfile": {
+      "type": "object",
+      "required": [
+        "id",
+        "provider",
+        "mode",
+        "store",
+        "created_at"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^cred-"
+        },
+        "provider": {
+          "enum": [
+            "openai",
+            "anthropic"
+          ]
+        },
+        "mode": {
+          "enum": [
+            "api_key",
+            "chatgpt_plan"
+          ]
+        },
+        "store": {
+          "enum": [
+            "keychain",
+            "secret-service",
+            "file"
+          ]
+        },
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        },
+        "display": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "created_at": {
+          "type": "string",
+          "minLength": 1
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "updated_at": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "credentialStoreReport": {
+      "type": "object",
+      "required": [
+        "available",
+        "reason_code"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "available": {
+          "type": "boolean"
+        },
+        "reason_code": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1
+        }
+      }
     }
   }
 }

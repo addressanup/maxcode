@@ -108,6 +108,15 @@ creating a task. `doctor` reports each control's status. See the
 [resource request contract](docs/diagnostic-runtime.md#mandatory-resource-requests)
 for all four keys, validation and retry behavior.
 
+`harness auth add-key --provider openai|anthropic` stores an API key — read
+from stdin or an echo-off prompt, never an argument — in the OS credential
+store (Keychain on macOS, Secret Service on Linux) or an explicitly chosen
+`0600` file. `harness auth status` lists profiles without values and
+`harness auth logout` removes one. Profiles live in the per-user config
+directory, shared by every state directory, and the command sandbox hides
+them. ChatGPT plan sign-in (`auth login`) is designed but not yet
+implemented. See the [credential store note](docs/artifacts/changes/credential-stores.md).
+
 State defaults to `$XDG_STATE_HOME/maxcode`, or `~/.local/state/maxcode`. The global `--state-dir PATH` option selects a private directory before the subcommand. Pending starts persist. Dispatch comes from `run`, `attach`, or the optional queue service below. Supervisor loss produces an interrupted run and never an automatic relaunch. See the [runtime boundary](docs/diagnostic-runtime.md) and [owned process handoff](docs/owned-processes.md) for ownership, cancellation, recovery limits, and verification evidence.
 
 To try a supervisor-owned PTY, submit the finite terminal fixture:
