@@ -19,7 +19,8 @@
         "diff",
         "workspace",
         "service",
-        "input"
+        "input",
+        "sandbox"
       ]
     },
     "operation_id": {
@@ -1363,6 +1364,9 @@
             },
             "service_preflight": {
               "$ref": "#/$defs/servicePreflight"
+            },
+            "sandbox": {
+              "$ref": "#/$defs/sandboxCapability"
             }
           },
           "required": [
@@ -1530,6 +1534,18 @@
           },
           "required": [
             "service_installation"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "sandbox_check": {
+              "$ref": "#/$defs/sandboxCheck"
+            }
+          },
+          "required": [
+            "sandbox_check"
           ],
           "additionalProperties": false
         }
@@ -3093,6 +3109,140 @@
         "definition_path",
         "installed",
         "active"
+      ],
+      "additionalProperties": false
+    },
+    "sandboxCapability": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "backend": {
+          "enum": [
+            "seatbelt",
+            "bubblewrap",
+            null
+          ]
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "reason_code": {
+          "enum": [
+            null,
+            "sandbox_platform_unsupported",
+            "sandbox_tool_unavailable",
+            "sandbox_probe_failed",
+            "user_namespaces_unavailable"
+          ]
+        }
+      },
+      "required": [
+        "schema_version",
+        "backend",
+        "available",
+        "reason_code"
+      ],
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "available": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "reason_code": {
+            "const": null
+          },
+          "backend": {
+            "enum": [
+              "seatbelt",
+              "bubblewrap"
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "reason_code": {
+            "not": {
+              "const": null
+            }
+          }
+        }
+      }
+    },
+    "sandboxCheck": {
+      "type": "object",
+      "properties": {
+        "schema_version": {
+          "const": 1
+        },
+        "backend": {
+          "enum": [
+            "seatbelt",
+            "bubblewrap"
+          ]
+        },
+        "available": {
+          "const": true
+        },
+        "reason_code": {
+          "const": null
+        },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z_]+$"
+              },
+              "expected": {
+                "enum": [
+                  "allowed",
+                  "denied",
+                  "yes"
+                ]
+              },
+              "observed": {
+                "enum": [
+                  "allowed",
+                  "denied",
+                  "timeout",
+                  "yes",
+                  "no"
+                ]
+              },
+              "passed": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "expected",
+              "observed",
+              "passed"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "passed": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "schema_version",
+        "backend",
+        "available",
+        "reason_code",
+        "checks",
+        "passed"
       ],
       "additionalProperties": false
     }

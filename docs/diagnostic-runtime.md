@@ -6,7 +6,7 @@ The subsequent [Git workspace slice](git-workspaces.md) adds repository-backed p
 
 ## Implemented behavior
 
-The `harness` entry point supports `run --fixture counter|terminal`, `input`, `tasks`, `status`, `attach`, `cancel`, `doctor`, `workspace inspect/cleanup`, `diff`, and `service run/status`. Every subcommand has help and an example. Normal responses, including invalid requests, use the packaged [diagnostic CLI schema](../src/harness_runtime/diagnostic-cli.v1.schema.json). Help and version requests produce human-readable text. `service run` is long-lived and returns one JSON response when it stops or fails.
+The `harness` entry point supports `run --fixture counter|terminal`, `input`, `tasks`, `status`, `attach`, `cancel`, `doctor`, `workspace inspect/cleanup`, `diff`, `service run/status/install/uninstall`, and `sandbox check`. Every subcommand has help and an example. Normal responses, including invalid requests, use the packaged [diagnostic CLI schema](../src/harness_runtime/diagnostic-cli.v1.schema.json). Help and version requests produce human-readable text. `service run` is long-lived and returns one JSON response when it stops or fails.
 
 A diagnostic task has one run and one durable launch ID. New submissions also
 have one canonical session with an immutable checkpoint for each task-control
@@ -338,6 +338,25 @@ restrictions are not adopted as runtime guarantees. The
 [first F5 slice](artifacts/changes/resource-admission-contract.md) defined this
 admission contract. Neither slice changes the trusted-user boundary or
 qualifies an installed OS service.
+
+`doctor` also includes `sandbox`, the report from running one trivial command
+inside the host's OS sandbox: `backend` is `seatbelt` on macOS and
+`bubblewrap` on Linux, `available` records whether the probe passed and
+`reason_code` names the failure (`sandbox_platform_unsupported`,
+`sandbox_tool_unavailable`, `sandbox_probe_failed`,
+`user_namespaces_unavailable`). No command in the diagnostic profile runs
+inside the sandbox yet, so the `security_isolation` capability stays false.
+
+`sandbox check` opens no state. It builds the user-approved policy over
+temporary folders and runs fixed probes inside the sandbox: workspace and
+private-temp writes succeed; writes elsewhere, `.git` rewrites, reads of the
+hidden state/secret paths, a network connection and escapes by child
+processes fail. It exits 0 when every boundary holds, 8 when no sandbox is
+available and 1 when a boundary fails. The policy hides maxcode's state and
+configuration directories and common secret locations; on macOS it also
+permits writes to the per-user temporary folder and one SwiftPM diagnostics
+folder, without which Xcode and Swift builds fail. The design and its probe
+evidence are in [sandbox backends](artifacts/changes/sandbox-backends.md).
 
 ## CLI outcomes and limits
 

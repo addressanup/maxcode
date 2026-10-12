@@ -77,7 +77,9 @@ for the counter fixture on Linux, and the third adds a
 queue service can start supervisors as
 [launchd jobs](../artifacts/changes/launchd-supervisor-jobs.md), and on both
 platforms it [installs](../artifacts/changes/service-install.md) as a per-user
-service. F5 remains open.
+service. The [sandbox slice](../artifacts/changes/sandbox-backends.md) wraps a
+command in Seatbelt on macOS or bubblewrap on Linux; execution does not use it
+yet. F5 remains open.
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
 

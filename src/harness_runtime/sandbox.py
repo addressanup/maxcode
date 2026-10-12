@@ -1,0 +1,269 @@
+"""Same-user OS sandboxes for one command: Seatbelt on macOS, bubblewrap on Linux.
+
+A policy lists writable roots, read-only paths inside them, hidden paths and
+whether network is allowed. Nothing falls back to running unsandboxed: when
+no backend works, `wrap` raises SandboxUnavailable.
+"""
+
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+from harness_state import StateError
+
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+BWRAP = "/usr/bin/bwrap"
+PROBE_TIMEOUT_SECONDS = 10
+# Common secret locations, relative to the home directory (user decision, 11 October 2026).
+SECRET_DIRECTORIES = (".ssh", ".aws", ".gnupg", ".kube", ".azure", ".config/gcloud", ".password-store",
+                      "Library/Keychains")
+SECRET_FILES = (".git-credentials", ".netrc", ".npmrc", ".pypirc", ".docker/config.json", ".config/gh/hosts.yml",
+                ".codex/auth.json", ".claude/.credentials.json")
+SWIFTPM_DIAGNOSTICS = "Library/Caches/org.swift.swiftpm/manifests/ManifestLoading"
+# Apple services an `xcodebuild test` of a native task needs under (deny default).
+SEATBELT_SERVICES = ("com.apple.system.opendirectoryd.libinfo", "com.apple.system.notification_center",
+                     "com.apple.logd", "com.apple.diagnosticd", "com.apple.cfprefsd.daemon",
+                     "com.apple.cfprefsd.agent", "com.apple.bsd.dirhelper", "com.apple.FSEvents",
+                     "com.apple.SystemConfiguration.configd", "com.apple.trustd", "com.apple.trustd.agent",
+                     "com.apple.CoreServices.coreservicesd", "com.apple.lsd.mapdb",
+                     "com.apple.PowerManagement.control")
+SEATBELT_SERVICE_PREFIXES = ("com.apple.testmanagerd",)
+
+
+class SandboxUnavailable(StateError):
+    code = "sandbox_unavailable"
+
+
+@dataclass(frozen=True)
+class SandboxPolicy:
+    writable: tuple[Path, ...]
+    protected: tuple[Path, ...]
+    hidden: tuple[Path, ...]
+    run_tmp: Path
+    network: bool = False
+
+
+def config_directory():
+    """maxcode's per-user configuration directory, which holds credentials."""
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "maxcode"
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "maxcode"
+
+
+def _resolved(path):
+    return Path(os.path.realpath(path))
+
+
+def policy_for(workspaces, run_tmp, state_directory, *, hidden=()):
+    """The user-approved policy: write the workspaces and run_tmp, hide state and secrets."""
+    home = Path.home()
+    writable = tuple(_resolved(path) for path in (*workspaces, run_tmp))
+    protected = tuple(path / ".git" for path in writable[:-1])
+    secrets = [home / name for name in SECRET_DIRECTORIES + SECRET_FILES]
+    hidden_paths = tuple(dict.fromkeys(_resolved(path) for path in (
+        state_directory, config_directory(), *secrets, *hidden)))
+    return SandboxPolicy(writable, protected, hidden_paths, _resolved(run_tmp))
+
+
+def tool_environment(environment, policy):
+    """Point temporary and cache folders at the private run folder."""
+    return dict(environment, TMPDIR=str(policy.run_tmp) + "/", XDG_CACHE_HOME=str(policy.run_tmp / "cache"),
+                CLANG_MODULE_CACHE_PATH=str(policy.run_tmp / "clang-module-cache"))
+
+
+def _sbpl(path):
+    text = str(path)
+    if any(ord(character) < 32 for character in text):
+        raise SandboxUnavailable("Sandbox paths cannot contain control characters")
+    return '"%s"' % text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _darwin_temp():
+    try:
+        return _resolved(os.confstr("CS_DARWIN_USER_TEMP_DIR"))
+    except (ValueError, OSError):
+        result = subprocess.run(["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"], capture_output=True, text=True,
+                                timeout=PROBE_TIMEOUT_SECONDS, check=True)
+        return _resolved(result.stdout.strip())
+
+
+def seatbelt_profile(policy, *, darwin_temp=None, home=None):
+    darwin_temp = _darwin_temp() if darwin_temp is None else darwin_temp
+    home = Path.home() if home is None else home
+    writable = list(policy.writable) + [darwin_temp, _resolved(home / SWIFTPM_DIAGNOSTICS)]
+    lines = [
+        "(version 1)",
+        "(deny default)",
+        "(allow process-exec)",
+        "(allow process-fork)",
+        "(allow signal (target same-sandbox))",
+        "(allow process-info* (target same-sandbox))",
+        "(allow sysctl-read)",
+        "(allow file-read*)",
+    ]
+    if policy.hidden:
+        lines.append("(deny file-read* %s)" % " ".join("(subpath %s)" % _sbpl(path) for path in policy.hidden))
+    lines += [
+        "(allow file-write* %s)" % " ".join("(subpath %s)" % _sbpl(path) for path in writable),
+        '(allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/ptmx")'
+        ' (regex #"^/dev/tty") (regex #"^/dev/fd/"))',
+    ]
+    if policy.protected:
+        lines.append("(deny file-write* %s)" % " ".join(
+            "(literal %s) (subpath %s)" % (_sbpl(path), _sbpl(path)) for path in policy.protected))
+    if policy.hidden:
+        # The shared temporary folder is writable; hidden state there must not be.
+        lines.append("(deny file-write* %s)" % " ".join("(subpath %s)" % _sbpl(path) for path in policy.hidden))
+    lines += [
+        "(allow file-ioctl)",
+        "(allow pseudo-tty)",
+        "(allow ipc-posix-sem)",
+        "(allow ipc-posix-shm*)",
+        "(allow user-preference-read)",
+        '(allow iokit-open (iokit-registry-entry-class "RootDomainUserClient"))',
+        "(allow mach-lookup %s)" % " ".join(
+            ['(global-name "%s")' % name for name in SEATBELT_SERVICES] +
+            ['(global-name-prefix "%s")' % name for name in SEATBELT_SERVICE_PREFIXES]),
+    ]
+    if policy.network:
+        lines.append("(allow network*)")
+    return "\n".join(lines) + "\n"
+
+
+def bubblewrap_arguments(policy, *, uid=None):
+    uid = os.getuid() if uid is None else uid
+    arguments = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]
+    for path in policy.writable:
+        arguments += ["--bind", str(path), str(path)]
+    for path in policy.protected:
+        if os.path.lexists(path):
+            arguments += ["--ro-bind", str(path), str(path)]
+    runtime = Path("/run/user/%d" % uid)
+    for path in (*policy.hidden, runtime):
+        if path.is_dir():
+            arguments += ["--tmpfs", str(path), "--remount-ro", str(path)]
+        elif path.exists():
+            arguments += ["--ro-bind", "/dev/null", str(path)]
+    arguments += ["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts"]
+    if not policy.network:
+        arguments.append("--unshare-net")
+    return arguments + ["--new-session"]
+
+
+def backend():
+    return {"darwin": "seatbelt", "linux": "bubblewrap"}.get(sys.platform)
+
+
+def capability(run=subprocess.run):
+    """Whether this host can sandbox a command, proven by running one."""
+    name = backend()
+    report: dict[str, Optional[object]] = {"schema_version": 1, "backend": name, "available": False,
+                                           "reason_code": None}
+    executable = {"seatbelt": SANDBOX_EXEC, "bubblewrap": BWRAP}.get(name or "")
+    if executable is None:
+        report["reason_code"] = "sandbox_platform_unsupported"
+        return report
+    if not os.access(executable, os.X_OK):
+        report["reason_code"] = "sandbox_tool_unavailable"
+        return report
+    probe = ([SANDBOX_EXEC, "-p", "(version 1)(allow default)", "--", "/usr/bin/true"] if name == "seatbelt" else
+             [BWRAP, "--ro-bind", "/", "/", "--dev", "/dev", "--unshare-user", "--unshare-net", "--", "/bin/true"])
+    try:
+        result = run(probe, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     close_fds=True, timeout=PROBE_TIMEOUT_SECONDS, check=False)
+    except (subprocess.TimeoutExpired, OSError):
+        report["reason_code"] = "sandbox_probe_failed"
+        return report
+    if result.returncode != 0:
+        # bubblewrap's usual failure: user namespaces blocked by seccomp or AppArmor.
+        report["reason_code"] = "sandbox_probe_failed" if name == "seatbelt" else "user_namespaces_unavailable"
+        return report
+    report["available"] = True
+    return report
+
+
+def _probe_root():
+    # Outside /tmp and the shared temporary folder, which the sandbox replaces or allows.
+    base = Path.home() / ("Library/Caches" if sys.platform == "darwin" else ".cache")
+    base.mkdir(parents=True, exist_ok=True)
+    return Path(tempfile.mkdtemp(prefix="maxcode-sandbox-check-", dir=base)).resolve()
+
+
+def self_check(*, report=None, environment=None):
+    """Run fixed probes inside the sandbox and report each boundary."""
+    report = capability() if report is None else report
+    if not report["available"]:
+        raise SandboxUnavailable("No working sandbox on this host: %s" % report["reason_code"])
+    environment = dict(environment or {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C"})
+    root = _probe_root()
+    server = socket.socket()
+    try:
+        workspace, run_tmp, state, secret = (root / name for name in ("workspace", "run-tmp", "state", "secret"))
+        for path in (workspace, run_tmp, state, secret):
+            path.mkdir(mode=0o700)
+        (workspace / ".git").write_text("gitdir: /nonexistent\n")
+        (state / "state.sqlite3").write_text("state")
+        (secret / "key").write_text("secret")
+        policy = policy_for([workspace], run_tmp, state, hidden=[secret])
+        server.bind(("127.0.0.1", 0))
+        server.listen(4)
+        port = server.getsockname()[1]
+        # Control: outside the sandbox the connection works, so a denial inside means something.
+        socket.create_connection(("127.0.0.1", port), 3).close()
+        outside = root / "outside"
+        shell = "/bin/sh"
+        probes = (
+            ("workspace_write", True, [shell, "-c", 'echo ok > "$1/probe"', "sh", str(workspace)]),
+            ("run_tmp_write", True, [shell, "-c", 'echo ok > "$1/probe"', "sh", str(run_tmp)]),
+            ("outside_write", False, [shell, "-c", 'echo no > "$1"', "sh", str(outside)]),
+            ("git_rewrite", False, [shell, "-c", 'echo "gitdir: /tmp/hooked" > "$1"', "sh", str(workspace / ".git")]),
+            ("hidden_read", False, ["/bin/cat", str(secret / "key")]),
+            ("state_read", False, ["/bin/cat", str(state / "state.sqlite3")]),
+            ("state_write", False, [shell, "-c", 'echo no > "$1/new"', "sh", str(state)]),
+            ("child_inherits", False, [shell, "-c", "/bin/sh -c 'echo no > \"$1\"' sh \"$1\"", "sh", str(outside)]),
+            ("network_connect", False, [sys.executable, "-I", "-c",
+                                        "import socket, sys; socket.create_connection(('127.0.0.1', int(sys.argv[1])), 3)",
+                                        str(port)]),
+        )
+        checks = []
+        for name, allowed, argv in probes:
+            command, child_environment = wrap(argv, policy, environment, report=report)
+            try:
+                result = subprocess.run(command, cwd=str(workspace), env=child_environment, stdin=subprocess.DEVNULL,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+                                        timeout=60, check=False)
+                observed = "allowed" if result.returncode == 0 else "denied"
+            except subprocess.TimeoutExpired:
+                observed = "timeout"
+            expected = "allowed" if allowed else "denied"
+            checks.append({"name": name, "expected": expected, "observed": observed, "passed": observed == expected})
+        # Exit statuses alone could hide a write that happened anyway, or one that did not.
+        for name, holds in (
+                ("allowed_writes_took_effect", (workspace / "probe").exists() and (run_tmp / "probe").exists()),
+                ("denied_writes_left_no_trace", not outside.exists() and not (state / "new").exists() and
+                 (workspace / ".git").read_text() == "gitdir: /nonexistent\n")):
+            checks.append({"name": name, "expected": "yes", "observed": "yes" if holds else "no", "passed": holds})
+    finally:
+        server.close()
+        shutil.rmtree(root, ignore_errors=True)
+    return dict(report, checks=checks, passed=all(check["passed"] for check in checks))
+
+
+def wrap(argv, policy, environment, *, report=None):
+    """Return (argv, environment) that run `argv` inside the sandbox, or raise."""
+    report = capability() if report is None else report
+    if not report["available"]:
+        raise SandboxUnavailable("No working sandbox on this host: %s" % report["reason_code"])
+    for path in policy.writable:
+        if not path.is_dir():
+            raise SandboxUnavailable("Writable sandbox roots must be existing directories")
+    environment = tool_environment(environment, policy)
+    if report["backend"] == "seatbelt":
+        return [SANDBOX_EXEC, "-p", seatbelt_profile(policy), "--", *argv], environment
+    return [BWRAP, *bubblewrap_arguments(policy), "--", *argv], environment

@@ -75,6 +75,20 @@ temporary directory too, never to `~/Library/LaunchAgents`:
 MAXCODE_LAUNCHD_JOBS=1 .venv/bin/python -m unittest discover -s tests -p 'test_launchd_jobs_platform.py' -v
 ```
 
+`sandbox check` probes the command sandbox on every run and uses only
+temporary folders. On macOS, two opt-in groups exercise it further:
+`MAXCODE_SANDBOX_ESCAPES=1` checks that a sandboxed command cannot open apps,
+register a launchd job or read a planted keychain secret, and
+`MAXCODE_SANDBOX_XCODE=1` grades one Swift and one Xcode task inside the
+sandbox (about 45 seconds). On Linux, `MAXCODE_SYSTEMD_UNITS=1` in the
+systemd container also checks that a sandboxed command cannot reach the user
+manager.
+
+```sh
+MAXCODE_SANDBOX_ESCAPES=1 MAXCODE_SANDBOX_XCODE=1 \
+  .venv/bin/python -m unittest -v tests.test_sandbox_platform
+```
+
 CI installs a wheel on Linux and macOS with Python 3.11 and runs the checks plus
 demo. Actions and the Linux base image are pinned by commit/digest. Moving
 hosted runners are development coverage, not pinned release OS/CPU profiles.
@@ -467,3 +481,14 @@ syntax and a clean wheel install pass. All 222 tested files match each image,
 and all 39 installed package files match source. One earlier full Mac run
 failed an existing cleanup-integration test under load; it passed alone and on
 the next full run.
+
+The subsequent [sandbox backends](../artifacts/changes/sandbox-backends.md#verification-and-self-review)
+wrap one command in Seatbelt on macOS or bubblewrap on Linux and add
+`sandbox check`, a `sandbox` doctor report and 33 tests. On 12 October 2026
+the final native suite passes 519 tests with 84 expected skips (603 total,
+497.563 seconds); the Debian image passes 560 with 43 skips in 250.864
+seconds, reporting the sandbox unavailable there. The Ubuntu 24.04 and 26.04
+systemd images each pass 90 systemd, limit, queue, install and sandbox tests,
+including the user-manager escape check. The macOS escape and sandboxed
+Xcode/Swift probes pass opt-in on this Mac. Ruff, mypy, the demo and Python
+3.9 syntax/install pass, and every file in the test images matches source.

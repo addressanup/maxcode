@@ -9,6 +9,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+from harness_runtime.sandbox import policy_for, wrap
+
 
 ROOT = Path(__file__).resolve().parent.parent / "evals" / "macos-native" / "tasks"
 OPT_IN = "MAXCODE_MAC_EVAL_ORACLE"
@@ -83,16 +85,31 @@ def overlay(source, target):
         shutil.copyfile(source / name, destination)
 
 
-def check_command(manifest, package, scratch):
-    """The fixed grading command; manifests never supply command text."""
+def check_command(manifest, package, scratch, *, private=None):
+    """The fixed grading command; manifests never supply command text.
+
+    With `private`, a writable folder, the command also suits maxcode's
+    sandbox: macOS refuses SwiftPM's own nested sandbox, and shared caches move
+    into the private folder.
+    """
     if manifest["toolchain"] == "swiftpm":
-        return ["/usr/bin/swift", "test", "--package-path", str(package), "--scratch-path", str(scratch)]
+        extra = [] if private is None else [
+            "--disable-sandbox", "--manifest-cache", "local", "--cache-path", str(private / "swiftpm-cache"),
+            "--config-path", str(private / "swiftpm-config"), "--security-path", str(private / "swiftpm-security")]
+        return ["/usr/bin/swift", "test", *extra, "--package-path", str(package), "--scratch-path", str(scratch)]
+    extra = [] if private is None else [
+        "-IDEPackageSupportDisableManifestSandbox=YES", "-clonedSourcePackagesDirPath", str(private / "packages"),
+        "-packageCachePath", str(private / "package-cache"), "-resultBundlePath", str(private / "result.xcresult")]
     return ["/usr/bin/xcodebuild", "-scheme", manifest["scheme"], "-destination", "platform=macOS",
-            "-derivedDataPath", str(scratch), "test"]
+            "-derivedDataPath", str(scratch), *extra, "test"]
 
 
-def grade(task_directory, *, with_solution, with_checks=True):
-    """Copy the task, add its hidden checks and run them. Returns (passed, log tail)."""
+def grade(task_directory, *, with_solution, with_checks=True, sandboxed=False):
+    """Copy the task, add its hidden checks and run them. Returns (passed, log tail).
+
+    `sandboxed` runs the check inside maxcode's sandbox, writable only in the
+    package and a private folder.
+    """
     if sys.platform != "darwin":
         raise TaskError("Native task grading requires macOS")
     manifest = load(task_directory)
@@ -105,8 +122,15 @@ def grade(task_directory, *, with_solution, with_checks=True):
             overlay(task_directory / "checks", package)
         environment = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8", "TZ": "UTC"}
         environment.update((key, os.environ[key]) for key in PASSED_ENVIRONMENT if key in os.environ)
+        command = check_command(manifest, package, Path(temporary) / "scratch")
+        if sandboxed:
+            private = Path(temporary) / "private"
+            private.mkdir()
+            command = check_command(manifest, package, private / "scratch", private=private)
+            policy = policy_for([package], private, Path(temporary) / "no-state")
+            command, environment = wrap(command, policy, environment)
         try:
-            result = subprocess.run(check_command(manifest, package, Path(temporary) / "scratch"),
+            result = subprocess.run(command,
                                     cwd=str(package), env=environment, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                     timeout=manifest["timeout_seconds"], check=False)

@@ -20,6 +20,7 @@ from .linux_scope import ScopeUnavailable, capability as linux_scope_capability,
 from .native_service import preflight as service_preflight
 from .resource_limits import (ResourceLimitUnavailable, capability as resource_limit_capability,
                               parse_required_limits, require_limits)
+from .sandbox import SandboxUnavailable, capability as sandbox_capability, self_check as sandbox_self_check
 from .service import SUPERVISOR_UNITS, run_service, service_status
 from .service_install import install as install_service, installation, uninstall as uninstall_service
 from .store import RUNTIME_FORMAT, TERMINAL, fixture_config, validate_max_active
@@ -122,6 +123,11 @@ def parser():
                            epilog="Example: harness service uninstall")
     service_sub.add_parser("preflight", help="Observe the user service manager without opening state or installing jobs",
                            epilog="Example: harness service preflight")
+    sandbox = sub.add_parser("sandbox", help="Inspect the command sandbox without opening state",
+                             epilog="Example: harness sandbox check")
+    sandbox_sub = sandbox.add_subparsers(dest="sandbox_command", required=True, parser_class=Parser)
+    sandbox_sub.add_parser("check", help="Run fixed probes inside the sandbox and report each boundary",
+                           epilog="Example: harness sandbox check; exit 8 means no sandbox works here")
     sub.add_parser("doctor", help="Report this slice's actual capabilities",
                    epilog="Example: harness doctor")
     return root
@@ -158,6 +164,9 @@ def dispatch(args):
     command = args.command
     if command == "service" and args.service_command == "preflight":
         return None, {"service_preflight": service_preflight()}, 0
+    if command == "sandbox":
+        report = sandbox_self_check()
+        return None, {"sandbox_check": report}, 0 if report["passed"] else 1
     if command == "doctor":
         preflight_report = service_preflight()
         linux_scope = linux_scope_capability()
@@ -174,6 +183,7 @@ def dispatch(args):
             "git": git, "linux_subreaper": linux_scope, "terminal": terminal,
             "resource_limits": resource_limit_capability(),
             "service_preflight": preflight_report,
+            "sandbox": sandbox_capability(),
             "capabilities": {"counter_fixture": True, "durable_submission": True,
                              "task_control_replay": True, "bounded_output_replay": True,
                              "owned_fixture_cancellation": True, "supervisor_loss_detection": True,
@@ -304,6 +314,7 @@ def main(argv=None):
                     "result": result, "error": None}
     except (StateError, OSError, KeyboardInterrupt) as exc:
         if isinstance(exc, (IncompatibleStore, WorkspaceUnsupported, ScopeUnavailable, TerminalUnavailable,
+                            SandboxUnavailable,
                             ResourceLimitUnavailable, SupervisorUnitsUnavailable)):
             code = 8
         elif isinstance(exc, (GitInterrupted, CleanupUnconfirmed, SupervisorUnitStateUnknown)):
