@@ -21,6 +21,7 @@ from .native_service import preflight as service_preflight
 from .resource_limits import (ResourceLimitUnavailable, capability as resource_limit_capability,
                               parse_required_limits, require_limits)
 from .service import SUPERVISOR_UNITS, run_service, service_status
+from .service_install import install as install_service, installation, uninstall as uninstall_service
 from .store import RUNTIME_FORMAT, TERMINAL, fixture_config, validate_max_active
 from .launchd_jobs import require_available as require_supervisor_jobs
 from .systemd_units import (SupervisorUnitStateUnknown, SupervisorUnitsUnavailable,
@@ -112,10 +113,15 @@ def parser():
     serve.add_argument("--supervisor-units", choices=SUPERVISOR_UNITS, default="direct",
                        help="Start supervisors as detached children (direct), Linux systemd user units (systemd) "
                             "or macOS launchd jobs (launchd)")
-    service_sub.add_parser("status", help="Show service lock and durable capacity reservations",
+    service_sub.add_parser("status", help="Show service lock, durable capacity reservations and installation",
                            epilog="Example: harness service status")
+    install = service_sub.add_parser("install", help="Run the queue service now and at each login as a user service",
+                                     epilog="Example: harness service install --max-active 2")
+    install.add_argument("--max-active", type=int, required=True, help="Persist a concurrency limit of 1–32 runs")
+    service_sub.add_parser("uninstall", help="Stop and remove the installed queue service; runs keep going",
+                           epilog="Example: harness service uninstall")
     service_sub.add_parser("preflight", help="Observe the user service manager without opening state or installing jobs",
-                           epilog="Example: harness service preflight; manager reachability does not enable installation")
+                           epilog="Example: harness service preflight")
     sub.add_parser("doctor", help="Report this slice's actual capabilities",
                    epilog="Example: harness doctor")
     return root
@@ -153,6 +159,7 @@ def dispatch(args):
     if command == "service" and args.service_command == "preflight":
         return None, {"service_preflight": service_preflight()}, 0
     if command == "doctor":
+        preflight_report = service_preflight()
         linux_scope = linux_scope_capability()
         terminal = terminal_capability()
         try:
@@ -166,7 +173,7 @@ def dispatch(args):
             "state_directory": str(state_directory(args.state_dir)), "remote_listener": False,
             "git": git, "linux_subreaper": linux_scope, "terminal": terminal,
             "resource_limits": resource_limit_capability(),
-            "service_preflight": service_preflight(),
+            "service_preflight": preflight_report,
             "capabilities": {"counter_fixture": True, "durable_submission": True,
                              "task_control_replay": True, "bounded_output_replay": True,
                              "owned_fixture_cancellation": True, "supervisor_loss_detection": True,
@@ -180,7 +187,7 @@ def dispatch(args):
                              "linux_descendant_cleanup": linux_scope["available"],
                              "resource_broker": False, "automatic_queue_scheduling": True,
                              "foreground_queue_service": True, "run_concurrency_limit": True,
-                             "installed_user_service": False,
+                             "installed_user_service": preflight_report["installation_supported"],
                              "resource_limits": False, "verification": False},
         }, 0
     # Capability rejection must precede opening (and migrating) durable state.
@@ -194,6 +201,16 @@ def dispatch(args):
             require_supervisor_units()
         elif args.supervisor_units == "launchd":
             require_supervisor_jobs(args.state_dir)
+    if command == "service" and args.service_command == "install":
+        validate_max_active(args.max_active)
+        # The installed dispatcher uses this platform's supervisor units or jobs.
+        if sys.platform == "darwin":
+            require_supervisor_jobs(args.state_dir)
+        else:
+            require_supervisor_units()
+    if command == "service" and args.service_command == "uninstall" and sys.platform != "darwin":
+        # Removal needs the manager, never a particular install location.
+        require_supervisor_units()
     if command == "run" and args.fixture == "terminal":
         require_terminal()
     if command == "input":
@@ -210,9 +227,18 @@ def dispatch(args):
             return record["operation_id"], {"cleanup_apply": record}, 0 if record["state"] == "removed" else 7
         return None, CleanupPreview(runtime).preview(args.task_id), 0
     runtime = Runtime(args.state_dir)
+    if command == "service" and args.service_command in ("install", "uninstall"):
+        report = (install_service(runtime, args.max_active) if args.service_command == "install"
+                  else uninstall_service(runtime))
+        return None, {"service_installation": report}, 0
     if command == "service":
-        result = (run_service(runtime, args.max_active, args.supervisor_units) if args.service_command == "run"
-                  else service_status(runtime))
+        if args.service_command == "run":
+            result = run_service(runtime, args.max_active, args.supervisor_units)
+        else:
+            result = service_status(runtime)
+            report = installation(runtime)
+            if report is not None:
+                result["installation"] = report
         return None, {"service": result}, 0
     if command == "tasks":
         page = runtime.store.list_tasks_page(args.limit, args.cursor)

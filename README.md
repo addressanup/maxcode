@@ -158,12 +158,13 @@ Inspect native service prerequisites without creating or opening runtime state:
 
 The report observes the current user's launchd GUI domain or Linux systemd user
 manager. Exit 0 means the report was produced, including unavailable results.
-Manager reachability does not enable installation or resource enforcement;
-`installation_supported` remains false. `doctor` includes the same report.
+`installation_supported` says whether `harness service install --max-active 2`
+can register the queue service to start now and at each login;
+`harness service uninstall` removes it. `doctor` includes the same report.
 The selected [first-service scope](docs/artifacts/changes/native-service-preflight.md)
 preserves work across client closure and dispatcher restart while logged in;
-full OS logout survival is outside that scope. Native service integration and
-its lifecycle tests remain pending.
+full OS logout survival is outside that scope. See the
+[installed service](docs/queue-service.md#installed-service).
 
 On a Linux host with the required kernel/Python primitives, opt into descendant cleanup:
 

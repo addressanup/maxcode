@@ -75,8 +75,9 @@ second enforces [memory and process limits](../artifacts/changes/linux-resource-
 for the counter fixture on Linux, and the third adds a
 [CPU-time budget](../artifacts/changes/linux-cpu-limit.md). On macOS, the
 queue service can start supervisors as
-[launchd jobs](../artifacts/changes/launchd-supervisor-jobs.md). F5 remains
-open.
+[launchd jobs](../artifacts/changes/launchd-supervisor-jobs.md), and on both
+platforms it [installs](../artifacts/changes/service-install.md) as a per-user
+service. F5 remains open.
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
 

@@ -59,9 +59,14 @@ opening runtime state, acquiring runtime locks or registering jobs. It ignores
 report was produced, not that installation is supported. `doctor` includes the
 same `service_preflight` field; its existing state-directory handling is unchanged.
 
-The version-1 report separates `manager_reachable` and `probe_reason_code` from
-`installation_supported=false` and `reason_code=native_service_backend_unavailable`.
-Logout survival and resource enforcement also remain unsupported. The probe
+The version-2 report separates `manager_reachable` and `probe_reason_code` from
+`installation_supported`. Installation is supported when the manager answers
+and, on macOS, the interpreter and package are outside the folders macOS
+protects from background jobs (`reason_code=service_runtime_in_protected_folder`
+otherwise); an unreachable manager reports `native_service_backend_unavailable`.
+Logout survival remains unsupported, and resource limits are reported by the
+doctor's `resource_limits` object. Version 1 reported installation as always
+unsupported and also had `resource_limits_supported=false`. The probe
 checks one fixed local manager command with a two-second timeout and discards
 its output. Missing prerequisites and failed/timed-out queries never enable a
 broader fallback. Linux requires the conventional private socket under
@@ -76,8 +81,31 @@ restart; OS logout survival is outside that scope. The
 separate dispatcher/run jobs and the remaining integration/qualification work.
 On Linux, the queue service can now start supervisors as
 [systemd user units](#linux-supervisor-units), and on macOS as
-[launchd jobs](#macos-supervisor-jobs); the dispatcher itself is still not
-installed.
+[launchd jobs](#macos-supervisor-jobs), and the dispatcher itself can be
+[installed](#installed-service).
+
+### Installed service
+
+```sh
+harness service install --max-active 2
+harness service uninstall
+```
+
+`install` registers this state directory's dispatcher as a per-user service
+that starts now and at each login: `maxcode-<state hash>-dispatcher.service`
+in the systemd user manager's unit directory (normally
+`~/.config/systemd/user`), or `org.maxcode.<state hash>.dispatcher.plist` in
+`~/Library/LaunchAgents`. The service runs the interpreter that installed it,
+always with the platform's supervisor units or jobs, and is restarted only
+after an unsuccessful exit. Install refuses with exit 11 while a foreground
+`service run` holds the state directory, leaves an identical active service as
+it is, restarts the dispatcher when `--max-active` or the definition changes,
+and removes what it added if the dispatcher does not hold the service lock
+within 15 seconds (`service_installation_failed`). `uninstall` stops, disables
+and deletes the definition; supervisors and queued work stay as they are.
+Finished runs' units or jobs then wait for the next dispatcher start to be
+removed. `service status` reports the `installation`. See the
+[change brief](artifacts/changes/service-install.md).
 
 ### Opt-in native lifecycle probes
 

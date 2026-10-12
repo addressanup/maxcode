@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 from harness_state import StorageError
+from .native_service import protected_location, runtime_location_problem
 from .systemd_units import UNKNOWN_EXIT, SupervisorUnitStateUnknown, SupervisorUnitsUnavailable
 
 LAUNCHCTL = "/bin/launchctl"
@@ -22,22 +23,7 @@ COMMAND_TIMEOUT_SECONDS = 5
 PROBE_TIMEOUT_SECONDS = 2
 NOT_FOUND = 113  # Observed missing-service exit status on macOS 27.
 ENVIRONMENT = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "LC_ALL": "C"}
-# Background jobs need a privacy grant to read these.
-PROTECTED = ("Desktop", "Documents", "Downloads", "Library/Mobile Documents")
 _RUN_ID = re.compile(r"run-[0-9a-f]{32}")
-
-
-def protected_location(path):
-    """The protected folder that contains `path`, or None."""
-    path = Path(path).expanduser().absolute()
-    home = Path.home()
-    for name in PROTECTED:
-        folder = home / name
-        if path == folder or folder in path.parents:
-            return str(folder)
-    if path.parts[:2] == ("/", "Volumes"):
-        return "/Volumes"
-    return None
 
 
 def require_available(state_dir):
@@ -49,14 +35,13 @@ def require_available(state_dir):
         raise SupervisorUnitsUnavailable("Supervisor jobs require an unprivileged, unmixed user identity")
     if not Path(LAUNCHCTL).is_file() or not os.access(LAUNCHCTL, os.X_OK):
         raise SupervisorUnitsUnavailable("Supervisor jobs require " + LAUNCHCTL)
-    package = Path(__file__).resolve().parent.parent
-    for name, path in (("interpreter", sys.executable), ("interpreter prefix", sys.prefix),
-                       ("installed package", package), ("state directory", state_dir)):
-        folder = protected_location(path)
-        if folder is not None:
-            raise SupervisorUnitsUnavailable(
-                "The %s is inside %s, which macOS keeps from background jobs without a privacy grant; "
-                "install maxcode and keep its state elsewhere to use launchd supervisor jobs" % (name, folder))
+    problem = runtime_location_problem()
+    if problem is None and protected_location(state_dir) is not None:
+        problem = "state directory", protected_location(state_dir)
+    if problem is not None:
+        raise SupervisorUnitsUnavailable(
+            "The %s is inside %s, which macOS keeps from background jobs without a privacy grant; "
+            "install maxcode and keep its state elsewhere to use launchd supervisor jobs" % problem)
     try:
         result = subprocess.run([LAUNCHCTL, "print", "gui/%d" % uid], env=dict(ENVIRONMENT),
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

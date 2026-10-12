@@ -1,4 +1,4 @@
-"""Read-only manager observations; no native service backend is implemented."""
+"""Read-only observations of the per-user service manager."""
 
 import os
 import stat
@@ -8,6 +8,32 @@ from pathlib import Path
 
 
 PROBE_TIMEOUT_SECONDS = 2
+# macOS keeps background jobs out of these without a privacy grant.
+PROTECTED = ("Desktop", "Documents", "Downloads", "Library/Mobile Documents")
+
+
+def protected_location(path):
+    """The protected macOS folder that contains `path`, or None."""
+    path = Path(path).expanduser().absolute()
+    home = Path.home()
+    for name in PROTECTED:
+        folder = home / name
+        if path == folder or folder in path.parents:
+            return str(folder)
+    if path.parts[:2] == ("/", "Volumes"):
+        return "/Volumes"
+    return None
+
+
+def runtime_location_problem():
+    """Why background jobs cannot run this interpreter and package, or None."""
+    package = Path(__file__).resolve().parent.parent
+    for name, path in (("interpreter", sys.executable), ("interpreter prefix", sys.prefix),
+                       ("installed package", package)):
+        folder = protected_location(path)
+        if folder is not None:
+            return name, folder
+    return None
 
 
 def _user_manager_socket(uid):
@@ -31,7 +57,7 @@ def _user_manager_socket(uid):
 def preflight():
     manager = {"darwin": "launchd", "linux": "systemd"}.get(sys.platform)
     report = {
-        "schema_version": 1,
+        "schema_version": 2,
         "profile": "logged_in_user",
         "manager": manager,
         "manager_reachable": False,
@@ -39,7 +65,6 @@ def preflight():
         "installation_supported": False,
         "reason_code": "native_service_backend_unavailable",
         "logout_survival_supported": False,
-        "resource_limits_supported": False,
     }
     if manager is None:
         return report
@@ -74,4 +99,9 @@ def preflight():
         report["manager_reachable"] = result.returncode == 0
         report["probe_reason_code"] = ("service_manager_observed" if result.returncode == 0
                                        else "service_manager_query_failed")
+    if report["manager_reachable"]:
+        if manager == "launchd" and runtime_location_problem() is not None:
+            report["reason_code"] = "service_runtime_in_protected_folder"
+        else:
+            report["installation_supported"], report["reason_code"] = True, None
     return report

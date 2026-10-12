@@ -123,7 +123,8 @@ class LaunchdSupervisorJobTests(unittest.TestCase):
     def jobs(self):
         listing = subprocess.run([LAUNCHCTL, "list"], env=dict(ENVIRONMENT), capture_output=True, text=True,
                                  timeout=TIMEOUT).stdout
-        prefix = job_prefix(self.state)
+        # Supervisor jobs only; an installed dispatcher agent shares the prefix.
+        prefix = job_prefix(self.state) + "run-"
         return [line.split("\t")[2] for line in listing.splitlines()[1:] if line.split("\t")[-1].startswith(prefix)]
 
     def wait(self, condition, seconds=TIMEOUT):
@@ -255,6 +256,59 @@ class LaunchdSupervisorJobTests(unittest.TestCase):
         self.assertEqual(len(self.starts(task)), 1)
         self.wait(lambda: self.jobs() == [])
         self.stop(restarted)
+
+    INSTALLER = (
+        "import json, sys\n"
+        "from harness_runtime.control import Runtime\n"
+        "from harness_runtime.service_install import LaunchdInstaller, install, uninstall\n"
+        "runtime = Runtime(sys.argv[1])\n"
+        "installer = LaunchdInstaller(runtime.directory, agents=sys.argv[2])\n"
+        "report = (install(runtime, int(sys.argv[4]), installer=installer) if sys.argv[3] == 'install'\n"
+        "          else uninstall(runtime, installer=installer))\n"
+        "print(json.dumps(report))\n")
+
+    def agent(self, action, agents, max_active=1):
+        """Install from a temporary agents directory, never the user's LaunchAgents."""
+        result = subprocess.run([self.python, "-s", "-c", self.INSTALLER, str(self.state), str(agents), action,
+                                 str(max_active)], cwd="/", env=self.environment, capture_output=True, text=True,
+                                timeout=TIMEOUT)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(result.stdout)
+
+    def agent_pid(self, label):
+        listing = subprocess.run([LAUNCHCTL, "list"], env=dict(ENVIRONMENT), capture_output=True, text=True,
+                                 timeout=TIMEOUT).stdout
+        for line in listing.splitlines()[1:]:
+            pid, _, name = line.split("\t")
+            if name == label:
+                return None if pid == "-" else int(pid)
+        return None
+
+    def test_installed_agent_runs_work_restarts_after_a_crash_and_uninstalls(self):
+        agents = self.root / ("agents-" + uuid.uuid4().hex)
+        report = self.agent("install", agents)
+        label = report["name"]
+        self.extra_labels.append(label)
+        self.assertEqual((report["installed"], report["active"], report["max_active"]), (True, True, 1))
+        self.assertEqual(Path(report["definition_path"]).parent, agents)
+        self.assertEqual(self.launchctl("print", "%s/%s" % (self.domain, label)), 0)
+        task = self.submit("installed", steps=3, interval=20)
+        self.wait(lambda: self.state_of(task) == "finished")
+        self.wait(lambda: self.jobs() == [])
+        crashed = self.wait(lambda: self.agent_pid(label))
+        os.kill(crashed, 9)
+        # KeepAlive restarts only an unsuccessful exit, at most every 5 seconds.
+        self.wait(lambda: self.agent_pid(label) not in (None, crashed) and service_status(self.runtime)["lock_held"],
+                  seconds=30)
+        restarted = self.agent_pid(label)
+        self.assertEqual(self.agent("install", agents, 2)["max_active"], 2)
+        self.assertNotEqual(self.agent_pid(label), restarted)
+        self.assertEqual(self.store.queue_status()["max_active"], 2)
+        removed = self.agent("uninstall", agents)
+        self.assertEqual((removed["installed"], removed["active"]), (False, False))
+        self.assertFalse(Path(report["definition_path"]).exists())
+        self.assertEqual(self.launchctl("print", "%s/%s" % (self.domain, label)), NOT_FOUND)
+        self.assertFalse(service_status(self.runtime)["lock_held"])
 
     def test_a_plist_without_a_job_is_removed_at_start(self):
         stale = self.state / "launchd" / (job_label(self.state, "run-" + uuid.uuid4().hex) + ".plist")

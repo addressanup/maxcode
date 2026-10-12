@@ -27,8 +27,9 @@ MODULE = "harness_runtime.native_service."
 
 
 class NativeServiceProbeTests(unittest.TestCase):
-    def probe(self, platform="darwin", *, uid=501, euid=501, result=0, error=None):
+    def probe(self, platform="darwin", *, uid=501, euid=501, result=0, error=None, location=None):
         with (patch(MODULE + "sys.platform", platform),
+              patch(MODULE + "runtime_location_problem", return_value=location),
               patch(MODULE + "os.getuid", return_value=uid, create=True),
               patch(MODULE + "os.geteuid", return_value=euid, create=True),
               patch(MODULE + "Path.is_file", return_value=True),
@@ -47,9 +48,13 @@ class NativeServiceProbeTests(unittest.TestCase):
         self.assertEqual(report["manager"], "launchd")
         self.assertTrue(report["manager_reachable"])
         self.assertEqual(report["probe_reason_code"], "service_manager_observed")
-        self.assertFalse(report["installation_supported"])
+        self.assertEqual((report["schema_version"], report["installation_supported"], report["reason_code"]),
+                         (2, True, None))
         self.assertFalse(report["logout_survival_supported"])
-        self.assertFalse(report["resource_limits_supported"])
+        self.assertNotIn("resource_limits_supported", report)
+        protected, _ = self.probe(location=("installed package", "/Users/u/Desktop"))
+        self.assertEqual((protected["installation_supported"], protected["reason_code"]),
+                         (False, "service_runtime_in_protected_folder"))
         run.assert_called_once_with(
             ["/bin/launchctl", "print", "gui/501"],
             env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "LC_ALL": "C"},
@@ -62,9 +67,11 @@ class NativeServiceProbeTests(unittest.TestCase):
                                      "DBUS_SESSION_BUS_ADDRESS": "tcp:host=remote,port=1234",
                                      "SYSTEMD_BUS_ADDRESS": "unix:path=/run/systemd/private",
                                      "LD_PRELOAD": "/untrusted/library"}):
-            report, run = self.probe("linux")
+            report, run = self.probe("linux", location=("interpreter", "/Volumes"))
         self.assertTrue(report["manager_reachable"])
         self.assertEqual(report["manager"], "systemd")
+        # Protected folders limit only launchd background jobs.
+        self.assertEqual((report["installation_supported"], report["reason_code"]), (True, None))
         run.assert_called_once_with(
             ["/usr/bin/systemctl", "--user", "--no-pager", "--no-ask-password", "show", "--property=Version"],
             env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "LC_ALL": "C",
@@ -120,14 +127,17 @@ class NativeServiceProbeTests(unittest.TestCase):
                             self.assertEqual(preflight()["probe_reason_code"], reason)
                 run.assert_not_called()
 
-    def test_reachable_manager_cannot_enable_resource_admission(self):
-        report, _ = self.probe()
+    def test_reports_are_fresh_and_cannot_enable_resource_admission(self):
+        report, _ = self.probe(result=1)
         report["installation_supported"] = True
-        report["resource_limits_supported"] = True
-        for name in ("cpu_time_ms", "memory_bytes", "disk_bytes", "processes"):
-            with self.subTest(name=name), self.assertRaises(ResourceLimitUnavailable):
-                require_limits({name: 1})
-        self.assertFalse(self.probe()[0]["installation_supported"])
+        report["manager_reachable"] = True
+        with patch("harness_runtime.resource_limits.linux_limits.enforceable",
+                   return_value=dict.fromkeys(("memory_bytes", "processes", "cpu_time_ms"),
+                                              "systemd_user_manager_unavailable")):
+            for name in ("cpu_time_ms", "memory_bytes", "disk_bytes", "processes"):
+                with self.subTest(name=name), self.assertRaises(ResourceLimitUnavailable):
+                    require_limits({name: 1})
+        self.assertFalse(self.probe(result=1)[0]["installation_supported"])
 
     def test_socket_paths_require_private_owner_directories_and_owned_socket(self):
         valid = [(stat.S_IFDIR | 0o700, 501), (stat.S_IFDIR | 0o755, 501), (stat.S_IFSOCK | 0o600, 501)]
@@ -199,12 +209,12 @@ class NativeServiceCLITests(unittest.TestCase):
         self.assertEqual(response["command"], "service")
         self.assertIsNone(response["operation_id"])
         self.assertFalse(self.directory.exists())
-        self.assertFalse(response["result"]["service_preflight"]["installation_supported"])
+        self.assertEqual(response["result"]["service_preflight"], preflight())
 
     def test_current_legacy_and_future_state_remains_byte_identical(self):
         runtime = Runtime(self.directory)
         receipt = runtime.store.submit(fixture_config(1, 1, 32), idempotency_key="preserved")
-        for version in (8, 6, 999):
+        for version in (10, 8, 6, 999):
             with self.subTest(version=version):
                 with sqlite3.connect(str(self.directory / "state.sqlite3")) as database:
                     database.execute("UPDATE runtime_format SET version = ?", (version,))
@@ -233,7 +243,7 @@ class NativeServiceCLITests(unittest.TestCase):
             code, doctor = self.cli("doctor")
         self.assertEqual(code, 0)
         self.assertEqual(standalone["result"]["service_preflight"], doctor["result"]["service_preflight"])
-        self.assertFalse(doctor["result"]["capabilities"]["installed_user_service"])
+        self.assertTrue(doctor["result"]["capabilities"]["installed_user_service"])
         self.assertFalse((self.directory / "state.sqlite3").exists())
         del doctor["result"]["service_preflight"]
         del doctor["result"]["capabilities"]["installed_user_service"]
@@ -244,10 +254,11 @@ class NativeServiceCLITests(unittest.TestCase):
         with patch("harness_runtime.cli.service_preflight", return_value=report):
             _, response = self.cli("service", "preflight")
         for key, value in (
-                ("schema_version", 2), ("profile", "system"), ("manager", "other"),
+                ("schema_version", 3), ("schema_version", 1), ("profile", "system"), ("manager", "other"),
                 ("manager", None), ("manager_reachable", False), ("probe_reason_code", "service_manager_query_failed"),
-                ("installation_supported", True), ("logout_survival_supported", True),
-                ("resource_limits_supported", True), ("reason_code", None), ("output", "secret-marker")):
+                ("installation_supported", False), ("logout_survival_supported", True),
+                ("resource_limits_supported", False), ("reason_code", "service_runtime_in_protected_folder"),
+                ("reason_code", "other"), ("output", "secret-marker")):
             changed = copy.deepcopy(response)
             changed["result"]["service_preflight"][key] = value
             with self.subTest(key=key, value=value), self.assertRaises(jsonschema.ValidationError):
@@ -257,6 +268,11 @@ class NativeServiceCLITests(unittest.TestCase):
             del changed["result"]["service_preflight"][key]
             with self.subTest(missing=key), self.assertRaises(jsonschema.ValidationError):
                 self.validator.validate(changed)
+        legacy = copy.deepcopy(response)
+        legacy["result"]["service_preflight"].update(schema_version=1, installation_supported=False,
+                                                     reason_code="native_service_backend_unavailable",
+                                                     resource_limits_supported=False)
+        self.validator.validate(legacy)
 
     def test_real_cli_uses_installed_schema_and_does_not_create_missing_state(self):
         result = subprocess.run([sys.executable, "-m", "harness_runtime", "--state-dir", str(self.directory),
@@ -266,7 +282,7 @@ class NativeServiceCLITests(unittest.TestCase):
         response = json.loads(result.stdout)
         self.validator.validate(response)
         self.assertFalse(self.directory.exists())
-        self.assertFalse(response["result"]["service_preflight"]["installation_supported"])
+        self.assertEqual(response["result"]["service_preflight"]["schema_version"], 2)
 
 
 if __name__ == "__main__":

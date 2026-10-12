@@ -11,7 +11,7 @@ from unittest import mock
 import harness_runtime
 import jsonschema
 from harness_state import StorageError
-from harness_runtime import launchd_jobs
+from harness_runtime import launchd_jobs, native_service
 from harness_runtime.control import Runtime, child_environment
 from harness_runtime.launchd_jobs import (LAUNCHCTL, NOT_FOUND, LaunchdJobs, exit_status, job_label, job_prefix,
                                           protected_location)
@@ -119,12 +119,12 @@ class AvailabilityTests(unittest.TestCase):
                 mock.patch.object(launchd_jobs.Path, "is_file", return_value=True), \
                 mock.patch.object(launchd_jobs.sys, "executable", "/opt/py/bin/python3"), \
                 mock.patch.object(launchd_jobs.sys, "prefix", "/opt/py"), \
-                mock.patch.object(launchd_jobs, "__file__", "/opt/site/harness_runtime/launchd_jobs.py"):
+                mock.patch.object(native_service, "__file__", "/opt/site/harness_runtime/native_service.py"):
             for change, location in (({"executable": desktop + "/bin/python3"}, "interpreter"),
                                      ({"prefix": desktop}, "interpreter prefix"),
-                                     ({"__file__": desktop + "/site/harness_runtime/launchd_jobs.py"},
+                                     ({"__file__": desktop + "/site/harness_runtime/native_service.py"},
                                       "installed package")):
-                target = launchd_jobs if "__file__" in change else launchd_jobs.sys
+                target = native_service if "__file__" in change else launchd_jobs.sys
                 name, value = next(iter(change.items()))
                 with self.subTest(location=location), mock.patch.object(target, name, value), \
                         self.assertRaises(SupervisorUnitsUnavailable) as caught:

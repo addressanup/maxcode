@@ -61,14 +61,15 @@ docker run -d --rm --name maxcode-systemd-tests --privileged --cgroupns=private 
 until docker top maxcode-systemd-tests | grep -q maxcode-user-manager-ready; do sleep 0.5; done
 docker exec -u maxcode -w /work/tests -e MAXCODE_SYSTEMD_UNITS=1 maxcode-systemd-tests \
   /opt/maxcode/bin/python -m unittest -v test_systemd_units test_systemd_platform \
-  test_linux_limits test_cpu_watch test_linux_limits_platform
+  test_linux_limits test_cpu_watch test_linux_limits_platform test_service_install_platform
 docker stop maxcode-systemd-tests
 ```
 
 The native launchd job tests register real jobs in the current user's
 `gui/<uid>` domain and remove them afterwards. Because launchd jobs cannot read
 this checkout on the Desktop, they copy the runtime and its dependencies to a
-temporary directory first:
+temporary directory first. The installed-agent test writes its plist to a
+temporary directory too, never to `~/Library/LaunchAgents`:
 
 ```sh
 MAXCODE_LAUNCHD_JOBS=1 .venv/bin/python -m unittest discover -s tests -p 'test_launchd_jobs_platform.py' -v
