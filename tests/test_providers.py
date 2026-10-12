@@ -156,8 +156,8 @@ class OpenAIRequestTests(ProviderTestCase):
 
     def test_plan_mode_drops_output_limit(self):
         self.route("/v1/responses", 200, sse(OPENAI_COMPLETED), "text/event-stream")
-        with mock.patch.object(providers, "read_secret",
-                               return_value={"kind": "chatgpt_plan", "secret": KEY}), \
+        with mock.patch("harness_runtime.chatgpt_auth.fresh_access_token",
+                        return_value=KEY), \
                 mock.patch.object(providers, "describe",
                                   return_value={"provider": "openai", "mode": "chatgpt_plan"}):
             complete("gpt-6.1-sol", self.invocation(), "cred-x",
@@ -165,6 +165,7 @@ class OpenAIRequestTests(ProviderTestCase):
         sent = json.loads(StubProvider.calls[0][3])
         self.assertNotIn("max_output_tokens", sent)
         self.assertEqual((sent["store"], sent["stream"]), (False, True))
+        self.assertEqual(StubProvider.calls[0][2]["authorization"], "Bearer " + KEY)
 
     def test_errors_map_to_reasons(self):
         cases = [(401, "authentication"), (403, "authentication"), (404, "model_unavailable"),

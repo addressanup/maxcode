@@ -15,7 +15,8 @@ from harness_state.store import DATABASE_VERSION
 
 from . import VERSION
 from .control import Runtime, state_directory
-from .credentials import CredentialUnavailable, add_key, remove as remove_credential, status as credential_status
+from .credentials import (CredentialUnavailable, add_key, describe as credential_describe,
+                          remove as remove_credential, status as credential_status)
 from .providers import probe as providers_probe
 from .git_workspace import GitInterrupted, Git, Workspaces, WorkspaceError, WorkspaceUnsupported, workspace_request
 from .linux_scope import ScopeUnavailable, capability as linux_scope_capability, require_available
@@ -145,12 +146,49 @@ def parser():
                                 help="auto uses this platform's OS store; file keeps the key in a protected 0600 file")
     logout = auth_sub.add_parser("logout", help="Remove one credential profile and its stored secret")
     logout.add_argument("profile", help="The cred-… profile ID from auth status")
+    login = auth_sub.add_parser(
+        "login", help="Sign in a ChatGPT plan through the browser with PKCE",
+        epilog="Example: harness auth login chatgpt --label work")
+    login.add_argument("service", choices=["chatgpt"], help="Only ChatGPT plan sign-in is supported")
+    login.add_argument("--label", help="A display label for the profile")
+    login.add_argument("--profile", help="Reauthorize an existing cred-… plan profile")
+    login.add_argument("--store", choices=["auto", "keychain", "secret-service", "file"], default="auto")
+    login.add_argument("--timeout", type=int, default=300,
+                       help="Seconds to wait for the browser callback")
     doctor = sub.add_parser("doctor", help="Report this slice's actual capabilities",
                             epilog="Example: harness doctor --probe cred-… lists the key's model catalog "
                                    "through the network; it is not billed")
     doctor.add_argument("--probe", metavar="CREDENTIAL_PROFILE",
                         help="Test a stored credential against its provider's model catalog (uses the network)")
     return root
+
+
+def _auth_logout(profile_id):
+    meta = credential_describe(profile_id)
+    if meta["mode"] == "chatgpt_plan":
+        from .chatgpt_auth import logout as chatgpt_logout
+        return chatgpt_logout(profile_id)
+    return {"profile": remove_credential(profile_id), "revocation": None}
+
+
+def _auth_login(args):
+    from .chatgpt_auth import begin_login, begin_reauth, finish_login, MANAGE_USAGE_URL
+    import webbrowser
+    attempt = (begin_reauth(args.profile) if args.profile
+               else begin_login(store=args.store))
+    opened = webbrowser.open(attempt["url"])
+    if not opened:
+        if args.profile:
+            raise CredentialUnavailable(
+                "No browser opened and a reauthorization URL carries a token hint; "
+                "run this command where a browser is available")
+        print("Open this URL to sign in:\n%s" % attempt["url"], file=sys.stderr)
+    print("Waiting for the ChatGPT sign-in…", file=sys.stderr)
+    profile = finish_login(attempt, label=args.label, timeout=args.timeout)
+    if not args.profile:
+        print("You're using your ChatGPT plan — manage usage at %s" % MANAGE_USAGE_URL,
+              file=sys.stderr)
+    return None, {"auth": {"operation": "login", "profile": profile}}, 0
 
 
 def _wait(runtime, task_id, seconds):
@@ -198,8 +236,13 @@ def dispatch(args):
                 secret = sys.stdin.read()
             profile = add_key(args.provider, secret, label=args.label, store=args.store)
             return None, {"auth": {"operation": "add-key", "profile": profile}}, 0
-        removed = remove_credential(args.profile)
-        return None, {"auth": {"operation": "logout", "profile": removed}}, 0
+        if args.auth_command == "login":
+            return _auth_login(args)
+        removed = _auth_logout(args.profile)
+        auth_result = {"auth": {"operation": "logout", "profile": removed["profile"]}}
+        if removed.get("revocation"):
+            auth_result["auth"]["revocation"] = removed["revocation"]
+        return None, auth_result, 0
     if command == "doctor":
         preflight_report = service_preflight()
         linux_scope = linux_scope_capability()

@@ -419,8 +419,14 @@ def add_key(provider, secret, *, label=None, store="auto", root=None, run=subpro
 
 
 def _public(profile, available):
-    return {key: profile.get(key) for key in
-            ("id", "provider", "mode", "store", "label", "display", "created_at")} | {"available": available}
+    public = {key: profile.get(key) for key in
+              ("id", "provider", "mode", "store", "label", "display", "created_at")}
+    public["available"] = available
+    if profile.get("needs_sign_in"):
+        public["needs_sign_in"] = True
+    if profile.get("client_id"):
+        public["client_id"] = profile["client_id"]
+    return public
 
 
 def status(*, root=None, run=subprocess.run):
@@ -445,6 +451,40 @@ def status(*, root=None, run=subprocess.run):
     environment = {provider: {"present": bool(os.environ.get(name))}
                    for provider, name in ENVIRONMENT_KEYS.items()}
     return {"profiles": profiles, "stores": stores, "environment": environment}
+
+
+def add_chatgpt_profile(*, label, display, client_id, item, store="auto", root=None):
+    """Store a validated ChatGPT token set as a new chatgpt_plan profile."""
+    kind, target = _choose_store(store, root=root)
+    profile_id = "cred-" + str(uuid.uuid4())
+    target.put(profile_id, item)
+    now = _now()
+    profile = {"id": profile_id, "provider": "openai", "mode": "chatgpt_plan", "store": kind,
+               "label": label or None, "display": display, "client_id": client_id,
+               "needs_sign_in": False, "created_at": now, "updated_at": now}
+    document = _load_index(root)
+    document["profiles"][profile_id] = profile
+    try:
+        _save_index(document, root)
+    except BaseException:
+        target.remove(profile_id)
+        raise
+    return profile
+
+
+def update_chatgpt_item(profile_id, item, *, root=None):
+    """Replace a ChatGPT profile's token set after reauthorization."""
+    document = _load_index(root)
+    profile = document["profiles"].get(profile_id)
+    if profile is None:
+        raise NotFound("Unknown credential profile")
+    if profile["mode"] != "chatgpt_plan":
+        raise InvalidSnapshot("Credential %s is not a ChatGPT plan profile" % profile_id)
+    _store(profile["store"], root=root).put(profile_id, item)
+    profile["needs_sign_in"] = False
+    profile["updated_at"] = _now()
+    _save_index(document, root)
+    return profile
 
 
 def remove(profile_id, *, root=None, run=subprocess.run):

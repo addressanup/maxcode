@@ -364,11 +364,20 @@ def _resolve(model_id, credential_id, mode, root):
                               % (credential_id, meta["provider"], profile_["provider"]))
     if mode not in profile_["credential_modes"]:
         raise InvalidSnapshot("Credential mode %s is not allowed for %s" % (mode, model_id))
-    stored = read_secret(credential_id, root=root)
-    secret = stored.get("secret")
+    secret = _credential_secret(credential_id, mode, root)
+    return profile_, mode, secret
+
+
+def _credential_secret(credential_id, mode, root):
+    """The bearer value for this profile: API key or fresh plan access token."""
+    if mode == "chatgpt_plan":
+        from .chatgpt_auth import fresh_access_token
+        secret = fresh_access_token(credential_id, root=root)
+    else:
+        secret = read_secret(credential_id, root=root).get("secret")
     if type(secret) is not str or not secret:
         raise CredentialUnavailable("The stored credential has no secret")
-    return profile_, mode, secret
+    return secret
 
 
 def complete(model_id, invocation, credential_id, *, mode=None, base_url=None, root=None):
@@ -433,7 +442,7 @@ def probe(credential_id, *, base_url=None, root=None):
     """
     meta = describe(credential_id, root=root)
     provider = meta["provider"]
-    secret = read_secret(credential_id, root=root)["secret"]
+    secret = _credential_secret(credential_id, meta["mode"], root)
     base = base_url or (OPENAI_BASE_URL if provider == "openai" else ANTHROPIC_BASE_URL)
     headers = {"authorization": "Bearer " + secret} if provider == "openai" else {
         "x-api-key": secret, "anthropic-version": ANTHROPIC_VERSION}
