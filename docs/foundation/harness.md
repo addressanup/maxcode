@@ -454,3 +454,16 @@ Ubuntu 24.04 and 26.04 images each pass 119 systemd, limit, queue and launchd
 tests. Ruff, mypy, the demo, Python 3.9 syntax and a clean wheel install pass.
 All 219 tested files match each image, and all 38 installed package files
 match source.
+
+The subsequent [queue service installation](../artifacts/changes/service-install.md#verification-and-self-review)
+adds `service install` and `service uninstall` and 19 tests, and makes macOS
+supervisor jobs `Interactive` after launchd's default limits slowed them. On 11
+October 2026, on a busy Mac, the final native suite passes 506 tests with 74
+expected skips (580 total, 617.326 seconds); the Debian image passes 550 with
+30 skips in 250.386 seconds. The 7 native launchd tests pass, and the Ubuntu
+24.04 and 26.04 images each pass 151 systemd, limit, queue, install and launchd
+tests plus a user-manager restart check. Ruff, mypy, the demo, Python 3.9
+syntax and a clean wheel install pass. All 222 tested files match each image,
+and all 39 installed package files match source. One earlier full Mac run
+failed an existing cleanup-integration test under load; it passed alone and on
+the next full run.
