@@ -57,11 +57,22 @@ def parser():
     root.add_argument("--state-dir", default=str(Path(os.environ.get("XDG_STATE_HOME", "~/.local/state")) / "maxcode"),
                       help="Private runtime directory (default: XDG_STATE_HOME/maxcode)")
     sub = root.add_subparsers(dest="command", required=True, parser_class=Parser)
-    run = sub.add_parser("run", help="Submit a fixed diagnostic process",
+    run = sub.add_parser("run", help="Submit a diagnostic process or a session-driven agent run",
                          epilog="Example: harness run --fixture counter --steps 50 --idempotency-key demo-2")
-    run.add_argument("--fixture", choices=["counter", "terminal"], required=True)
+    run.add_argument("--fixture", choices=["counter", "terminal", "agent"], required=True)
     run.add_argument("--steps", type=int, default=10)
     run.add_argument("--interval-ms", type=int, default=100)
+    run.add_argument("--model", help="Agent fixture: a pinned model profile such as gpt-6.1-sol")
+    run.add_argument("--credential", help="Agent fixture: the cred-… profile from auth status")
+    run.add_argument("--task", help="Agent fixture: the task text (or --task-file)")
+    run.add_argument("--task-file", help="Agent fixture: read the task text from a file; '-' reads stdin")
+    run.add_argument("--instructions", help="Agent fixture: JSON file of instruction records "
+                     "[{\"authority\": \"system|developer\", \"text\": …}]; '-' reads stdin; "
+                     "default is a minimal coding-agent instruction")
+    run.add_argument("--tools", help="Agent fixture: JSON file of tool declarations "
+                     "[{\"name\": …, \"description\": …, \"parameters\": {…}}]; '-' reads stdin")
+    run.add_argument("--max-steps", type=int, default=16,
+                     help="Agent fixture: bound committed model turns to 1–64 (default 16)")
     run.add_argument("--lifetime-seconds", type=int, default=30, help="Terminal fixture lifetime, 1–60 seconds")
     run.add_argument("--output-limit", type=int, default=65536, help="Retain the first N output bytes")
     run.add_argument("--require-limits", type=parse_required_limits, action=RequiredLimits,
@@ -211,6 +222,49 @@ def _wait(runtime, task_id, seconds):
         time.sleep(min(0.05, max(0, deadline - time.monotonic())))
 
 
+DEFAULT_INSTRUCTIONS = [{"authority": "system", "text": "You are a coding agent."}]
+
+
+def _read_arg_text(inline, path, label):
+    if inline is not None and path is not None:
+        raise InvalidSnapshot("Pass either --%s or --%s-file, not both" % (label, label))
+    if inline is not None:
+        return inline
+    if path is None:
+        return None
+    if path == "-":
+        if sys.stdin.isatty():
+            raise InvalidSnapshot("Pipe the %s on stdin" % label)
+        return sys.stdin.read()
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise InvalidSnapshot("The %s file could not be read" % label) from exc
+
+
+def _agent_config(args):
+    if args.model is None or args.credential is None:
+        raise InvalidSnapshot("Agent runs need --model and --credential")
+    task = _read_arg_text(args.task, args.task_file, "task")
+    if task is None:
+        raise InvalidSnapshot("Agent runs need --task or --task-file")
+    text = _read_arg_text(None, args.instructions, "instructions")
+    instructions = DEFAULT_INSTRUCTIONS if text is None else _arg_json(text, "instructions")
+    tools = _arg_json(_read_arg_text(None, args.tools, "tools"), "tools") if args.tools else None
+    if args.steps != 10 or args.interval_ms != 100 or args.lifetime_seconds != 30:
+        raise InvalidSnapshot("--steps, --interval-ms and --lifetime-seconds apply to process fixtures")
+    return {"fixture": "agent", "model": args.model, "credential": args.credential,
+            "task": task, "instructions": instructions, "tools": tools,
+            "max_steps": args.max_steps, "output_limit": args.output_limit}
+
+
+def _arg_json(text, label):
+    try:
+        return json.loads(text)
+    except ValueError as exc:
+        raise InvalidSnapshot("The %s JSON could not be parsed" % label) from exc
+
+
 def _replay(runtime, task_id, cursor=None, output_cursor=None):
     if output_cursor is None:
         snapshot = runtime.store.get(task_id)
@@ -291,7 +345,8 @@ def dispatch(args):
             "capabilities": {"counter_fixture": True, "durable_submission": True,
                              "task_control_replay": True, "bounded_output_replay": True,
                              "owned_fixture_cancellation": True, "supervisor_loss_detection": True,
-                             "coding_agents": False, "model_calls": False, "pty": terminal["available"],
+                             "coding_agents": False, "model_calls": True, "agent_runs": True,
+                             "pty": terminal["available"],
                              "terminal_fixture": terminal["available"], "bounded_terminal_input": terminal["available"],
                              "security_isolation": False,
                              "credential_store": any(store["available"] for store in credentials["stores"].values()),
@@ -368,7 +423,8 @@ def dispatch(args):
         return None, manager.diff(args.task_id) if command == "diff" else manager.inspect(args.task_id), 0
     receipt = None
     if command == "run":
-        config = (terminal_config(args.lifetime_seconds, args.output_limit) if args.fixture == "terminal" else
+        config = (_agent_config(args) if args.fixture == "agent" else
+                  terminal_config(args.lifetime_seconds, args.output_limit) if args.fixture == "terminal" else
                   fixture_config(args.steps, args.interval_ms, args.output_limit))
         if args.base_revision and not args.repository:
             raise InvalidSnapshot("--base-revision requires --repository")

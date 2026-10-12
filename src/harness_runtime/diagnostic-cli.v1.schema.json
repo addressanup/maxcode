@@ -637,7 +637,8 @@
         "execution_profile": {
           "enum": [
             "trusted_counter_fixture",
-            "trusted_terminal_fixture"
+            "trusted_terminal_fixture",
+            "session_inference"
           ]
         },
         "task_state": {
@@ -720,6 +721,105 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 60
+                },
+                "output_limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1048576
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "fixture",
+                "model",
+                "credential",
+                "task",
+                "instructions",
+                "tools",
+                "max_steps",
+                "output_limit"
+              ],
+              "properties": {
+                "fixture": {
+                  "const": "agent"
+                },
+                "model": {
+                  "type": "string"
+                },
+                "credential": {
+                  "type": "string",
+                  "pattern": "^cred-[0-9a-f-]{36}$"
+                },
+                "task": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 16384
+                },
+                "instructions": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 32,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "authority",
+                      "text"
+                    ],
+                    "properties": {
+                      "authority": {
+                        "enum": [
+                          "system",
+                          "developer"
+                        ]
+                      },
+                      "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 65536
+                      }
+                    }
+                  }
+                },
+                "tools": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "array",
+                      "maxItems": 64,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "name",
+                          "description",
+                          "parameters"
+                        ],
+                        "properties": {
+                          "name": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "description": {
+                            "type": "string"
+                          },
+                          "parameters": {
+                            "type": "object"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                },
+                "max_steps": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 64
                 },
                 "output_limit": {
                   "type": "integer",
@@ -944,10 +1044,45 @@
               "required": [
                 "terminal"
               ]
-            },
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "config": {
+                "properties": {
+                  "fixture": {
+                    "const": "counter"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
             "properties": {
               "execution_profile": {
                 "const": "trusted_counter_fixture"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "config": {
+                "properties": {
+                  "fixture": {
+                    "const": "agent"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "execution_profile": {
+                "const": "session_inference"
               }
             }
           }

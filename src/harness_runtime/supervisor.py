@@ -14,7 +14,8 @@ from .processes import ProcessLaunchFailed, ProcessOwner, ProcessStopped
 from .terminal_broker import TerminalBroker
 
 
-def supervise(runtime, task_id, *, dedicated_worker=False):
+def supervise(runtime, task_id, *, dedicated_worker=False, base_url=None,
+              credential_root=None):
     record = runtime.store.get(task_id)
     with owner_lock(runtime.directory, record["run_id"]) as acquired:
         if not acquired:
@@ -35,6 +36,14 @@ def supervise(runtime, task_id, *, dedicated_worker=False):
         old_handlers = {sig: signal.signal(sig, shutdown) for sig in (signal.SIGTERM, signal.SIGINT)}
         preparing = record["workspace"] is not None
         try:
+            if record["config"]["fixture"] == "agent":
+                # Agent runs own a canonical session, not a child process:
+                # no scope, workspace preparation or fixture broker applies.
+                from .agent_run import run_agent
+                run_agent(runtime, record, owner, record["owner_generation"],
+                          lambda: stopping, base_url=base_url,
+                          credential_root=credential_root)
+                return
             if record["execution_scope"]["mode"] == "linux_subreaper":
                 try:
                     process_owner.scope = LinuxScope(process_owner, dedicated_worker=dedicated_worker)

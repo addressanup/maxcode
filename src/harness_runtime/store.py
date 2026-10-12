@@ -97,6 +97,51 @@ def fixture_config(steps=10, interval_ms=100, output_limit=65536):
             "output_limit": output_limit}
 
 
+AGENT_KEYS = {"fixture", "model", "credential", "task", "instructions",
+              "tools", "max_steps", "output_limit"}
+
+
+def agent_config(config):
+    """Validate an agent run request; the supervisor drives it with no child process."""
+    if type(config) is not dict or set(config) != AGENT_KEYS or config["fixture"] != "agent":
+        raise InvalidSnapshot("Expected an agent fixture configuration")
+    from .providers import profile as model_profile
+    try:
+        model_profile(config["model"])
+    except NotFound:
+        raise InvalidSnapshot("Agent runs pin an evaluated model profile")
+    if (type(config["credential"]) is not str
+            or not config["credential"].startswith("cred-")):
+        raise InvalidSnapshot("Agent runs need a cred-… credential profile")
+    if type(config["task"]) is not str or not 1 <= len(config["task"]) <= 16384:
+        raise InvalidSnapshot("Agent tasks are 1–16384 characters")
+    instructions = config["instructions"]
+    if type(instructions) is not list or not 1 <= len(instructions) <= 32:
+        raise InvalidSnapshot("Agent sessions need 1–32 instruction records")
+    for index, record in enumerate(instructions):
+        if (type(record) is not dict or set(record) != {"authority", "text"}
+                or record["authority"] not in ("system", "developer")
+                or type(record["text"]) is not str
+                or not 1 <= len(record["text"]) <= 65536):
+            raise InvalidSnapshot("Instruction %d needs system/developer authority and text" % (index + 1))
+    tools = config["tools"]
+    if tools is not None:
+        if type(tools) is not list or len(tools) > 64:
+            raise InvalidSnapshot("Agent sessions declare at most 64 tools")
+        for index, tool in enumerate(tools):
+            if (type(tool) is not dict or set(tool) != {"name", "description", "parameters"}
+                    or type(tool["name"]) is not str or not tool["name"]
+                    or type(tool["description"]) is not str
+                    or type(tool["parameters"]) is not dict):
+                raise InvalidSnapshot("Tool %d needs name, description and a parameters object" % (index + 1))
+    _integer(config["max_steps"], 1, 64, "Maximum steps")
+    _integer(config["output_limit"], 1, 1048576, "Output limit bytes")
+    return {"fixture": "agent", "model": config["model"],
+            "credential": config["credential"], "task": config["task"],
+            "instructions": instructions, "tools": tools,
+            "max_steps": config["max_steps"], "output_limit": config["output_limit"]}
+
+
 def validate_max_active(value):
     _integer(value, 1, 32, "Maximum active runs")
 
@@ -189,8 +234,10 @@ class TaskStore:
             "task_id": row["task_id"], "run_id": row["run_id"], "launch_id": row["launch_id"],
             "session": ({"session_id": row["session_id"], "state_version": row["version"]}
                         if row["session_id"] is not None else None),
-            "kind": "diagnostic", "execution_profile": ("trusted_terminal_fixture" if row["terminal"]
-                                                          else "trusted_counter_fixture"),
+            "kind": "diagnostic", "execution_profile": (
+                "trusted_terminal_fixture" if row["terminal"] else
+                "session_inference" if json.loads(row["config"]).get("fixture") == "agent"
+                else "trusted_counter_fixture"),
             "task_state": task_state, "run_state": state,
             "verification_state": "unchecked", "acceptance_state": "unaccepted",
             "state_version": row["version"], "config": json.loads(row["config"]),
@@ -236,7 +283,9 @@ class TaskStore:
             event["payload"]["session"] = {"session_id": row["session_id"], "state_version": row["version"]}
         db.execute("INSERT INTO runtime_events VALUES (?, ?, ?)",
                    (task_id, sequence, canonical_json(event)))
-        if row["session_id"] is not None:
+        # Agent sessions are schema-v1 documents owned by session_inference
+        # commits; task control never writes diagnostic checkpoints into them.
+        if row["session_id"] is not None and json.loads(row["config"]).get("fixture") != "agent":
             state = self._snapshot(self._row(db, task_id))
             artifact = Artifact("state-" + event["event_id"], "application/json",
                                 canonical_json(state).encode("utf-8"))
@@ -294,7 +343,13 @@ class TaskStore:
         sandbox_request = require_sandbox(sandbox_required or bool(limits and "disk_bytes" in limits))
         if type(config) is not dict:
             raise InvalidSnapshot("Expected a diagnostic fixture configuration")
-        if config.get("fixture") == "terminal" and set(config) == {"fixture", "lifetime_seconds", "output_limit"}:
+        agent = config.get("fixture") == "agent"
+        if agent:
+            validated = agent_config(config)
+            if required_limits or sandbox_required or workspace_request is not None:
+                raise InvalidSnapshot(
+                    "Agent runs spawn no processes; limits, sandboxes and workspaces arrive with tool execution")
+        elif config.get("fixture") == "terminal" and set(config) == {"fixture", "lifetime_seconds", "output_limit"}:
             validated = terminal_config(config["lifetime_seconds"], config["output_limit"])
         elif set(config) == {"fixture", "steps", "interval_ms", "output_limit"}:
             validated = fixture_config(config["steps"], config["interval_ms"], config["output_limit"])
@@ -328,7 +383,10 @@ class TaskStore:
                     for target in (scope["worktree"], scope["git_registration"]):
                         if target is not None and _path_within(source, target):
                             raise Conflict("The requested source is reserved by a recorded cleanup attempt")
-            task_id, run_id, launch_id, session_id = _id("task"), _id("run"), _id("launch"), _id("session")
+            task_id, run_id, launch_id = _id("task"), _id("run"), _id("launch")
+            # Agent sessions are created by their supervisor; the column binds
+            # then, because session_id references the sessions table itself.
+            session_id = None if config.get("fixture") == "agent" else _id("session")
             now = _now()
             workspace = None if workspace_request is None else canonical_json({
                 "workspace_id": _id("workspace"), "state": "requested", "request": workspace_request,
@@ -367,6 +425,8 @@ class TaskStore:
             if receipt is not None:
                 return receipt
             row = self._row(db, task_id)
+            if json.loads(row["config"]).get("fixture") == "agent":
+                raise Conflict("Agent tasks bind their session at run time")
             if row["session_id"] is not None:
                 raise Conflict("Diagnostic task already has a canonical session binding")
             if row["version"] != expected_version:
@@ -388,10 +448,20 @@ class TaskStore:
             row = self._row(db, task_id)
             session_id = row["session_id"]
             if session_id is None:
+                if json.loads(row["config"]).get("fixture") == "agent":
+                    raise Conflict("The agent session has not been created yet")
                 raise Conflict("Legacy diagnostic task has no canonical session binding")
             head = db.execute("SELECT writer, latest_version FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
-            if (head is None or head["writer"] != "diagnostic_runtime"
-                    or head["latest_version"] != row["version"]):
+            agent = json.loads(row["config"]).get("fixture") == "agent"
+            if head is not None and head["writer"] != "diagnostic_runtime":
+                if agent:
+                    raise Conflict("The task's canonical session is owned by agent inference")
+                raise IntegrityError("Task has no matching runtime-owned canonical session")
+            if head is None:
+                if agent:
+                    raise Conflict("The agent session has not been created yet")
+                raise IntegrityError("Task has no matching runtime-owned canonical session")
+            if head["latest_version"] != row["version"]:
                 raise IntegrityError("Task has no matching runtime-owned canonical session")
             checkpoint = self.database._load_snapshot(db, session_id, row["version"] if version is None else version)
             if (checkpoint["schema_version"] != 2 or checkpoint["task_id"] != task_id
@@ -530,6 +600,53 @@ class TaskStore:
             return self._transition(db, task_id, state,
                                     "cancellation_requested" if state == "stopping" else "fixture_running",
                                     "run.started", process_pid=process_pid, **fields)
+
+    def bind_agent_session(self, task_id, owner, session_id, *, expected_generation=None):
+        """The owning supervisor binds the session it just created.
+
+        `session_id` references the sessions table, so creation always commits
+        first. A retry with the same ID is a no-op; a different one conflicts.
+        """
+        if type(session_id) is not str or not session_id.startswith("session-"):
+            raise InvalidSnapshot("Expected a session-… identity")
+        with self.database._transaction(write=True) as db:
+            row = self._owned(db, task_id, owner, expected_generation=expected_generation)
+            if json.loads(row["config"]).get("fixture") != "agent":
+                raise Conflict("Only agent tasks bind inference sessions")
+            if row["session_id"] is not None:
+                if row["session_id"] == session_id:
+                    return self._snapshot(row)
+                raise Conflict("Agent task is bound to another session")
+            db.execute("UPDATE runtime_tasks SET session_id = ?, version = version + 1 WHERE task_id = ?",
+                       (session_id, task_id))
+            self._event(db, task_id, "task.session_bound")
+            return self._snapshot(self._row(db, task_id))
+
+    def inference_started(self, task_id, owner, *, expected_generation=None):
+        """A claimed agent run begins driving its session; it has no child process."""
+        with self.database._transaction(write=True) as db:
+            row = self._owned(db, task_id, owner, expected_generation=expected_generation)
+            if row["state"] not in ("starting", "stopping"):
+                raise Conflict("Inference cannot begin outside a starting run")
+            state = "stopping" if row["state"] == "stopping" else "running"
+            return self._transition(db, task_id, state,
+                                    "cancellation_requested" if state == "stopping" else "inference_running",
+                                    "run.started")
+
+    def finish_inference(self, task_id, owner, verdict, reason, *, expected_generation=None):
+        """Settle an agent run from its driver verdict, honouring cancellation first."""
+        if verdict not in ("finished", "failed"):
+            raise InvalidSnapshot("An inference verdict is finished or failed")
+        if type(reason) is not str or not reason:
+            raise InvalidSnapshot("An inference reason code is required")
+        with self.database._transaction(write=True) as db:
+            row = self._owned(db, task_id, owner, expected_generation=expected_generation)
+            self._require_settled_processes(row)
+            if row["state"] == "stopping":
+                state, reason = "cancelled", "fixture_termination_confirmed"
+            else:
+                state = verdict
+            return self._transition(db, task_id, state, reason, "run." + state)
 
     def _owned(self, db, task_id, owner, *, expected_generation=None):
         if expected_generation is not None:

@@ -69,13 +69,13 @@ under the state-version and model-epoch compare-and-set.
 
 ## Honest limits
 
-- Sessions are created in-process by tests; no CLI or run owns one yet —
-  the runtime/run integration is the next piece.
+- Runs now own sessions via `harness run --fixture agent`
+  (agent-runs.md); sessions are still not created outside a run.
 - `drive` can only advance one turn per call today: proposals stop it,
   and results arrive via `record_tool_result` from an outside dispatcher.
   It becomes the real run loop once the policy gate (A2) can feed it.
-- `usage_limit` pauses the loop but nothing yet *pauses* a run — that
-  mapping arrives with run integration.
+- `usage_limit` pauses the loop; `agent_run` turns that into a bounded
+  real pause (30 s × 4) before failing honestly.
 - A raced step may dispatch twice before its commit is refused — the
   single-writer run loop will serialize this; the record keeps honesty
   (two billed calls produce at most one committed turn).

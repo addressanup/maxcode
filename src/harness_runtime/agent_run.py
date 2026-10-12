@@ -1,0 +1,108 @@
+"""Owned agent runs: a supervisor claims the task, opens its session and drives turns.
+
+There is no child process. The run's durable identity (task, run, session) is
+created here idempotently, model turns are driven through session_inference,
+and assistant text is mirrored into bounded run output. Cancellation is the
+durable store decision, checked before every billed call — a stopping run
+settles cancelled even mid-pause.
+"""
+
+import json
+import time
+
+from . import session_inference
+
+# A usage-limit pause is a real pause: the run stays running, waits, and the
+# committed session replays on retry. Only bounded retries keep a stuck quota
+# from holding a run slot forever; the bound is generous and recorded here.
+PAUSE_SECONDS = 30.0
+PAUSE_RETRIES = 4
+
+
+def _mirror_output(store, session_store, task_id, session_id, owner, generation, mirrored):
+    """Append newly committed assistant text to bounded run output."""
+    snapshot = session_store.get(session_id)
+    for message in snapshot["conversation"]["messages"]:
+        if message["message_id"] in mirrored or message["role"] != "assistant":
+            continue
+        mirrored.add(message["message_id"])
+        document = json.loads(session_store.get_artifact(
+            session_id, message["content_ref"]))
+        text = "".join(block["text"] for block in document["blocks"]
+                       if block.get("type") == "text")
+        if text:
+            store.append_output(task_id, owner, (text + "\n").encode("utf-8"),
+                                expected_generation=generation)
+
+
+def _cancelled(store, task_id, stopping):
+    return stopping() or store.get(task_id)["run_state"] == "stopping"
+
+
+def _wait(seconds, cancelled):
+    deadline = time.monotonic() + seconds
+    while not cancelled() and time.monotonic() < deadline:
+        time.sleep(min(0.1, deadline - time.monotonic()))
+
+
+def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
+              credential_root=None, pause_seconds=PAUSE_SECONDS,
+              pause_retries=PAUSE_RETRIES):
+    """Drive a claimed agent task's session until a store verdict settles it.
+
+    Returns the settled snapshot. Every exit path goes through a store
+    transition — a driver that cannot finish its own verdict interrupts the
+    run honestly rather than leaving it live.
+    """
+    store = runtime.store
+    task_id = record["task_id"]
+    config = record["config"]
+    session_store = store.database
+    # The session identity derives from the run so a retried create binds the
+    # same session; the tasks column only references committed session rows.
+    session_id = "session-" + record["run_id"][4:]
+    session_inference.create(
+        session_store, session_id=session_id, task_id=task_id,
+        run_id=record["run_id"], task_request=config["task"],
+        instructions=[(item["authority"], item["text"])
+                      for item in config["instructions"]],
+        model_id=config["model"], tools=config.get("tools"),
+        idempotency_key="agent-session-" + record["run_id"])
+    store.bind_agent_session(task_id, owner, session_id, expected_generation=generation)
+    store.inference_started(task_id, owner, expected_generation=generation)
+    paused = 0
+    mirrored: set = set()
+
+    def cancelled():
+        return _cancelled(store, task_id, stopping)
+
+    while True:
+        if cancelled():
+            return store.finish(task_id, owner, None, expected_generation=generation)
+        outcome = session_inference.drive(
+            session_store, session_id, config["credential"],
+            max_steps=config["max_steps"], base_url=base_url,
+            root=credential_root)
+        try:
+            _mirror_output(store, session_store, task_id, session_id, owner,
+                           generation, mirrored)
+        except Exception:
+            pass  # Output mirroring never blocks or fails a run's verdict.
+        name = outcome["outcome"]
+        if name == "paused":
+            paused += 1
+            if outcome["reason_code"] == "usage_limit" and paused <= pause_retries:
+                _wait(pause_seconds, cancelled)
+                continue
+            return store.finish_inference(task_id, owner, "failed",
+                                          outcome["reason_code"],
+                                          expected_generation=generation)
+        paused = 0
+        if name == "failed":
+            return store.finish_inference(task_id, owner, "failed",
+                                          outcome["reason_code"],
+                                          expected_generation=generation)
+        reason = ("awaiting_tool_dispatch" if name == "awaiting_dispatch"
+                  else outcome.get("reason_code") or "inference_completed")
+        return store.finish_inference(task_id, owner, "finished", reason,
+                                      expected_generation=generation)
