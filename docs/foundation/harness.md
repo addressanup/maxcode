@@ -492,3 +492,13 @@ systemd images each pass 90 systemd, limit, queue, install and sandbox tests,
 including the user-manager escape check. The macOS escape and sandboxed
 Xcode/Swift probes pass opt-in on this Mac. Ruff, mypy, the demo and Python
 3.9 syntax/install pass, and every file in the test images matches source.
+
+The subsequent sandbox run wiring stores `run --sandbox` on the task (runtime
+format 11), wraps the fixture command at the process boundary inside any
+systemd scope and adds 6 tests. On 12 October 2026 the final native suite
+passes 525 tests with 84 expected skips (609 total, 290.033 seconds); the
+Debian image passes 565 with 44 skips in 257.968 seconds, refusing sandboxed
+runs where no backend exists. The Ubuntu 24.04 and 26.04 systemd images each
+pass 120 systemd, limit, queue, install and sandbox tests, including real
+sandboxed counter and terminal fixtures plus a run combining limits and the
+sandbox. Ruff, mypy and Python 3.9 syntax/install pass.
