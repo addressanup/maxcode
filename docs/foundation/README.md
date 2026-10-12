@@ -73,7 +73,10 @@ Linux queue service start supervisors as
 [systemd user units](../artifacts/changes/systemd-supervisor-units.md); the
 second enforces [memory and process limits](../artifacts/changes/linux-resource-limits.md)
 for the counter fixture on Linux, and the third adds a
-[CPU-time budget](../artifacts/changes/linux-cpu-limit.md). F5 remains open.
+[CPU-time budget](../artifacts/changes/linux-cpu-limit.md). On macOS, the
+queue service can start supervisors as
+[launchd jobs](../artifacts/changes/launchd-supervisor-jobs.md). F5 remains
+open.
 Complete means the
 cited evidence satisfies the criterion, not that the product feature is built.
 

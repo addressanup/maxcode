@@ -75,8 +75,9 @@ restart; OS logout survival is outside that scope. The
 [service contract](artifacts/changes/native-service-preflight.md) describes
 separate dispatcher/run jobs and the remaining integration/qualification work.
 On Linux, the queue service can now start supervisors as
-[systemd user units](#linux-supervisor-units); the dispatcher itself is still
-not installed, and macOS has no runtime backend yet.
+[systemd user units](#linux-supervisor-units), and on macOS as
+[launchd jobs](#macos-supervisor-jobs); the dispatcher itself is still not
+installed.
 
 ### Opt-in native lifecycle probes
 
@@ -107,6 +108,25 @@ user manager and fails with exit 8 before opening state otherwise; an
 unanswered manager query stops dispatch with exit 7. The default, `direct`,
 keeps detached child supervisors, which systemd stops together with a
 dispatcher unit. See the [change brief](artifacts/changes/systemd-supervisor-units.md).
+
+### macOS supervisor jobs
+
+```sh
+harness service run --max-active 2 --supervisor-units launchd
+```
+
+On macOS, this starts each run's supervisor as a launchd job labelled
+`org.maxcode.<state hash>.<run_id>` in the user's `gui/<uid>` domain, from a
+private plist in the state directory's `launchd/` folder. It follows the Linux
+rules: stopping the dispatcher leaves jobs running, a restarted dispatcher
+watches loaded jobs and never starts a second supervisor for a run, and only
+exited jobs are removed. macOS keeps background jobs out of `~/Desktop`,
+`~/Documents`, `~/Downloads`, iCloud Drive and `/Volumes` without a privacy
+grant, so the option is refused with exit 8 when the interpreter, the installed
+package or the state directory is in one of them. Repositories there cannot be
+prepared by a launchd supervisor either. In direct mode on macOS, supervisors
+start in a new session and outlive a dispatcher job, but no launchd job tracks
+them. See the [change brief](artifacts/changes/launchd-supervisor-jobs.md).
 
 ## Admission, cancellation, and uncertainty
 

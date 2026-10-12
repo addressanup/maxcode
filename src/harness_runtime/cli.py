@@ -22,6 +22,7 @@ from .resource_limits import (ResourceLimitUnavailable, capability as resource_l
                               parse_required_limits, require_limits)
 from .service import SUPERVISOR_UNITS, run_service, service_status
 from .store import RUNTIME_FORMAT, TERMINAL, fixture_config, validate_max_active
+from .launchd_jobs import require_available as require_supervisor_jobs
 from .systemd_units import (SupervisorUnitStateUnknown, SupervisorUnitsUnavailable,
                             require_available as require_supervisor_units)
 from .terminal_state import (TerminalUnavailable, capability as terminal_capability, decode_input,
@@ -109,7 +110,8 @@ def parser():
                                    epilog="Example: harness service run --max-active 2")
     serve.add_argument("--max-active", type=int, required=True, help="Persist a concurrency limit of 1–32 runs")
     serve.add_argument("--supervisor-units", choices=SUPERVISOR_UNITS, default="direct",
-                       help="Start supervisors as detached children (direct) or Linux systemd user units (systemd)")
+                       help="Start supervisors as detached children (direct), Linux systemd user units (systemd) "
+                            "or macOS launchd jobs (launchd)")
     service_sub.add_parser("status", help="Show service lock and durable capacity reservations",
                            epilog="Example: harness service status")
     service_sub.add_parser("preflight", help="Observe the user service manager without opening state or installing jobs",
@@ -190,6 +192,8 @@ def dispatch(args):
         validate_max_active(args.max_active)
         if args.supervisor_units == "systemd":
             require_supervisor_units()
+        elif args.supervisor_units == "launchd":
+            require_supervisor_jobs(args.state_dir)
     if command == "run" and args.fixture == "terminal":
         require_terminal()
     if command == "input":

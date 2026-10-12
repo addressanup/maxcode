@@ -348,7 +348,7 @@ class SupervisorUnitInterfaceTests(unittest.TestCase):
 
     def test_service_rejects_unknown_modes(self):
         with tempfile.TemporaryDirectory() as temporary, self.assertRaises(InvalidSnapshot):
-            run_service(Runtime(temporary), 1, "launchd")
+            run_service(Runtime(temporary), 1, "upstart")
 
     @unittest.skipUnless(sys.platform in ("linux", "darwin"), "POSIX CLI")
     def test_cli_rejects_units_before_opening_state(self):
@@ -369,7 +369,7 @@ class SupervisorUnitInterfaceTests(unittest.TestCase):
             jsonschema.Draft202012Validator(schema).validate(response)
             self.assertEqual(response["error"]["code"], "supervisor_units_unavailable")
             self.assertFalse(state.exists())
-            invalid = subprocess.run(argv[:-1] + ["launchd"], env=child_environment(), capture_output=True,
+            invalid = subprocess.run(argv[:-1] + ["upstart"], env=child_environment(), capture_output=True,
                                      text=True, timeout=60)
             self.assertEqual(invalid.returncode, 2)
             self.assertFalse(state.exists())

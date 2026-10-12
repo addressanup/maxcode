@@ -1458,7 +1458,8 @@
                 "supervisor_units": {
                   "enum": [
                     "direct",
-                    "systemd"
+                    "systemd",
+                    "launchd"
                   ]
                 }
               },

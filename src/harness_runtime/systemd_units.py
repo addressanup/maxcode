@@ -98,6 +98,8 @@ def empty(fields):
 class SystemdUnits:
     """User-manager access for one state directory's supervisor units."""
 
+    exit_status = staticmethod(exit_status)
+
     def __init__(self, directory, *, environment=None, run=subprocess.run):
         self.directory = Path(directory)
         self.prefix = unit_prefix(self.directory)
@@ -170,6 +172,9 @@ class SystemdUnits:
                 raise OSError("systemd-run created no supervisor unit " + name)
         return name
 
+    def prune(self, loaded):
+        """Transient units leave no files behind."""
+
     def remove(self, name, fields):
         """Unload one exited unit, only when no process remains in it."""
         if fields.get("LoadState") == "not-found":
@@ -181,18 +186,19 @@ class SystemdUnits:
 
 
 class UnitHandle:
-    """A pollable supervisor unit, refreshed in batches by its launcher."""
+    """A pollable supervisor unit or job, refreshed in batches by its launcher."""
 
-    def __init__(self, name, fields=None):
+    def __init__(self, name, fields=None, status=exit_status):
         self.name = name
         self.fields = fields
+        self._status = status
 
     def poll(self):
-        return None if self.fields is None else exit_status(self.fields)
+        return None if self.fields is None else self._status(self.fields)
 
 
 class UnitLauncher:
-    supervisor_units = "systemd"
+    """Supervisors as manager-owned units: systemd by default, or launchd jobs."""
 
     def __init__(self, runtime, units=None, *, clock=time.monotonic):
         self.runtime = runtime
@@ -214,7 +220,7 @@ class UnitLauncher:
         snapshot = self.runtime.status(task_id)
         if snapshot["run_state"] != "queued":
             return None
-        return UnitHandle(self.units.launch(task_id, snapshot["run_id"]))
+        return UnitHandle(self.units.launch(task_id, snapshot["run_id"]), status=self.units.exit_status)
 
     def release(self, handle):
         self.units.remove(handle.name, handle.fields)
@@ -223,12 +229,13 @@ class UnitLauncher:
         """Watch this directory's running units; remove its exited, empty ones."""
         names = self.units.listed()
         states = self.units.states(names)
+        self.units.prune(names)
         watched = {}
         for name in names:
             task_id = self.runtime.store.task_for_run(self.units.run_id(name))
             if task_id is None:
                 continue
-            handle = UnitHandle(name, states[name])
+            handle = UnitHandle(name, states[name], status=self.units.exit_status)
             if handle.poll() is None:
                 watched[task_id] = handle
             else:

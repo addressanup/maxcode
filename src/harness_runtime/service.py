@@ -6,9 +6,10 @@ import time
 from harness_state import Conflict, InvalidSnapshot, StateError
 from .control import service_lock
 from .store import validate_max_active
+from .launchd_jobs import LaunchdJobs
 from .systemd_units import UnitLauncher
 
-SUPERVISOR_UNITS = ("direct", "systemd")
+SUPERVISOR_UNITS = ("direct", "systemd", "launchd")
 
 
 class ServiceBusy(Conflict):
@@ -95,7 +96,7 @@ class QueueService:
 def run_service(runtime, max_active, supervisor_units="direct"):
     validate_max_active(max_active)
     if supervisor_units not in SUPERVISOR_UNITS:
-        raise InvalidSnapshot("Supervisor units must be direct or systemd")
+        raise InvalidSnapshot("Supervisor units must be direct, systemd or launchd")
     stopping = False
 
     def shutdown(signum, frame):
@@ -109,7 +110,9 @@ def run_service(runtime, max_active, supervisor_units="direct"):
         with service_lock(runtime.directory, wait_seconds=0.5) as acquired:
             if not acquired:
                 raise ServiceBusy("Another queue service holds this state directory")
-            launcher = UnitLauncher(runtime) if supervisor_units == "systemd" else DirectLauncher(runtime)
+            launcher = (UnitLauncher(runtime) if supervisor_units == "systemd" else
+                        UnitLauncher(runtime, LaunchdJobs(runtime.directory)) if supervisor_units == "launchd" else
+                        DirectLauncher(runtime))
             runtime.store.configure_queue(max_active)
             service = QueueService(runtime, launcher)
             service.children.update(launcher.reconcile())

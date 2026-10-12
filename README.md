@@ -145,7 +145,10 @@ is configured, direct dispatch retains its original unlimited behavior. See the
 [queue service](docs/queue-service.md) for lifecycle and recovery limits. On
 Linux, `--supervisor-units systemd` starts each supervisor as its own systemd
 user unit, so stopping the service leaves runs alive; see
-[Linux supervisor units](docs/queue-service.md#linux-supervisor-units).
+[Linux supervisor units](docs/queue-service.md#linux-supervisor-units). On
+macOS, `--supervisor-units launchd` does the same with launchd jobs, for an
+installation outside the folders macOS protects; see
+[macOS supervisor jobs](docs/queue-service.md#macos-supervisor-jobs).
 
 Inspect native service prerequisites without creating or opening runtime state:
 

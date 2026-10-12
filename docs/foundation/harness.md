@@ -65,6 +65,15 @@ docker exec -u maxcode -w /work/tests -e MAXCODE_SYSTEMD_UNITS=1 maxcode-systemd
 docker stop maxcode-systemd-tests
 ```
 
+The native launchd job tests register real jobs in the current user's
+`gui/<uid>` domain and remove them afterwards. Because launchd jobs cannot read
+this checkout on the Desktop, they copy the runtime and its dependencies to a
+temporary directory first:
+
+```sh
+MAXCODE_LAUNCHD_JOBS=1 .venv/bin/python -m unittest discover -s tests -p 'test_launchd_jobs_platform.py' -v
+```
+
 CI installs a wheel on Linux and macOS with Python 3.11 and runs the checks plus
 demo. Actions and the Linux base image are pinned by commit/digest. Moving
 hosted runners are development coverage, not pinned release OS/CPU profiles.
