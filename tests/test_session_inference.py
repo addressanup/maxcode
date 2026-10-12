@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from harness_runtime import session_inference
 from harness_runtime.providers import ProviderError
-from harness_runtime.session_inference import create, step
+from harness_runtime.session_inference import create, drive, record_tool_result, step
 from harness_state import (Artifact, Conflict, InvalidSnapshot, NotFound,
                            SessionStore, validate_snapshot)
 
@@ -38,8 +38,9 @@ class SessionTests(ProviderTestCase):
         super().setUp()
         self.store = SessionStore(self.root / "sessions.db")
 
-    def open_session(self, model_id="gpt-6.1-sol", tools=None):
-        return create(self.store, task_id="task-1", run_id="run-1",
+    def open_session(self, model_id="gpt-6.1-sol", tools=None,
+                     task_id="task-1", run_id="run-1"):
+        return create(self.store, task_id=task_id, run_id=run_id,
                       task_request="List the directory.",
                       instructions=[("system", "You are a coding agent.")],
                       model_id=model_id, tools=tools)
@@ -228,6 +229,98 @@ class SessionTests(ProviderTestCase):
         sent = json.loads(StubProvider.calls[-1][3])
         self.assertEqual(sent["system"], "You are a coding agent.")
         self.assertEqual(sent["messages"][0]["role"], "user")
+
+
+class DriveTests(SessionTests):
+    def text_turn(self):
+        text_only = {"type": "response.completed",
+                     "response": {"id": "r", "status": "completed", "model": "gpt-6.1-sol",
+                                  "output": [{"type": "message", "role": "assistant",
+                                              "content": [{"type": "output_text",
+                                                           "text": "done"}]}],
+                                  "usage": {}}}
+        self.route("/v1/responses/input_tokens", 200, b'{"input_tokens": 9}')
+        self.route("/v1/responses", 200, sse(text_only), "text/event-stream")
+
+    def test_completes_a_text_turn_and_awaits_proposals(self):
+        snapshot = self.open_session()
+        self.text_turn()
+        outcome = drive(self.store, snapshot["session_id"], self.openai_key,
+                        base_url=self.base, root=self.root)
+        self.assertEqual((outcome["outcome"], outcome["stop_reason"], outcome["steps"]),
+                         ("completed", "end", 1))
+
+        self.serve()  # now the model proposes a tool
+        outcome = drive(self.store, snapshot["session_id"], self.openai_key,
+                        base_url=self.base, root=self.root)
+        self.assertEqual(outcome["outcome"], "awaiting_dispatch")
+        self.assertEqual(len(outcome["pending_operations"]), 1)
+        # Calling drive again without results stops immediately, no new call.
+        calls = len(StubProvider.calls)
+        outcome = drive(self.store, snapshot["session_id"], self.openai_key,
+                        base_url=self.base, root=self.root)
+        self.assertEqual(outcome["outcome"], "awaiting_dispatch")
+        self.assertEqual(len(StubProvider.calls), calls)
+
+    def test_pause_resume_and_step_limit(self):
+        snapshot = self.open_session()
+        self.route("/v1/responses/input_tokens", 200, b'{"input_tokens": 9}')
+        self.route("/v1/responses", 429, b'{"error": {"message": "quota"}}')
+        outcome = drive(self.store, snapshot["session_id"], self.openai_key,
+                        base_url=self.base, root=self.root)
+        self.assertEqual((outcome["outcome"], outcome["reason_code"]),
+                         ("paused", "usage_limit"))
+        self.assertEqual(self.store.get(snapshot["session_id"])["state_version"], 1)
+        self.serve()  # quota restored: resume replays committed state
+        outcome = drive(self.store, snapshot["session_id"], self.openai_key,
+                        base_url=self.base, root=self.root)
+        self.assertEqual(outcome["outcome"], "awaiting_dispatch")
+        # A completed session at the invocation limit stops without a call.
+        second = self.open_session(task_id="task-2", run_id="run-2")
+        self.text_turn()
+        self.assertEqual(drive(self.store, second["session_id"], self.openai_key,
+                               base_url=self.base, root=self.root)["outcome"],
+                         "completed")
+        calls = len(StubProvider.calls)
+        outcome = drive(self.store, second["session_id"], self.openai_key,
+                        max_steps=1, base_url=self.base, root=self.root)
+        self.assertEqual((outcome["outcome"], outcome["reason_code"]),
+                         ("stopped", "step_limit"))
+        self.assertEqual(len(StubProvider.calls), calls)
+
+    def test_record_tool_result_walks_the_chain_and_continues(self):
+        snapshot = self.open_session()
+        self.serve()
+        outcome = drive(self.store, snapshot["session_id"], self.openai_key,
+                        base_url=self.base, root=self.root)
+        operation_id = outcome["pending_operations"][0]
+        record_tool_result(
+            self.store, snapshot["session_id"], operation_id, succeeded=True,
+            blocks=[{"type": "text", "text": "out"}], call_id="call_9",
+            dispatch_record_ref="dispatch-1")
+        committed = self.store.get(snapshot["session_id"])
+        operation = committed["metadata"]["operations"][0]
+        self.assertEqual(operation["state"], "succeeded")
+        self.assertIsNotNone(operation["dispatch_record_ref"])
+        self.assertIsNotNone(operation["result_ref"])
+        tool = committed["conversation"]["messages"][-1]
+        self.assertEqual((tool["role"], tool["operation_ids"]), ("tool", [operation_id]))
+        with self.assertRaises(Conflict):
+            record_tool_result(self.store, snapshot["session_id"], operation_id,
+                               succeeded=True, blocks=[], call_id="call_9",
+                               dispatch_record_ref="dispatch-2")
+        with self.assertRaises(NotFound):
+            record_tool_result(self.store, snapshot["session_id"], "operation-none",
+                               succeeded=True, blocks=[], call_id="x",
+                               dispatch_record_ref="dispatch-2")
+        # Now the loop continues: the next step carries the result.
+        self.serve()
+        outcome = drive(self.store, snapshot["session_id"], self.openai_key,
+                        base_url=self.base, root=self.root)
+        self.assertEqual(outcome["outcome"], "awaiting_dispatch")
+        sent = json.loads(StubProvider.calls[-1][3])
+        self.assertIn("function_call_output",
+                      [item["type"] for item in sent["input"]])
 
 
 if __name__ == "__main__":

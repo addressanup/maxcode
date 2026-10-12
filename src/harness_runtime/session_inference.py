@@ -21,9 +21,10 @@ import hashlib
 import json
 import uuid
 
-from harness_state import Artifact, InvalidSnapshot
+from harness_state import Artifact, Conflict, InvalidSnapshot, NotFound
+from .credentials import CredentialUnavailable
 from .inference import admit
-from .providers import profile as model_profile
+from .providers import ProviderError, profile as model_profile
 
 TEXT = "text/plain; charset=utf-8"
 ASSISTANT_MEDIA = "application/vnd.maxcode.assistant-message+json"
@@ -240,3 +241,122 @@ def step(store, session_id, credential_id, *, base_url=None, root=None):
                            artifacts=artifacts)
     return {"invocation": record, "state_version": receipt.snapshot["state_version"],
             "snapshot": receipt.snapshot}
+
+
+# --- the turn loop -----------------------------------------------------------
+
+_PAUSE_REASONS = {"usage_limit", "authentication"}
+
+
+def _pending(snapshot):
+    return [op["operation_id"] for op in snapshot["metadata"]["operations"]
+            if op["state"] == "proposed"]
+
+
+def drive(store, session_id, credential_id, *, max_steps=16, base_url=None, root=None):
+    """Drive admitted turns until the loop must stop; never silently loop.
+
+    `completed` — the model finished (stop_reason end, refusal or
+    max_output). `awaiting_dispatch` — proposals are recorded and waiting on
+    the tool gate; looping again without results would only re-ask. `paused`
+    — usage limit or expired sign-in; resuming later replays the committed
+    state. `stopped` — the step limit was reached. `failed` — anything else.
+    Provider and commit failures commit nothing, so a paused or failed run
+    restarts from the last committed turn.
+    """
+    steps = 0
+    while True:
+        snapshot = store.get(session_id)
+        pending = _pending(snapshot)
+        if pending:
+            return {"outcome": "awaiting_dispatch", "steps": steps,
+                    "pending_operations": pending}
+        if len(snapshot["metadata"]["invocation_refs"]) >= max_steps:
+            return {"outcome": "stopped", "reason_code": "step_limit", "steps": steps}
+        try:
+            outcome = step(store, session_id, credential_id,
+                           base_url=base_url, root=root)
+        except CredentialUnavailable as exc:
+            return {"outcome": "paused", "reason_code": "authentication_required",
+                    "steps": steps, "detail": str(exc)}
+        except ProviderError as exc:
+            if exc.reason in _PAUSE_REASONS:
+                return {"outcome": "paused", "reason_code": exc.reason,
+                        "steps": steps, "detail": str(exc)}
+            return {"outcome": "failed", "reason_code": exc.reason,
+                    "steps": steps, "detail": str(exc)}
+        except (InvalidSnapshot, NotFound, Conflict) as exc:
+            return {"outcome": "failed",
+                    "reason_code": getattr(exc, "code", "invalid_snapshot"),
+                    "steps": steps, "detail": str(exc)}
+        steps += 1
+        if outcome["invocation"]["stop_reason"] == "tool_calls":
+            return {"outcome": "awaiting_dispatch", "steps": steps,
+                    "pending_operations": _pending(outcome["snapshot"])}
+        return {"outcome": "completed",
+                "stop_reason": outcome["invocation"]["stop_reason"], "steps": steps}
+
+
+_RESULT_PATH = {"proposed": ["authorized", "dispatched", "running"],
+                "authorized": ["dispatched", "running"],
+                "dispatched": ["running"], "running": []}
+
+
+def record_tool_result(store, session_id, operation_id, *, succeeded, blocks,
+                       call_id, dispatch_record_ref, idempotency_key=None):
+    """Commit a tool operation's outcome and its tool message.
+
+    The operation walks its legal chain to the terminal state in one commit
+    per state — evidence is never fast-forwarded. `blocks` is the canonical
+    result content (text blocks for now); `call_id` pairs the result with
+    the model's call when the next turn projects it.
+    """
+    snapshot = store.get(session_id)
+    operations = {op["operation_id"]: op for op in snapshot["metadata"]["operations"]}
+    operation = operations.get(operation_id)
+    if operation is None:
+        raise NotFound("Unknown operation %s" % operation_id)
+    path = _RESULT_PATH.get(operation["state"])
+    if path is None:
+        raise Conflict("Operation %s is already terminal" % operation_id)
+    sequence = snapshot["conversation"]["through_sequence"] + 1
+    blob = _artifact("artifact-result-%s" % operation_id, TOOL_MEDIA,
+                     {"call_id": call_id, "blocks": blocks})
+    for state in path:
+        document = dict(snapshot)
+        document["state_version"] = snapshot["state_version"] + 1
+        metadata = dict(snapshot["metadata"])
+        metadata["operations"] = [dict(op, state=state) if op["operation_id"] == operation_id
+                                  else op for op in snapshot["metadata"]["operations"]]
+        if state == "dispatched":
+            metadata["operations"] = [dict(op, dispatch_record_ref=dispatch_record_ref)
+                                      if op["operation_id"] == operation_id else op
+                                      for op in metadata["operations"]]
+        document["metadata"] = metadata
+        receipt = store.commit(document, expected_version=snapshot["state_version"],
+                               expected_epoch=snapshot["model_epoch"],
+                               idempotency_key=(idempotency_key or
+                                                "result-%s" % operation_id) + "-" + state)
+        snapshot = receipt.snapshot
+    document = dict(snapshot)
+    document["state_version"] = snapshot["state_version"] + 1
+    metadata = dict(snapshot["metadata"])
+    final = "succeeded" if succeeded else "failed"
+    metadata["operations"] = [dict(op, state=final, result_ref=blob.reference)
+                              if op["operation_id"] == operation_id else op
+                              for op in snapshot["metadata"]["operations"]]
+    document["metadata"] = metadata
+    conversation = dict(snapshot["conversation"])
+    conversation["through_sequence"] = sequence
+    conversation["messages"] = snapshot["conversation"]["messages"] + [{
+        "message_id": "message-%04d" % sequence, "event_sequence": sequence,
+        "role": "tool", "trust": "tool_output",
+        "source_ref": {"id": dispatch_record_ref, "version": 1},
+        "content_ref": blob.reference, "operation_ids": [operation_id]}]
+    document["conversation"] = conversation
+    receipt = store.commit(document, expected_version=snapshot["state_version"],
+                           expected_epoch=snapshot["model_epoch"],
+                           idempotency_key=(idempotency_key or
+                                            "result-%s" % operation_id) + "-final",
+                           artifacts=[blob])
+    return {"snapshot": receipt.snapshot, "operation_id": operation_id, "state": final}
