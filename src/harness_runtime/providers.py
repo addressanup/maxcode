@@ -107,7 +107,12 @@ def validate_invocation(invocation):
         raise InvalidSnapshot("Invocation has unexpected fields")
     if type(invocation.get("instructions")) not in (str, type(None)):
         raise InvalidSnapshot("Invocation instructions must be text")
+    for section in ("items", "tools"):
+        if invocation.get(section) is not None and type(invocation[section]) is not list:
+            raise InvalidSnapshot("Invocation %s must be a list" % section)
     for item in invocation.get("items") or []:
+        if type(item) is not dict:
+            raise InvalidSnapshot("Invocation items must be objects")
         kind = item.get("type")
         role = item.get("role")
         if kind == "opaque":
@@ -120,6 +125,8 @@ def validate_invocation(invocation):
             continue
         if role in ("user", "assistant") and type(item.get("content")) is list:
             for block in item["content"]:
+                if type(block) is not dict:
+                    raise InvalidSnapshot("Invocation content blocks must be objects")
                 if block.get("type") == "opaque":
                     if block.get("provider") not in ("openai", "anthropic") or "blob" not in block:
                         raise InvalidSnapshot("Opaque block needs an originating provider and blob")
@@ -128,7 +135,8 @@ def validate_invocation(invocation):
             continue
         raise InvalidSnapshot("Unknown invocation item")
     for tool in invocation.get("tools") or []:
-        if (type(tool.get("name")) is not str or type(tool.get("description")) is not str
+        if (type(tool) is not dict
+                or type(tool.get("name")) is not str or type(tool.get("description")) is not str
                 or type(tool.get("parameters")) is not dict):
             raise InvalidSnapshot("Tool needs name, description and a parameters object")
     return invocation

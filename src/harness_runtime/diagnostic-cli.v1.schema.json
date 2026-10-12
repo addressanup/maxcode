@@ -21,7 +21,8 @@
         "workspace",
         "service",
         "input",
-        "sandbox"
+        "sandbox",
+        "infer"
       ]
     },
     "operation_id": {
@@ -1684,6 +1685,18 @@
                   ]
                 }
               }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "infer"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "infer": {
+              "$ref": "#/$defs/inferResult"
             }
           }
         }
@@ -3467,6 +3480,83 @@
             "null"
           ],
           "minLength": 1
+        }
+      }
+    },
+    "inferResult": {
+      "type": "object",
+      "required": [
+        "invocation_id",
+        "model_epoch",
+        "model_profile",
+        "provider",
+        "credential_profile",
+        "credential_mode",
+        "counted_input_tokens",
+        "request_id",
+        "stop_reason",
+        "blocks",
+        "usage"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "invocation_id": {
+          "type": "string",
+          "pattern": "^inv-"
+        },
+        "model_epoch": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "model_profile": {
+          "enum": [
+            "gpt-6.1-sol",
+            "claude-haiku-5-5"
+          ]
+        },
+        "provider": {
+          "enum": [
+            "openai",
+            "anthropic"
+          ]
+        },
+        "credential_profile": {
+          "type": "string",
+          "pattern": "^cred-"
+        },
+        "credential_mode": {
+          "enum": [
+            "api_key",
+            "chatgpt_plan"
+          ]
+        },
+        "counted_input_tokens": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "request_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stop_reason": {
+          "enum": [
+            "end",
+            "tool_calls",
+            "max_output",
+            "incomplete",
+            "refusal"
+          ]
+        },
+        "blocks": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "usage": {
+          "type": "object"
         }
       }
     },

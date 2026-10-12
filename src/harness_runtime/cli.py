@@ -17,7 +17,8 @@ from . import VERSION
 from .control import Runtime, state_directory
 from .credentials import (CredentialUnavailable, add_key, describe as credential_describe,
                           remove as remove_credential, status as credential_status)
-from .providers import probe as providers_probe
+from .inference import admit as infer_admit
+from .providers import ProviderError, probe as providers_probe
 from .git_workspace import GitInterrupted, Git, Workspaces, WorkspaceError, WorkspaceUnsupported, workspace_request
 from .linux_scope import ScopeUnavailable, capability as linux_scope_capability, require_available
 from .native_service import preflight as service_preflight
@@ -155,6 +156,14 @@ def parser():
     login.add_argument("--store", choices=["auto", "keychain", "secret-service", "file"], default="auto")
     login.add_argument("--timeout", type=int, default=300,
                        help="Seconds to wait for the browser callback")
+    infer = sub.add_parser("infer", help="Admit one canonical invocation to a model and print the result",
+                           epilog="Example: harness infer --model gpt-6.1-sol --credential cred-… "
+                                  "--invocation request.json performs one real call; API keys are "
+                                  "billed and ChatGPT plan calls count against plan quota")
+    infer.add_argument("--model", required=True, help="A pinned model profile: gpt-6.1-sol or claude-haiku-5-5")
+    infer.add_argument("--credential", required=True, help="The cred-… profile from auth status")
+    infer.add_argument("--invocation",
+                       help="Canonical invocation JSON file; '-' or omitted reads stdin")
     doctor = sub.add_parser("doctor", help="Report this slice's actual capabilities",
                             epilog="Example: harness doctor --probe cred-… lists the key's model catalog "
                                    "through the network; it is not billed")
@@ -243,6 +252,21 @@ def dispatch(args):
         if removed.get("revocation"):
             auth_result["auth"]["revocation"] = removed["revocation"]
         return None, auth_result, 0
+    if command == "infer":
+        if args.invocation and args.invocation != "-":
+            try:
+                text = Path(args.invocation).read_text(encoding="utf-8")
+            except OSError as exc:
+                raise InvalidSnapshot("The invocation file could not be read") from exc
+        else:
+            if sys.stdin.isatty():
+                raise InvalidSnapshot("Pass --invocation FILE or pipe the invocation JSON on stdin")
+            text = sys.stdin.read()
+        try:
+            invocation = json.loads(text)
+        except ValueError as exc:
+            raise InvalidSnapshot("The invocation is not readable JSON") from exc
+        return None, {"infer": infer_admit(args.model, args.credential, invocation)}, 0
     if command == "doctor":
         preflight_report = service_preflight()
         linux_scope = linux_scope_capability()
@@ -404,6 +428,8 @@ def main(argv=None):
             code = 7
         elif isinstance(exc, Conflict):
             code = 11
+        elif isinstance(exc, ProviderError):
+            code = 2 if exc.reason in ("context_window", "provider_error") else 8
         elif isinstance(exc, (InvalidSnapshot, NotFound)):
             code = 2
         elif isinstance(exc, KeyboardInterrupt):

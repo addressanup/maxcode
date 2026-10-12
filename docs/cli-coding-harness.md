@@ -411,6 +411,7 @@ The first release supports sequential recorded agent runs, runtime resource owne
 | `harness auth add-key --provider <openai\|anthropic>` | Read an API key from stdin or an echo-off prompt and store it under a new profile in the OS credential store or an explicitly chosen protected file. |
 | `harness auth login chatgpt` | Sign in a ChatGPT plan through OpenAI's browser flow with PKCE and a loopback callback; the token set goes to the OS credential store. |
 | `harness auth logout <profile>` | Remove a credential profile and its stored secret; a ChatGPT profile's refresh token is revoked first, with a clear report when revocation stays unconfirmed. |
+| `harness infer --model <profile> --credential <profile> [--invocation <file>]` | Admit one canonical invocation: validate, count with the profile's counting endpoint, refuse over-window, then dispatch one real call and print the bound normalized result. API keys are billed; plan calls use plan quota. |
 
 Commands for listing agents, models, workspaces, and effective configuration are recommended. Update and uninstall operations can be provided by the supported package mechanism rather than additional CLI subcommands.
 
