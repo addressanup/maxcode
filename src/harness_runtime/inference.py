@@ -18,7 +18,7 @@ from .credentials import describe
 from .providers import ProviderError, complete, count_tokens, profile, validate_invocation
 
 
-def admit(model_id, credential_id, invocation, *, base_url=None, root=None):
+def admit(model_id, credential_id, invocation, *, model_epoch=0, base_url=None, root=None):
     """Admit one canonical invocation; return its bound normalized result.
 
     Validation and provider/mode compatibility run before any network call;
@@ -41,7 +41,7 @@ def admit(model_id, credential_id, invocation, *, base_url=None, root=None):
                       base_url=base_url, root=root)
     return {
         "invocation_id": "inv-" + str(uuid.uuid4()),
-        "model_epoch": 0,
+        "model_epoch": model_epoch,
         "model_profile": model_id,
         "provider": profile_["provider"],
         "credential_profile": credential_id,

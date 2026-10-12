@@ -130,7 +130,11 @@ def validate_invocation(invocation):
                 if block.get("type") == "opaque":
                     if block.get("provider") not in ("openai", "anthropic") or "blob" not in block:
                         raise InvalidSnapshot("Opaque block needs an originating provider and blob")
-                elif block.get("type") not in ("text", "tool_call"):
+                elif block.get("type") == "tool_call":
+                    if (type(block.get("id")) is not str
+                            or type(block.get("name")) is not str or "input" not in block):
+                        raise InvalidSnapshot("Tool call block needs id, name and input")
+                elif block.get("type") != "text":
                     raise InvalidSnapshot("Unknown invocation content block")
             continue
         raise InvalidSnapshot("Unknown invocation item")

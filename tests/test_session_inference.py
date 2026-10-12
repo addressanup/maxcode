@@ -1,0 +1,234 @@
+import copy
+import json
+import sys
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+
+from harness_runtime import session_inference
+from harness_runtime.providers import ProviderError
+from harness_runtime.session_inference import create, step
+from harness_state import (Artifact, Conflict, InvalidSnapshot, NotFound,
+                           SessionStore, validate_snapshot)
+
+from test_providers import (ANTHROPIC_MESSAGE, KEY,
+                            ProviderTestCase, StubProvider, sse)
+
+COMPLETED = {
+    "type": "response.completed",
+    "response": {
+        "id": "resp_1", "status": "completed", "model": "gpt-6.1-sol",
+        "output": [
+            {"type": "reasoning", "summary": [], "encrypted_content": "blob-bytes"},
+            {"type": "function_call", "call_id": "call_9", "name": "run",
+             "arguments": "{\"cmd\": \"ls\"}"},
+            {"type": "message", "role": "assistant",
+             "content": [{"type": "output_text", "text": "done"}]},
+        ],
+        "usage": {"input_tokens": 100, "output_tokens": 20},
+    },
+}
+
+
+class SessionTests(ProviderTestCase):
+    def setUp(self):
+        super().setUp()
+        self.store = SessionStore(self.root / "sessions.db")
+
+    def open_session(self, model_id="gpt-6.1-sol", tools=None):
+        return create(self.store, task_id="task-1", run_id="run-1",
+                      task_request="List the directory.",
+                      instructions=[("system", "You are a coding agent.")],
+                      model_id=model_id, tools=tools)
+
+    def serve(self, provider="openai"):
+        if provider == "openai":
+            self.route("/v1/responses/input_tokens", 200, b'{"input_tokens": 42}')
+            self.route("/v1/responses", 200, sse(COMPLETED), "text/event-stream")
+        else:
+            self.route("/v1/messages/count_tokens", 200, b'{"input_tokens": 9}')
+            self.route("/v1/messages", 200, json.dumps(ANTHROPIC_MESSAGE).encode())
+
+    def test_create_and_reload(self):
+        snapshot = self.open_session()
+        validate_snapshot(snapshot)
+        loaded = self.store.get(snapshot["session_id"])
+        self.assertEqual(loaded["conversation"]["messages"][0]["role"], "user")
+        self.assertEqual(loaded["model_epoch"], 0)
+        self.assertEqual(loaded["metadata"]["model_profile_ref"]["id"], "gpt-6.1-sol")
+        with self.assertRaises(NotFound):
+            create(self.store, task_id="t", run_id="r", task_request="x",
+                   instructions=[("system", "y")], model_id="no-such-model")
+        with self.assertRaises(InvalidSnapshot):
+            create(self.store, task_id="t", run_id="r", task_request="x",
+                   instructions=[], model_id="gpt-6.1-sol")
+
+    def test_step_commits_a_bound_assistant_turn(self):
+        snapshot = self.open_session()
+        self.serve()
+        outcome = step(self.store, snapshot["session_id"], self.openai_key,
+                       base_url=self.base, root=self.root)
+        self.assertEqual(outcome["state_version"], 2)
+        record = outcome["invocation"]
+        self.assertEqual(record["model_epoch"], 0)
+        self.assertEqual(record["credential_profile"], self.openai_key)
+        committed = self.store.get(snapshot["session_id"])
+        message = committed["conversation"]["messages"][-1]
+        self.assertEqual((message["role"], message["trust"], message["event_sequence"]),
+                         ("assistant", "model_output", 2))
+        self.assertEqual(message["source_ref"]["id"], record["invocation_id"])
+        self.assertEqual(committed["metadata"]["invocation_refs"],
+                         [{"id": record["invocation_id"], "version": 1}])
+        # The tool call is a proposed operation owned by the run, not executed.
+        operations = committed["metadata"]["operations"]
+        self.assertEqual(len(operations), 1)
+        self.assertEqual((operations[0]["state"], operations[0]["owner_ref"],
+                          operations[0]["origin_model_epoch"]),
+                         ("proposed", "run-1", 0))
+        self.assertEqual(message["operation_ids"], [operations[0]["operation_id"]])
+        # The reasoning blob moved to its declared native path, not the message.
+        blob = json.loads(self.store.get_artifact(snapshot["session_id"], message["content_ref"]))
+        stored_types = [b["type"] for b in blob["blocks"]]
+        self.assertEqual(stored_types, ["opaque", "tool_call", "text"])
+        self.assertIn("artifact_id", blob["blocks"][0])
+        self.assertIn("invocation", blob)  # bound evidence rides the message blob
+        self.assertEqual(len(committed["metadata"]["provider_extensions"]), 1)
+        self.assertNotIn(KEY, json.dumps(committed))
+
+    def test_next_step_resends_the_continuation(self):
+        snapshot = self.open_session()
+        self.serve()
+        step(self.store, snapshot["session_id"], self.openai_key,
+             base_url=self.base, root=self.root)
+        step(self.store, snapshot["session_id"], self.openai_key,
+             base_url=self.base, root=self.root)
+        sent = json.loads(StubProvider.calls[-1][3])
+        kinds = [item["type"] for item in sent["input"]]
+        # Turn 1 replayed from canonical state: user text, then the reasoning
+        # continuation restored verbatim from its provider_extensions blob.
+        self.assertEqual(kinds, ["message", "reasoning", "function_call", "message"])
+        self.assertEqual(sent["input"][1],
+                         {"type": "reasoning", "summary": [],
+                          "encrypted_content": "blob-bytes"})
+        # The committed second turn: two assistant messages, two invocations.
+        committed = self.store.get(snapshot["session_id"])
+        self.assertEqual(len(committed["metadata"]["invocation_refs"]), 2)
+        self.assertEqual(committed["conversation"]["through_sequence"], 3)
+
+    def test_tools_project_from_the_registry_resource(self):
+        tools = [{"name": "run", "description": "run", "parameters": {"type": "object"}}]
+        snapshot = self.open_session(tools=tools)
+        self.serve()
+        step(self.store, snapshot["session_id"], self.openai_key,
+             base_url=self.base, root=self.root)
+        sent = json.loads(StubProvider.calls[-1][3])
+        self.assertEqual(sent["tools"], [{"type": "function", "name": "run",
+                                          "description": "run",
+                                          "parameters": {"type": "object"}}])
+
+    def advance(self, snapshot, op_index=0, **patches):
+        document = copy.deepcopy(snapshot)
+        document["state_version"] += 1
+        document["metadata"]["operations"][op_index].update(patches)
+        return self.store.commit(
+            document, expected_version=snapshot["state_version"],
+            expected_epoch=snapshot["model_epoch"],
+            idempotency_key="advance-%d" % document["state_version"]).snapshot
+
+    def test_tool_result_message_projects(self):
+        snapshot = self.open_session()
+        self.serve()
+        step(self.store, snapshot["session_id"], self.openai_key,
+             base_url=self.base, root=self.root)
+        committed = self.store.get(snapshot["session_id"])
+        operation_id = committed["metadata"]["operations"][0]["operation_id"]
+        # Operation evidence walks the legal chain before its result attaches.
+        committed = self.advance(committed, state="authorized")
+        committed = self.advance(committed, state="dispatched",
+                                 dispatch_record_ref="dispatch-1")
+        committed = self.advance(committed, state="running")
+        result_blob = Artifact("artifact-tool-0007", session_inference.TOOL_MEDIA,
+                               json.dumps({"call_id": "call_9",
+                                           "blocks": [{"type": "text", "text": "out"}]}
+                                          ).encode())
+        document = copy.deepcopy(committed)
+        document["state_version"] += 1
+        document["metadata"]["operations"][0]["state"] = "succeeded"
+        document["metadata"]["operations"][0]["result_ref"] = result_blob.reference
+        document["conversation"]["through_sequence"] = 7
+        document["conversation"]["messages"].append({
+            "message_id": "message-0007", "event_sequence": 7, "role": "tool",
+            "trust": "tool_output", "source_ref": {"id": "dispatch-1", "version": 1},
+            "content_ref": result_blob.reference, "operation_ids": [operation_id]})
+        self.store.commit(document, expected_version=committed["state_version"],
+                          expected_epoch=0,
+                          idempotency_key="tool-result-1", artifacts=(result_blob,))
+        step(self.store, snapshot["session_id"], self.openai_key,
+             base_url=self.base, root=self.root)
+        sent = json.loads(StubProvider.calls[-1][3])
+        outputs = [i for i in sent["input"] if i["type"] == "function_call_output"]
+        self.assertEqual(outputs[-1]["call_id"], "call_9")
+
+    def test_provider_failure_and_raced_steps_commit_nothing(self):
+        snapshot = self.open_session()
+        self.route("/v1/responses/input_tokens", 200, b'{"input_tokens": 42}')
+        self.route("/v1/responses", 429, b'{"error": {"message": "quota"}}')
+        with self.assertRaises(ProviderError) as caught:
+            step(self.store, snapshot["session_id"], self.openai_key,
+                 base_url=self.base, root=self.root)
+        self.assertEqual(caught.exception.code, "usage_limit")
+        self.assertEqual(self.store.get(snapshot["session_id"])["state_version"], 1)
+
+        self.serve()
+        gate = threading.Barrier(2)
+        real = session_inference.admit
+        def gated(*a, **k):
+            gate.wait(15)
+            return real(*a, **k)
+        outcomes, errors = [], []
+
+        def attempt():
+            try:
+                outcomes.append(step(self.store, snapshot["session_id"],
+                                     self.openai_key,
+                                     base_url=self.base, root=self.root))
+            except Conflict as exc:
+                errors.append(exc)
+
+        with mock.patch.object(session_inference, "admit", gated):
+            threads = [threading.Thread(target=attempt) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(30)
+        self.assertEqual(len(outcomes), 1)  # one commit won; the other raised
+        self.assertEqual(len(errors), 1)
+        committed = self.store.get(snapshot["session_id"])
+        self.assertEqual(committed["state_version"], 2)
+        self.assertEqual(len(committed["conversation"]["messages"]), 2)
+
+    def test_wrong_credential_and_profile_are_refused(self):
+        snapshot = self.open_session()
+        with self.assertRaises(InvalidSnapshot):
+            step(self.store, snapshot["session_id"], self.anthropic_key,
+                 base_url=self.base, root=self.root)
+        with self.assertRaises(NotFound):
+            session_inference.model_profile("mystery")
+        self.assertEqual(StubProvider.calls, [])
+
+    def test_anthropic_session(self):
+        snapshot = self.open_session(model_id="claude-haiku-5-5")
+        self.serve("anthropic")
+        outcome = step(self.store, snapshot["session_id"], self.anthropic_key,
+                       base_url=self.base, root=self.root)
+        self.assertEqual(outcome["invocation"]["provider"], "anthropic")
+        sent = json.loads(StubProvider.calls[-1][3])
+        self.assertEqual(sent["system"], "You are a coding agent.")
+        self.assertEqual(sent["messages"][0]["role"], "user")
+
+
+if __name__ == "__main__":
+    unittest.main()
