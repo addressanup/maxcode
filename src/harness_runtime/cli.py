@@ -16,6 +16,7 @@ from harness_state.store import DATABASE_VERSION
 from . import VERSION
 from .control import Runtime, state_directory
 from .credentials import CredentialUnavailable, add_key, remove as remove_credential, status as credential_status
+from .providers import probe as providers_probe
 from .git_workspace import GitInterrupted, Git, Workspaces, WorkspaceError, WorkspaceUnsupported, workspace_request
 from .linux_scope import ScopeUnavailable, capability as linux_scope_capability, require_available
 from .native_service import preflight as service_preflight
@@ -144,8 +145,11 @@ def parser():
                                 help="auto uses this platform's OS store; file keeps the key in a protected 0600 file")
     logout = auth_sub.add_parser("logout", help="Remove one credential profile and its stored secret")
     logout.add_argument("profile", help="The cred-… profile ID from auth status")
-    sub.add_parser("doctor", help="Report this slice's actual capabilities",
-                   epilog="Example: harness doctor")
+    doctor = sub.add_parser("doctor", help="Report this slice's actual capabilities",
+                            epilog="Example: harness doctor --probe cred-… lists the key's model catalog "
+                                   "through the network; it is not billed")
+    doctor.add_argument("--probe", metavar="CREDENTIAL_PROFILE",
+                        help="Test a stored credential against its provider's model catalog (uses the network)")
     return root
 
 
@@ -206,6 +210,7 @@ def dispatch(args):
         except (WorkspaceError, OSError) as exc:
             git = {"available": False, "version": None, "error_code": getattr(exc, "code", "git_unavailable")}
         credentials = credential_status()
+        probe_report = providers_probe(args.probe) if args.probe else None
         return None, {
             "version": VERSION, "platform": platform.system(), "python": platform.python_version(),
             "sqlite": sqlite3.sqlite_version, "database_format": DATABASE_VERSION, "diagnostic_runtime_format": RUNTIME_FORMAT,
@@ -215,6 +220,7 @@ def dispatch(args):
             "service_preflight": preflight_report,
             "sandbox": sandbox_capability(),
             "credentials": credentials,
+            "probe": probe_report,
             "capabilities": {"counter_fixture": True, "durable_submission": True,
                              "task_control_replay": True, "bounded_output_replay": True,
                              "owned_fixture_cancellation": True, "supervisor_loss_detection": True,

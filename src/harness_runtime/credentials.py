@@ -459,6 +459,14 @@ def remove(profile_id, *, root=None, run=subprocess.run):
     return _public(removed, False)
 
 
+def describe(profile_id, *, root=None):
+    """One profile's stored metadata, or NotFound."""
+    profile = _load_index(root)["profiles"].get(profile_id)
+    if profile is None:
+        raise NotFound("Unknown credential profile")
+    return dict(profile)
+
+
 def read_secret(profile_id, *, root=None, run=subprocess.run):
     """The stored secret item, read at dispatch and held only in memory."""
     document = _load_index(root)

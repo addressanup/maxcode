@@ -1426,6 +1426,16 @@
                   }
                 }
               }
+            },
+            "probe": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/modelProbe"
+                }
+              ]
             }
           },
           "required": [
@@ -3444,6 +3454,44 @@
             "null"
           ],
           "minLength": 1
+        }
+      }
+    },
+    "modelProbe": {
+      "type": "object",
+      "required": [
+        "credential_profile",
+        "provider",
+        "reachable",
+        "models",
+        "error"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "credential_profile": {
+          "type": "string",
+          "pattern": "^cred-"
+        },
+        "provider": {
+          "enum": [
+            "openai",
+            "anthropic"
+          ]
+        },
+        "reachable": {
+          "type": "boolean"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     }
