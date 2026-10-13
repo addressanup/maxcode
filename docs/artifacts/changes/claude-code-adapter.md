@@ -13,15 +13,24 @@ record the runtime controls.
 - `harness run --fixture claude --task …` (or `--task-file`) submits an
   external-agent task. Optional `--claude-binary PATH` overrides the
   `PATH` lookup; `--timeout-seconds` (1–3600, default 600) bounds the
-  run's lifetime; `--output-limit` bounds retained output. Agent-only
-  flags (`--model`, `--credential`, `--instructions`, `--tools`,
-  `--policy`, `--contract`, `--max-steps`) and process-fixture flags
-  (`--steps`, `--interval-ms`, `--lifetime-seconds`) are rejected at
-  submit; Claude-only flags are rejected on other fixtures.
+  run's lifetime; `--output-limit` bounds retained output; `--contract`
+  declares a completion contract. Agent-only flags (`--model`,
+  `--credential`, `--instructions`, `--tools`, `--policy`,
+  `--max-steps`) and process-fixture flags (`--steps`,
+  `--interval-ms`, `--lifetime-seconds`) are rejected at submit;
+  Claude-only flags are rejected on other fixtures.
 - `store.claude_config` validates the durable request: fixture name,
   bounded task text (1–16384 chars), nullable binary path, bounded
-  timeout and output limit. The snapshot reports
-  `execution_profile: "external_agent"`.
+  timeout and output limit, and the shared completion-contract
+  validator. The snapshot reports `execution_profile: "external_agent"`.
+- A claude task bound to `--repository` runs inside the prepared
+  worktree (the supervisor's workspace preparation is fixture-generic),
+  and a declared contract makes it verification-eligible: the same
+  `harness verify` → `harness accept` → `harness export` arc as agent
+  runs — candidate capture, disposable-copy checks, baseline
+  classification, atomic acceptance and redacted export — applies
+  unchanged. A contract on a workspace-less task verifies nothing:
+  `verify` refuses it honestly (the task has no Git workspace).
 - `claude_adapter.discover` locates the binary (explicit path or
   `PATH`) and probes `--version` with a 5 s cap and a bounded capture.
   Failure is a report, not an exception — `available` false plus an
@@ -79,7 +88,7 @@ record the runtime controls.
 
 ## Verified
 
-- 12 tests (`tests/test_claude_adapter.py`), green on macOS and
+- 14 tests (`tests/test_claude_adapter.py`), green on macOS and
   Debian: versioned discovery of a stub binary; missing and
   unversionable binaries report instead of raising; the pinned argv
   and minimal environment; result normalization across ok, error and
@@ -87,11 +96,13 @@ record the runtime controls.
   `external_agent.settled` verdict recorded and the output spooled; an
   `is_error` document ends `external_agent_error`; garbage output ends
   `external_result_unreadable`; a missing binary fails before launch;
-  config validation rejects bad shapes; `harness run --fixture claude`
-  runs end to end against the stub with a schema-valid response;
-  agent-only flags reject on claude and Claude-only flags reject on
-  other fixtures; `doctor` reports the adapter with schema-valid
-  output.
+  config validation rejects bad shapes including bad contracts;
+  `harness run --fixture claude` runs end to end against the stub with
+  a schema-valid response; agent-only flags reject on claude and
+  Claude-only flags reject on other fixtures; `doctor` reports the
+  adapter with schema-valid output; a workspace-bound stub edit
+  verifies, accepts and exports through the shared machinery; and a
+  contract on a workspace-less task refuses verification.
 
 ## Honest limits
 
@@ -108,9 +119,9 @@ record the runtime controls.
 - No token or dollar budgets and no network confinement — the agent's
   own API requires network, and cost lands only as evidence in the
   verdict (`cost_usd_millionths`).
-- External-agent runs do not yet flow through the candidate
-  verification/acceptance/export machinery — that path is bound to
-  workspace tasks; wiring it for external agents is a later slice.
+- External-agent verification needs a bound workspace — a contract on
+  a plain (no `--repository`) claude task can never pass because there
+  is no Git tree to capture; `verify` refuses rather than faking it.
 - Two-platform qualification, the Anthropic Commercial Terms check
   before redistribution and the applicable lifecycle/compatibility
   evidence (AT-01–14/16/19/22) remain open under E1.

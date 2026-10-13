@@ -758,7 +758,8 @@
                 "task",
                 "binary",
                 "timeout_seconds",
-                "output_limit"
+                "output_limit",
+                "contract"
               ],
               "properties": {
                 "fixture": {
@@ -784,6 +785,16 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 1048576
+                },
+                "contract": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/completionContract"
+                    }
+                  ]
                 }
               }
             },
@@ -965,47 +976,7 @@
                       "type": "null"
                     },
                     {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "required": [
-                        "checks"
-                      ],
-                      "properties": {
-                        "checks": {
-                          "type": "array",
-                          "minItems": 1,
-                          "maxItems": 16,
-                          "items": {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "required": [
-                              "id",
-                              "argv"
-                            ],
-                            "properties": {
-                              "id": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 64
-                              },
-                              "argv": {
-                                "type": "array",
-                                "minItems": 1,
-                                "maxItems": 32,
-                                "items": {
-                                  "type": "string",
-                                  "minLength": 1
-                                }
-                              },
-                              "timeout_seconds": {
-                                "type": "integer",
-                                "minimum": 1,
-                                "maximum": 3600
-                              }
-                            }
-                          }
-                        }
-                      }
+                      "$ref": "#/$defs/completionContract"
                     }
                   ]
                 },
@@ -2469,6 +2440,49 @@
             "filtered_occurrences": {
               "type": "integer",
               "minimum": 0
+            }
+          }
+        }
+      }
+    },
+    "completionContract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checks"
+      ],
+      "properties": {
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "argv"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "argv": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "timeout_seconds": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3600
+              }
             }
           }
         }

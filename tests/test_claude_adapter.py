@@ -43,7 +43,8 @@ class ClaudeAdapterTests(unittest.TestCase):
     def submit(self, binary, task="do the thing", **extra):
         config = claude_config(dict(
             {"fixture": "claude", "task": task, "binary": binary,
-             "timeout_seconds": 30, "output_limit": 65536}, **extra))
+             "timeout_seconds": 30, "output_limit": 65536,
+             "contract": None}, **extra))
         return self.store.submit(config, idempotency_key="claude-1"
                                  )["snapshot"]["task_id"]
 
@@ -176,11 +177,86 @@ class ClaudeAdapterTests(unittest.TestCase):
         with self.assertRaises(InvalidSnapshot):
             claude_config({"fixture": "claude", "task": "",
                            "binary": None, "timeout_seconds": 30,
-                           "output_limit": 1})
+                           "output_limit": 1, "contract": None})
         with self.assertRaises(InvalidSnapshot):
             claude_config({"fixture": "claude", "task": "x",
                            "binary": None, "timeout_seconds": 0,
-                           "output_limit": 1})
+                           "output_limit": 1, "contract": None})
+        with self.assertRaises(InvalidSnapshot):
+            self.submit(None, contract={"checks": []})
+        with self.assertRaises(InvalidSnapshot):
+            self.submit(None, contract={"checks": [
+                {"id": "a", "argv": ["true"]},
+                {"id": "a", "argv": ["true"]}]})
+        config = claude_config({"fixture": "claude", "task": "x",
+                                "binary": None, "timeout_seconds": 30,
+                                "output_limit": 1,
+                                "contract": {"checks": [
+                                    {"id": "ok", "argv": ["/bin/true"]}]}})
+        self.assertEqual(config["contract"]["checks"][0]["id"], "ok")
+
+    def repository(self, name="claude-src"):
+        from harness_runtime.git_workspace import Git, workspace_request
+        repo = self.root / name
+        repo.mkdir()
+        git = Git()
+        git.run(repo, "init", "-q")
+        git.run(repo, "config", "user.name", "Fixture User")
+        git.run(repo, "config", "user.email", "fixture@example.invalid")
+        (repo / "notes.txt").write_text("alpha beta\n")
+        git.run(repo, "add", "--all")
+        git.run(repo, "-c", "commit.gpgSign=false", "commit", "-qm", "initial")
+        return repo, workspace_request(str(repo))
+
+    def writer_stub(self, text="gamma delta\n"):
+        # The child runs inside the prepared worktree as its cwd.
+        return self.stub(
+            "import json,os,sys\n"
+            "if '--version' in sys.argv:\n"
+            "    print('2.1.291 (Claude Code)'); sys.exit(0)\n"
+            "open('notes.txt','w').write(%r)\n"
+            "print(json.dumps({'type':'result','is_error':False,"
+            "'result':'wrote'}))\n" % text)
+
+    def test_workspace_bound_claude_verifies_accepts_and_exports(self):
+        from harness_runtime.verification import accept, export, verify
+        binary = self.writer_stub()
+        repo, request = self.repository()
+        task_id = self.store.submit(
+            claude_config({"fixture": "claude", "task": "edit",
+                           "binary": binary, "timeout_seconds": 30,
+                           "output_limit": 65536,
+                           "contract": {"checks": [
+                               {"id": "has-delta",
+                                "argv": ["grep", "-q", "gamma",
+                                         "notes.txt"]}]}}),
+            idempotency_key="claude-ws",
+            workspace_request=request)["snapshot"]["task_id"]
+        supervise(self.runtime, task_id)
+        snapshot = self.store.get(task_id)
+        self.assertEqual(snapshot["run_state"], "finished")
+        record = verify(self.runtime, task_id)
+        self.assertEqual(record["verification_state"], "passed")
+        snapshot = self.store.get(task_id)
+        self.assertEqual(snapshot["task_state"], "ready_for_review")
+        decision = accept(self.runtime, task_id, record["candidate_id"])
+        self.assertEqual(decision["state"], "accepted")
+        self.assertEqual(self.store.get(task_id)["task_state"], "completed")
+        target = self.root / "export"
+        export(self.runtime, task_id, target)
+        self.assertTrue((target / "result.json").exists())
+        self.assertTrue((target / "candidate.patch").exists())
+
+    def test_verify_without_workspace_refuses(self):
+        from harness_runtime.git_workspace import WorkspaceUnsupported
+        from harness_runtime.verification import verify
+        binary = self.writer_stub()
+        task_id = self.submit(
+            binary, contract={"checks": [{"id": "c", "argv": ["true"]}]})
+        supervise(self.runtime, task_id)
+        self.assertEqual(self.store.get(task_id)["run_state"], "finished")
+        with self.assertRaises(WorkspaceUnsupported):
+            verify(self.runtime, task_id)
 
     def test_cli_runs_a_claude_task(self):
         binary = self.stub(

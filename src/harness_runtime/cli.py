@@ -328,8 +328,7 @@ def _agent_config(args):
 
 
 def _claude_config(args):
-    for flag in ("model", "credential", "instructions", "tools", "policy",
-                 "contract"):
+    for flag in ("model", "credential", "instructions", "tools", "policy"):
         if getattr(args, flag):
             raise InvalidSnapshot("--%s applies to the agent fixture" % flag.replace("_", "-"))
     if args.max_steps != 16:
@@ -339,9 +338,11 @@ def _claude_config(args):
     task = _read_arg_text(args.task, args.task_file, "task")
     if task is None:
         raise InvalidSnapshot("Claude runs need --task or --task-file")
+    contract = (_arg_json(_read_arg_text(None, args.contract, "contract"), "contract")
+                if args.contract else None)
     return {"fixture": "claude", "task": task, "binary": args.claude_binary,
             "timeout_seconds": args.timeout_seconds,
-            "output_limit": args.output_limit}
+            "output_limit": args.output_limit, "contract": contract}
 
 
 def _arg_json(text, label):
@@ -531,8 +532,8 @@ def dispatch(args):
         if args.fixture != "claude" and (
                 args.claude_binary or args.timeout_seconds != 600):
             raise InvalidSnapshot("--claude-binary and --timeout-seconds apply to the claude fixture")
-        if args.contract and args.fixture != "agent":
-            raise InvalidSnapshot("--contract applies to the agent fixture")
+        if args.contract and args.fixture not in ("agent", "claude"):
+            raise InvalidSnapshot("--contract applies to the agent and claude fixtures")
         config = (_agent_config(args) if args.fixture == "agent" else
                   _claude_config(args) if args.fixture == "claude" else
                   terminal_config(args.lifetime_seconds, args.output_limit) if args.fixture == "terminal" else

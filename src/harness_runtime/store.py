@@ -100,7 +100,32 @@ def fixture_config(steps=10, interval_ms=100, output_limit=65536):
 
 
 CLAUDE_KEYS = {"fixture", "task", "binary", "timeout_seconds",
-               "output_limit"}
+               "output_limit", "contract"}
+
+
+def _contract(contract):
+    """Validate a completion contract (declared check argv lists)."""
+    if contract is None:
+        return None
+    if type(contract) is not dict or set(contract) != {"checks"}:
+        raise InvalidSnapshot("A contract declares a checks list")
+    checks = contract["checks"]
+    if type(checks) is not list or not 1 <= len(checks) <= 16:
+        # Q1: an empty check set must not yield a passed result.
+        raise InvalidSnapshot("contract.checks declares 1-16 checks")
+    for index, check in enumerate(checks):
+        if (type(check) is not dict
+                or not {"id", "argv"} <= set(check) <= {"id", "argv", "timeout_seconds"}
+                or type(check["id"]) is not str or not 1 <= len(check["id"]) <= 64
+                or type(check["argv"]) is not list or not 1 <= len(check["argv"]) <= 32
+                or any(type(part) is not str or not part for part in check["argv"])):
+            raise InvalidSnapshot("contract.checks[%d] needs an id and an argv list" % index)
+        if "timeout_seconds" in check:
+            _integer(check["timeout_seconds"], 1, 3600,
+                     "contract.checks[%d].timeout_seconds" % index)
+    if len({check["id"] for check in checks}) != len(checks):
+        raise InvalidSnapshot("contract.checks ids must be unique")
+    return contract
 
 
 def claude_config(config):
@@ -108,7 +133,8 @@ def claude_config(config):
 
     The launch mode is pinned by the adapter (print + JSON result); the
     task carries only the prompt text, an optional explicit binary path,
-    a lifetime cap and an output bound.
+    a lifetime cap, an output bound and an optional completion contract
+    a workspace-bound run verifies against.
     """
     if (type(config) is not dict or set(config) != CLAUDE_KEYS
             or config["fixture"] != "claude"):
@@ -119,7 +145,7 @@ def claude_config(config):
         raise InvalidSnapshot("The claude binary path must be a string")
     _integer(config["timeout_seconds"], 1, 3600, "Timeout seconds")
     _integer(config["output_limit"], 1, 1048576, "Output limit bytes")
-    return dict(config)
+    return dict(config, contract=_contract(config["contract"]))
 
 
 AGENT_KEYS = {"fixture", "model", "credential", "task", "instructions",
@@ -219,26 +245,7 @@ def agent_config(config, workspace=False):
     if "approval_expiry_seconds" in policy:
         _integer(policy["approval_expiry_seconds"], 1, 86400,
                  "policy.approval_expiry_seconds")
-    contract = config["contract"]
-    if contract is not None:
-        if type(contract) is not dict or set(contract) != {"checks"}:
-            raise InvalidSnapshot("An agent contract declares a checks list")
-        checks = contract["checks"]
-        if type(checks) is not list or not 1 <= len(checks) <= 16:
-            # Q1: an empty check set must not yield a passed result.
-            raise InvalidSnapshot("contract.checks declares 1-16 checks")
-        for index, check in enumerate(checks):
-            if (type(check) is not dict
-                    or not {"id", "argv"} <= set(check) <= {"id", "argv", "timeout_seconds"}
-                    or type(check["id"]) is not str or not 1 <= len(check["id"]) <= 64
-                    or type(check["argv"]) is not list or not 1 <= len(check["argv"]) <= 32
-                    or any(type(part) is not str or not part for part in check["argv"])):
-                raise InvalidSnapshot("contract.checks[%d] needs an id and an argv list" % index)
-            if "timeout_seconds" in check:
-                _integer(check["timeout_seconds"], 1, 3600,
-                         "contract.checks[%d].timeout_seconds" % index)
-        if len({check["id"] for check in checks}) != len(checks):
-            raise InvalidSnapshot("contract.checks ids must be unique")
+    contract = _contract(config["contract"])
     _integer(config["max_steps"], 1, 64, "Maximum steps")
     _integer(config["output_limit"], 1, 1048576, "Output limit bytes")
     return {"fixture": "agent", "model": config["model"],
