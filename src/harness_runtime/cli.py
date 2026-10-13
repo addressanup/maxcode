@@ -117,6 +117,19 @@ def parser():
                             epilog="Example: harness resume TASK_ID --idempotency-key resume-1")
     resume.add_argument("task_id")
     resume.add_argument("--idempotency-key", required=True)
+    swap_model = sub.add_parser(
+        "swap-model", help="Request a durable model switch on a bound agent session",
+        epilog="Example: harness swap-model TASK_ID --to claude-haiku-5.5 --idempotency-key sw-1")
+    swap_model.add_argument("task_id")
+    swap_model.add_argument("--to", required=True, metavar="MODEL_PROFILE",
+                            help="Target evaluated model profile")
+    swap_model.add_argument("--expect-epoch", type=int,
+                            help="Refuse if the session's model epoch no longer matches")
+    swap_model.add_argument("--credential",
+                            help="Target profile's credential profile (defaults to the run's)")
+    swap_model.add_argument("--wait-seconds", type=int, default=0,
+                            help="Wait 0–120 seconds for the switch to settle; timeout never cancels")
+    swap_model.add_argument("--idempotency-key", required=True)
     terminal_input = sub.add_parser("input", help="Queue explicit bounded user bytes for a diagnostic terminal",
                                     epilog="Read run, terminal and owner generation from status; input never reads stdin.")
     terminal_input.add_argument("task_id")
@@ -225,6 +238,19 @@ def _auth_login(args):
         print("You're using your ChatGPT plan — manage usage at %s" % MANAGE_USAGE_URL,
               file=sys.stderr)
     return None, {"auth": {"operation": "login", "profile": profile}}, 0
+
+
+def _await_swap(runtime, task_id, seconds):
+    """Bounded wait for a swap request to settle; honest on timeout."""
+    deadline = time.monotonic() + seconds
+    while True:
+        pending = runtime.store.pending_swap(task_id)
+        if pending is None:
+            session_id = runtime.store.get(task_id)["session"]["session_id"]
+            return runtime.store.database.get(session_id)["metadata"]["swap"]
+        if time.monotonic() >= deadline:
+            return {"status": "pending", "request": pending}
+        time.sleep(min(0.1, max(0, deadline - time.monotonic())))
 
 
 def _wait(runtime, task_id, seconds):
@@ -468,6 +494,16 @@ def dispatch(args):
         receipt = runtime.store.decide_approval(
             task_id, args.approval, decision,
             reason=args.reason, idempotency_key=args.idempotency_key)
+    if command == "swap-model":
+        runtime.status(task_id)
+        receipt = runtime.store.swap_model(
+            task_id, args.to, expected_epoch=args.expect_epoch,
+            credential=args.credential, idempotency_key=args.idempotency_key)
+        if seconds:
+            result = {"receipt": receipt,
+                      "swap": _await_swap(runtime, task_id, seconds)}
+            result["snapshot"] = runtime.status(task_id)
+            return receipt["operation_id"], result, 0
     if command == "input":
         # The store resolves identical retries before checking changed state.
         # Observer reconciliation first records an owner loss conservatively.

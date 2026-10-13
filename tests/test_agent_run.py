@@ -308,6 +308,60 @@ class AgentRunTests(ProviderTestCase):
         self.assertEqual(session["metadata"]["approval_refs"],
                          [{"id": operation["approval_ref"], "version": 1}])
 
+    def test_swap_request_consumed_at_a_turn_boundary(self):
+        task_id = self.submit(**self.approval_config())
+        self.serve(READ_TURN)
+        self.claim_run(task_id, approval_wait=0.2, approval_poll=0.05)
+        self.assertEqual(self.runtime.store.get(task_id)["reason_code"],
+                         "awaiting_approval")
+        receipt = self.runtime.store.swap_model(
+            task_id, "claude-haiku-5-5", credential=self.anthropic_key,
+            idempotency_key="swap-1")
+        self.assertEqual(self.runtime.store.swap_model(
+            task_id, "claude-haiku-5-5", credential=self.anthropic_key,
+            idempotency_key="swap-1"), receipt)  # identical replay
+        pending = self.runtime.store.pending_swap(task_id)
+        self.assertEqual(pending["to_profile"], "claude-haiku-5-5")
+        with self.assertRaises(Conflict):  # one request holds the slot
+            self.runtime.store.swap_model(task_id, "gpt-6.1-sol",
+                                          idempotency_key="swap-2")
+        self.runtime.store.resume(task_id, idempotency_key="resume-1")
+        # The coordinator's counting call goes to the target's endpoint.
+        self.route("/v1/messages/count_tokens", 200, b'{"input_tokens": 9}')
+        self.claim_run(task_id, approval_wait=0.2, approval_poll=0.05)
+        session = self.session(task_id)
+        self.assertEqual(session["model_epoch"], 1)
+        self.assertEqual(session["metadata"]["model_profile_ref"]["id"],
+                         "claude-haiku-5-5")
+        swap = session["metadata"]["swap"]
+        self.assertEqual((swap["status"], swap["swap_id"]),
+                         ("completed", pending["id"]))
+        self.assertIsNone(self.runtime.store.pending_swap(task_id))
+        events = self.runtime.store.events_after(
+            task_id, {"stream": "task_control", "task_id": task_id, "sequence": 0})
+        settled, = [e for e in events["events"]
+                    if e["type"] == "model.swap.settled"]
+        self.assertEqual(settled["payload"]["swap"]["of"], pending["id"])
+        self.assertEqual(settled["payload"]["swap"]["status"], "completed")
+
+    def test_swap_request_validates_the_callers_view(self):
+        task_id = self.submit(**self.approval_config())
+        self.serve(READ_TURN)
+        self.claim_run(task_id, approval_wait=0.2, approval_poll=0.05)
+        session = self.session(task_id)
+        self.assertEqual(session["model_epoch"], 0)
+        with self.assertRaises(Conflict):  # a stale epoch guard
+            self.runtime.store.swap_model(task_id, "claude-haiku-5-5",
+                                          expected_epoch=7,
+                                          idempotency_key="sw-stale")
+        with self.assertRaises(Conflict):  # the profile already bound
+            self.runtime.store.swap_model(task_id, "gpt-6.1-sol",
+                                          idempotency_key="sw-same")
+        receipt = self.runtime.store.swap_model(
+            task_id, "claude-haiku-5-5", expected_epoch=0,
+            idempotency_key="sw-ok")
+        self.assertIsNotNone(receipt)
+
     def test_granted_approval_dispatches_and_completes(self):
         (self.root / "notes.txt").write_text("approved content")
         task_id = self.submit(**self.approval_config())
@@ -572,6 +626,26 @@ class AgentRunTests(ProviderTestCase):
             ["--state-dir", str(self.runtime.directory), "approve", task_two,
              "--idempotency-key", "cli-approve-2"])
         self.assertEqual(code, 11)  # already decided
+
+    def test_cli_swap_model_records_the_request(self):
+        task_id = self.submit(**self.approval_config())
+        self.serve(READ_TURN)
+        self.claim_run(task_id, approval_wait=0.2, approval_poll=0.05)
+        code, response = invoke(
+            ["--state-dir", str(self.runtime.directory), "swap-model", task_id,
+             "--to", "claude-haiku-5-5", "--credential", self.anthropic_key,
+             "--expect-epoch", "0", "--idempotency-key", "cli-swap-1"])
+        self.assertEqual(code, 0)
+        valid_cli(response)
+        pending = self.runtime.store.pending_swap(task_id)
+        self.assertEqual((pending["to_profile"], pending["credential"],
+                          pending["expected_epoch"]),
+                         ("claude-haiku-5-5", self.anthropic_key, 0))
+        code, response = invoke(
+            ["--state-dir", str(self.runtime.directory), "swap-model", task_id,
+             "--to", "claude-haiku-5-5", "--expect-epoch", "9",
+             "--idempotency-key", "cli-swap-2"])
+        self.assertEqual(code, 11)  # a pending request plus a stale epoch
 
     def test_revoked_grant_is_denied_at_the_gate(self):
         from harness_runtime import agent_gate

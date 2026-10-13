@@ -167,6 +167,18 @@ fixture broker.
   call, during pause sleeps, during approval waits and between gate
   queue commits — a `stopping` run settles `cancelled` even mid-batch,
   leaving untouched proposals `proposed` rather than consuming them.
+- Model switching: `harness swap-model TASK_ID --to MODEL_PROFILE
+  [--credential …] [--expect-epoch N] [--wait-seconds N]` records a
+  durable `model.swap` task event bound to the bound session's epoch;
+  the owning run consumes the newest unconsumed request at the top of
+  each turn boundary and runs the session swap coordinator
+  (`session-inference.md`), then records the terminal outcome as a
+  `model.swap.settled` event. A completed switch rebinds profile and
+  epoch in one commit and the attempt bills the request's credential
+  for later turns (the run's own `config.credential` otherwise). A
+  stale `--expect-epoch`, the already-bound profile, an unbound task
+  or a second pending request all conflict before anything is
+  recorded; identical replays return the original receipt.
 - CLI: `harness run --fixture agent --model … --credential … --task …`
   with `--task-file`, `--instructions`, `--tools`, `--policy` (files or
   `-` for stdin) and `--max-steps`; `harness approve|deny` decides
@@ -176,7 +188,7 @@ fixture broker.
 
 ## Verified
 
-- 43 tests (`tests/test_agent_run.py`): config validation; submit binds
+- 55 tests (`tests/test_agent_run.py`): config validation; submit binds
   `session_inference` with no session row; a text turn ends
   `inference_completed` with the committed message, invocation ref and
   mirrored output and **no** diagnostic checkpoint rows; `read_file`
@@ -212,12 +224,25 @@ fixture broker.
   riding the fifth result; `usage_limit` pauses then fails with
   state_version untouched; durable cancel during a 30 s pause settles
   `cancelled`, and a cancel inside a proposal batch leaves the
-  undispatched operations `proposed`; `session_projection` refuses; CLI approve/deny record
-  schema-valid decisions; CLI submit + schema-valid response +
-  supervised completion; CLI rejection of missing fields.
+  undispatched operations `proposed`; a swap request recorded on a
+  parked run is consumed by the resumed attempt at its first turn
+  boundary — the coordinator completes the epoch rebind and the
+  settled event closes the request — while the CLI records requests
+  under an `--expect-epoch` guard, conflicts a second pending request
+  and replays identical keys; `session_projection` refuses; CLI
+  approve/deny record schema-valid decisions; CLI submit +
+  schema-valid response + supervised completion; CLI rejection of
+  missing fields.
 
 ## Honest limits
 
+- A swap request is consumed only at a turn boundary of a live run —
+  on a settled task it waits for a resume. The swap's credential
+  choice lives in the attempt's memory: a later resume falls back to
+  the run's configured credential and fails admission honestly if it
+  cannot serve the rebound profile. A coordinator interrupted inside
+  a holding phase leaves the session fenced (`session-inference.md`)
+  — fail-closed, but no recovery action exists yet.
 - `interrupted` runs resume only when every operation sits at a safe
   boundary (proposed, awaiting_approval or terminal). A run that died
   mid-gate leaves an operation stuck between authorized and terminal;

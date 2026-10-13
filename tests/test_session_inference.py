@@ -230,6 +230,123 @@ class SessionTests(ProviderTestCase):
         self.assertEqual(sent["system"], "You are a coding agent.")
         self.assertEqual(sent["messages"][0]["role"], "user")
 
+    def test_swap_model_rebinds_epoch_and_profile_atomically(self):
+        snapshot = self.open_session()
+        self.serve()
+        step(self.store, snapshot["session_id"], self.openai_key,
+             base_url=self.base, root=self.root)
+        self.route("/v1/messages/count_tokens", 200, b'{"input_tokens": 9}')
+        record = session_inference.swap_model(
+            self.store, snapshot["session_id"], "claude-haiku-5-5",
+            self.anthropic_key, base_url=self.base, root=self.root)
+        self.assertEqual(record["status"], "completed")
+        committed = self.store.get(snapshot["session_id"])
+        validate_snapshot(committed)
+        self.assertEqual(committed["model_epoch"], 1)
+        self.assertEqual(
+            committed["metadata"]["model_profile_ref"]["id"], "claude-haiku-5-5")
+        self.assertEqual(committed["metadata"]["swap"]["from_epoch"], 0)
+        # The target's validated request is preserved as swap evidence.
+        projection = committed["metadata"]["swap"]["projection_ref"]
+        request = json.loads(
+            self.store.get_artifact(snapshot["session_id"], projection))
+        self.assertIn("instructions", request)
+        self.assertIn("items", request)
+        # A writer holding the old epoch can no longer commit a turn.
+        self.serve()
+        with self.assertRaises(Conflict):
+            self.store.commit(
+                copy.deepcopy(committed),
+                expected_version=committed["state_version"], expected_epoch=0,
+                idempotency_key="stale-epoch")
+        # The target model drives turns under the new epoch.
+        self.serve("anthropic")
+        outcome = step(self.store, snapshot["session_id"], self.anthropic_key,
+                       base_url=self.base, root=self.root)
+        self.assertEqual(outcome["invocation"]["model_epoch"], 1)
+        self.assertEqual(outcome["invocation"]["provider"], "anthropic")
+
+    def test_swap_blocked_keeps_source_binding_and_fences_inference(self):
+        snapshot = self.open_session()
+        # The projected request cannot fit a 1-token window.
+        self.route("/v1/messages/count_tokens", 200,
+                   b'{"input_tokens": 99999999}')
+        record = session_inference.swap_model(
+            self.store, snapshot["session_id"], "claude-haiku-5-5",
+            self.anthropic_key, base_url=self.base, root=self.root)
+        self.assertEqual(record["status"], "blocked")
+        self.assertEqual(record["reason_code"], "context_window")
+        committed = self.store.get(snapshot["session_id"])
+        validate_snapshot(committed)
+        self.assertEqual(committed["model_epoch"], 0)
+        self.assertEqual(
+            committed["metadata"]["model_profile_ref"]["id"], "gpt-6.1-sol")
+        # The fence stays until a recorded recovery decision.
+        self.serve()
+        with self.assertRaises(InvalidSnapshot):
+            step(self.store, snapshot["session_id"], self.openai_key,
+                 base_url=self.base, root=self.root)
+
+    def test_switch_back_is_a_new_swap_with_a_fresh_epoch(self):
+        snapshot = self.open_session()
+        self.route("/v1/messages/count_tokens", 200, b'{"input_tokens": 9}')
+        session_inference.swap_model(
+            self.store, snapshot["session_id"], "claude-haiku-5-5",
+            self.anthropic_key, base_url=self.base, root=self.root)
+        self.route("/v1/responses/input_tokens", 200, b'{"input_tokens": 9}')
+        record = session_inference.swap_model(
+            self.store, snapshot["session_id"], "gpt-6.1-sol",
+            self.openai_key, base_url=self.base, root=self.root)
+        self.assertEqual(record["status"], "completed")
+        committed = self.store.get(snapshot["session_id"])
+        validate_snapshot(committed)
+        self.assertEqual((committed["model_epoch"],
+                          committed["metadata"]["swap"]["from_epoch"]), (2, 1))
+        self.assertEqual(
+            committed["metadata"]["model_profile_ref"]["id"], "gpt-6.1-sol")
+
+    def test_interrupted_coordinator_resumes_its_own_swap(self):
+        snapshot = self.open_session()
+        # A crash after `preparing` leaves the slot held: the same swap_id
+        # resumes, a different one conflicts.
+        committed = self.store.get(snapshot["session_id"])
+        document = copy.deepcopy(committed)
+        document["state_version"] += 1
+        document["metadata"]["swap"] = {
+            "swap_id": "swap-crashed", "status": "preparing",
+            "from_epoch": 0, "to_epoch": 1,
+            "from_profile_ref": {"id": "gpt-6.1-sol", "version": 1},
+            "to_profile_ref": {"id": "claude-haiku-5-5", "version": 1},
+            "base_state_version": 1,
+            "projection_ref": None, "reason_code": None}
+        self.store.commit_swap(
+            document, expected_version=committed["state_version"],
+            expected_epoch=0, idempotency_key="plant-preparing")
+        with self.assertRaises(Conflict):  # a stranger cannot take the slot
+            session_inference.swap_model(
+                self.store, snapshot["session_id"], "claude-haiku-5-5",
+                self.anthropic_key, swap_id="swap-other",
+                base_url=self.base, root=self.root)
+        self.route("/v1/messages/count_tokens", 200, b'{"input_tokens": 9}')
+        record = session_inference.swap_model(
+            self.store, snapshot["session_id"], "claude-haiku-5-5",
+            self.anthropic_key, swap_id="swap-crashed",
+            base_url=self.base, root=self.root)
+        self.assertEqual(record["status"], "completed")
+        self.assertEqual(self.store.get(snapshot["session_id"])["model_epoch"], 1)
+
+    def test_swap_model_refuses_bad_targets(self):
+        snapshot = self.open_session()
+        with self.assertRaises(Conflict):
+            session_inference.swap_model(
+                self.store, snapshot["session_id"], "gpt-6.1-sol",
+                self.openai_key, base_url=self.base, root=self.root)
+        with self.assertRaises(NotFound):
+            session_inference.swap_model(
+                self.store, snapshot["session_id"], "mystery",
+                self.openai_key, base_url=self.base, root=self.root)
+        self.assertEqual(StubProvider.calls, [])
+
 
 class DriveTests(SessionTests):
     def text_turn(self):

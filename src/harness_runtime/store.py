@@ -989,6 +989,80 @@ class TaskStore:
         with self.database._transaction() as db:
             return self._approval_decisions(db, task_id)
 
+    def swap_model(self, task_id, to_profile, *, expected_epoch=None,
+                   credential=None, idempotency_key):
+        """Record a durable model-switch request on the bound session.
+
+        The session stays single-writer: the owning run consumes the
+        request at a turn boundary and commits the coordinator phases.
+        `expected_epoch` binds the caller's view — a stale guard conflicts.
+        `credential` names the target profile's credential; omitted means
+        the run's configured credential also serves the target.
+        """
+        if type(to_profile) is not str or not to_profile:
+            raise InvalidSnapshot("swap-model needs a target model profile")
+        if expected_epoch is not None:
+            _integer(expected_epoch, 0, 2**53 - 1, "Expected model epoch")
+        request = {"operation": "swap_model", "task_id": task_id,
+                   "to_profile": to_profile, "expected_epoch": expected_epoch,
+                   "credential": credential}
+        with self.database._transaction(write=True) as db:
+            digest, receipt = self._request(db, idempotency_key, request)
+            if receipt is not None:
+                return receipt
+            row = self._row(db, task_id)
+            if json.loads(row["config"]).get("fixture") != "agent" or row["session_id"] is None:
+                raise Conflict("Only a bound agent session can switch models")
+            session = self.database.get(row["session_id"])
+            swap = session["metadata"]["swap"]
+            if swap is not None and swap["status"] in (
+                    "requested", "draining", "preparing", "committed"):
+                raise Conflict("A model switch already holds the slot")
+            if expected_epoch is not None and expected_epoch != session["model_epoch"]:
+                raise Conflict("Model epoch changed")
+            if session["metadata"]["model_profile_ref"]["id"] == to_profile:
+                raise Conflict("The session already binds that model profile")
+            if self._pending_swap(db, task_id) is not None:
+                raise Conflict("A switch request is already pending")
+            swap_id = "swap-" + uuid.uuid4().hex
+            self._event(db, task_id, "model.swap",
+                        extra={"swap": {"id": swap_id, "to_profile": to_profile,
+                                        "expected_epoch": expected_epoch,
+                                        "credential": credential,
+                                        "from_epoch": session["model_epoch"]}})
+            snapshot = self._snapshot(self._row(db, task_id))
+            return self._receipt(db, idempotency_key, digest, snapshot)
+
+    def record_swap_outcome(self, task_id, owner, swap_id, swap_record, *,
+                            expected_generation=None):
+        """The owning run records a swap's terminal outcome as task evidence."""
+        with self.database._transaction(write=True) as db:
+            self._owned(db, task_id, owner, expected_generation=expected_generation)
+            self._event(db, task_id, "model.swap.settled",
+                        extra={"swap": dict(swap_record, of=swap_id)})
+
+    def pending_swap(self, task_id):
+        """The newest unconsumed model.swap request, or None."""
+        with self.database._transaction() as db:
+            return self._pending_swap(db, task_id)
+
+    @staticmethod
+    def _pending_swap(db, task_id):
+        request = None
+        for (body,) in db.execute(
+                "SELECT body FROM runtime_events WHERE task_id = ? ORDER BY sequence",
+                (task_id,)):
+            event = json.loads(body)
+            swap = event["payload"].get("swap")
+            if type(swap) is not dict:
+                continue
+            if event["type"] == "model.swap":
+                request = swap
+            elif (event["type"] == "model.swap.settled" and request is not None
+                  and swap.get("of") == request["id"]):
+                request = None
+        return request
+
     @staticmethod
     def _approval_decisions(db, task_id):
         decisions = {}

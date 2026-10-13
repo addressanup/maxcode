@@ -226,9 +226,25 @@ class SessionStore:
         """Commit an ordinary runtime mutation, excluding model/resource rebinding."""
         _counter(expected_version, "Expected state version")
         _counter(expected_epoch, "Expected model epoch")
-        return self._save(snapshot, artifacts, idempotency_key, expected_version, expected_epoch)
+        return self._save(snapshot, artifacts, idempotency_key,
+                          expected_version, expected_epoch)
 
-    def _save(self, snapshot, artifacts, key, expected_version, expected_epoch):
+    def commit_swap(self, snapshot, *, expected_version, expected_epoch,
+                    idempotency_key, artifacts=()):
+        """Commit a swap-coordinator mutation: epoch/profile rebinds allowed.
+
+        Same compare-and-set fences as commit; the caller is the switch
+        coordinator implementing the durable handover, so the transition
+        validator permits model-epoch, profile and swap changes. Nothing
+        else about the transition rules relaxes.
+        """
+        _counter(expected_version, "Expected state version")
+        _counter(expected_epoch, "Expected model epoch")
+        return self._save(snapshot, artifacts, idempotency_key,
+                          expected_version, expected_epoch, coordinator=True)
+
+    def _save(self, snapshot, artifacts, key, expected_version, expected_epoch,
+              *, coordinator=False):
         document = validate_snapshot(snapshot)
         if document["schema_version"] == 2:
             raise Conflict("Diagnostic checkpoints are written only through task control")
@@ -286,7 +302,7 @@ class SessionStore:
                         raise Conflict("State version changed; reload before committing")
                     if previous["model_epoch"] != expected_epoch:
                         raise Conflict("Model epoch changed; obsolete writer rejected")
-                    validate_transition(previous, document)
+                    validate_transition(previous, document, coordinator=coordinator)
                     kind = "session.updated"
 
                 for artifact in bundle:

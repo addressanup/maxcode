@@ -19,6 +19,7 @@
         "deny",
         "revoke",
         "resume",
+        "swap-model",
         "doctor",
         null,
         "diff",
@@ -1295,6 +1296,9 @@
                   "type": "string"
                 }
               }
+            },
+            "swap": {
+              "type": "object"
             },
             "resume": {
               "type": "object",

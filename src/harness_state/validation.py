@@ -227,8 +227,14 @@ OPERATION_TRANSITIONS = {
 }
 
 
-def validate_transition(previous, current):
-    """Validate trusted runtime writes; policy decisions happen before this API."""
+def validate_transition(previous, current, *, coordinator=False):
+    """Validate trusted runtime writes; policy decisions happen before this API.
+
+    `coordinator` marks the switch coordinator's writes: model epoch,
+    profile and swap fields may change under its handover protocol.
+    Every other rule — identity, append-only conversation, operation
+    lifecycle — applies unchanged.
+    """
     for key in ("session_id", "task_id", "run_id"):
         if previous[key] != current[key]:
             raise InvalidSnapshot("A session cannot change " + key)
@@ -244,7 +250,8 @@ def validate_transition(previous, current):
         return
     if (previous["model_epoch"] != current["model_epoch"] or
             old["model_profile_ref"] != new["model_profile_ref"] or old["swap"] != new["swap"]):
-        raise InvalidSnapshot("Model binding changes require a swap coordinator; not implemented")
+        if not coordinator:
+            raise InvalidSnapshot("Model binding changes require a swap coordinator")
     if previous["instructions"] != current["instructions"]:
         raise InvalidSnapshot("Protected instruction changes require a configuration boundary; not implemented")
     before, after = previous["conversation"], current["conversation"]

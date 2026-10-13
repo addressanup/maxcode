@@ -132,6 +132,30 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
                 return store.finish_inference(task_id, owner, "finished",
                                               "time_limit",
                                               expected_generation=generation)
+            swap = store.pending_swap(task_id)
+            if swap is not None:
+                # The coordinator only runs at this turn boundary; its own
+                # commits fence the session while the phases execute.
+                target_credential = swap.get("credential") or config["credential"]
+                try:
+                    outcome = session_inference.swap_model(
+                        session_store, session_id, swap["to_profile"],
+                        target_credential, swap_id=swap["id"],
+                        cancelled=cancelled, base_url=base_url,
+                        root=credential_root)
+                except Exception as exc:
+                    # The session may already be fenced by a partial
+                    # coordinator run; the settled event closes the task's
+                    # request loop either way.
+                    outcome = {"status": "blocked", "reason_code": "coordinator_failed",
+                               "detail": str(exc), "from_epoch": swap["from_epoch"],
+                               "to_profile_ref": {"id": swap["to_profile"],
+                                                  "version": 1}}
+                store.record_swap_outcome(task_id, owner, swap["id"], outcome,
+                                          expected_generation=generation)
+                if outcome["status"] == "completed":
+                    # Later turns bill the target profile's credential.
+                    config = dict(config, credential=target_credential)
             outcome = session_inference.drive(
                 session_store, session_id, config["credential"],
                 max_steps=config["max_steps"], base_url=base_url,

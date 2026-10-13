@@ -47,14 +47,20 @@ def _text(store, session_id, ref):
     return store.get_artifact(session_id, ref).decode("utf-8")
 
 
-def _project(snapshot, store):
-    """Rebuild the canonical invocation from the snapshot's own records."""
+def _project(snapshot, store, target_provider=None):
+    """Rebuild the canonical invocation from the snapshot's own records.
+
+    `target_provider` marks a switch projection: opaque continuations the
+    source provider alone understands (`source_profile_only`) are omitted
+    from the request — the canonical records keep them, only the target's
+    wire shape drops them.
+    """
     session_id = snapshot["session_id"]
     instructions = "\n\n".join(
         _text(store, session_id, entry["content_ref"])
         for entry in snapshot["instructions"])
     items = []
-    extensions = {e["content_ref"]["id"]: e["content_ref"]
+    extensions = {e["content_ref"]["id"]: e
                   for e in snapshot["metadata"]["provider_extensions"]}
     for message in snapshot["conversation"]["messages"]:
         role = message["role"]
@@ -70,11 +76,17 @@ def _project(snapshot, store):
         content = []
         for block in document["blocks"]:
             if block.get("type") == "opaque":
-                ref = extensions.get(block["artifact_id"])
-                if ref is None:
+                extension = extensions.get(block["artifact_id"])
+                if extension is None:
                     raise InvalidSnapshot("An opaque block names no provider extension")
+                if (target_provider is not None
+                        and block["provider"] != target_provider
+                        and extension.get("portability")
+                        == "source_profile_only"):
+                    continue  # a provider-native continuation cannot cross
                 content.append({"type": "opaque", "provider": block["provider"],
-                                "blob": json.loads(store.get_artifact(session_id, ref))})
+                                "blob": json.loads(store.get_artifact(
+                                    session_id, extension["content_ref"]))})
             else:
                 content.append(block)
         items.append({"role": "assistant", "content": content})
@@ -186,6 +198,145 @@ def _operation_id(sequence, call_id):
         ("%d:%s" % (sequence, call_id)).encode("utf-8")).hexdigest()[:16]
 
 
+# Swap statuses holding the session's switch slot; a terminal swap also
+# fences inference until a recorded recovery decision clears it.
+SWAP_HOLDING = {"requested", "draining", "preparing", "committed"}
+
+
+def _fence_swap(snapshot):
+    swap = snapshot["metadata"]["swap"]
+    if swap is not None and swap["status"] != "completed":
+        raise InvalidSnapshot(
+            "A model switch (%s) holds the inference fence" % swap["status"])
+
+
+PROJECTION_MEDIA = "application/vnd.maxcode.swap-projection+json"
+
+
+def _commit_swap(store, snapshot, swap, *, rebind=False, artifacts=()):
+    """One coordinator commit: the swap record, and on `rebind` the epoch."""
+    document = dict(snapshot)
+    document["state_version"] = snapshot["state_version"] + 1
+    metadata = dict(snapshot["metadata"])
+    metadata["swap"] = swap
+    if rebind:
+        document["model_epoch"] = swap["to_epoch"]
+        metadata["model_profile_ref"] = dict(swap["to_profile_ref"])
+    document["metadata"] = metadata
+    receipt = store.commit_swap(
+        document, expected_version=snapshot["state_version"],
+        expected_epoch=snapshot["model_epoch"],
+        idempotency_key="swap-%s-%s" % (swap["swap_id"], swap["status"]),
+        artifacts=artifacts)
+    return receipt.snapshot
+
+
+def swap_model(store, session_id, to_model_id, credential_id, *,
+               swap_id=None, cancelled=None, base_url=None, root=None):
+    """The switch coordinator: slot → fence → prepare → atomic rebind.
+
+    Runs at a safe boundary between turns. `preparing` installs the
+    inference fence with the source binding intact; the target profile's
+    own counting endpoint validates the projected request; the epoch and
+    profile then rebind in one compare-and-set — a stale outgoing-model
+    writer cannot commit after it. The committed request is preserved as
+    the swap's projection artifact. Terminal outcomes keep the fence
+    recorded: blocked/aborted hold the source binding, failed_after_commit
+    holds the target. Returns the terminal swap record.
+    """
+    from .providers import count_tokens
+    from .credentials import describe
+    target = model_profile(to_model_id)
+    snapshot = store.get(session_id)
+    metadata = snapshot["metadata"]
+    if metadata["model_profile_ref"]["id"] == to_model_id:
+        raise Conflict("The session already binds that model profile")
+    swap = metadata["swap"]
+    resuming = (swap is not None and swap_id is not None
+                and swap["swap_id"] == swap_id
+                and swap["to_profile_ref"]["id"] == to_model_id
+                and swap["status"] in ("preparing", "committed"))
+    if swap is not None and swap["status"] in SWAP_HOLDING and not resuming:
+        raise Conflict("A model switch already holds the slot")
+    if resuming:
+        # A coordinator that died mid-protocol resumes its own swap:
+        # `preparing` reruns the checks, `committed` only releases.
+        base = {key: swap[key] for key in (
+            "swap_id", "from_epoch", "to_epoch", "from_profile_ref",
+            "to_profile_ref", "base_state_version", "projection_ref",
+            "reason_code")}
+        if swap["status"] == "committed":
+            settled = dict(base, projection_ref=swap["projection_ref"])
+            try:
+                snapshot = _commit_swap(store, snapshot,
+                                        dict(settled, status="completed"))
+            except Exception:
+                snapshot = _commit_swap(
+                    store, snapshot,
+                    dict(settled, status="failed_after_commit",
+                         reason_code="reentry_commit_failed"))
+            return snapshot["metadata"]["swap"]
+    else:
+        if swap_id is None:
+            swap_id = "swap-" + uuid.uuid4().hex
+        base = {"swap_id": swap_id,
+                "from_epoch": snapshot["model_epoch"],
+                "to_epoch": snapshot["model_epoch"] + 1,
+                "from_profile_ref": dict(metadata["model_profile_ref"]),
+                "to_profile_ref": {"id": to_model_id, "version": 1},
+                "base_state_version": snapshot["state_version"],
+                "projection_ref": None, "reason_code": None}
+        snapshot = _commit_swap(store, snapshot,
+                                dict(base, status="preparing"))
+    if cancelled is not None and cancelled():
+        snapshot = _commit_swap(
+            store, snapshot, dict(base, status="aborted",
+                                  reason_code="cancelled"))
+        return snapshot["metadata"]["swap"]
+    source = model_profile(metadata["model_profile_ref"]["id"])
+    try:
+        # A cross-provider target gets the model-independent projection:
+        # source-only continuations stay in canonical records but leave
+        # the request.
+        invocation = _project(
+            snapshot, store,
+            target_provider=(target["provider"]
+                             if target["provider"] != source["provider"]
+                             else None))
+        counted = count_tokens(to_model_id, invocation, credential_id,
+                               mode=describe(credential_id, root=root)["mode"],
+                               base_url=base_url, root=root)
+        if counted > target["usable_window_tokens"]:
+            raise ProviderError(
+                "the projected request needs %d tokens; %s admits %d"
+                % (counted, to_model_id, target["usable_window_tokens"]),
+                reason="context_window")
+    except ProviderError as exc:
+        snapshot = _commit_swap(
+            store, snapshot, dict(base, status="blocked",
+                                  reason_code=exc.reason))
+        return snapshot["metadata"]["swap"]
+    except InvalidSnapshot:
+        snapshot = _commit_swap(
+            store, snapshot, dict(base, status="blocked",
+                                  reason_code="invalid_projection"))
+        return snapshot["metadata"]["swap"]
+    projection = _artifact("artifact-swap-projection-%d" % base["to_epoch"],
+                           PROJECTION_MEDIA, invocation)
+    settled = dict(base, projection_ref=projection.reference)
+    snapshot = _commit_swap(store, snapshot,
+                            dict(settled, status="committed"),
+                            rebind=True, artifacts=(projection,))
+    try:
+        snapshot = _commit_swap(store, snapshot,
+                                dict(settled, status="completed"))
+    except Exception:
+        snapshot = _commit_swap(
+            store, snapshot, dict(settled, status="failed_after_commit",
+                                  reason_code="reentry_commit_failed"))
+    return snapshot["metadata"]["swap"]
+
+
 def step(store, session_id, credential_id, *, base_url=None, root=None):
     """One admitted model turn: project → count → dispatch → commit.
 
@@ -196,9 +347,13 @@ def step(store, session_id, credential_id, *, base_url=None, root=None):
     snapshot = store.get(session_id)
     if snapshot["schema_version"] != 1:
         raise InvalidSnapshot("Only canonical sessions accept inference steps")
+    _fence_swap(snapshot)
     model_id = snapshot["metadata"]["model_profile_ref"]["id"]
-    model_profile(model_id)
-    invocation = _project(snapshot, store)
+    provider = model_profile(model_id)["provider"]
+    # Provider-native continuations stay recorded but never reach a wire
+    # their provider did not author — a swapped session drops the source
+    # model's opaque blocks from every later request.
+    invocation = _project(snapshot, store, target_provider=provider)
     record = admit(model_id, credential_id, invocation,
                    model_epoch=snapshot["model_epoch"], base_url=base_url, root=root)
 

@@ -59,6 +59,23 @@ under the state-version and model-epoch compare-and-set.
   `proposed → failed` with the denial blob (`outcome: denied`, optional
   repetition notice block) as result and tool message. Denials are
   observations, not silences.
+- `swap_model(store, session_id, to_model_id, credential_id, swap_id=…)`
+  is the switch coordinator. `preparing` installs the inference fence
+  with the source binding intact; the target profile's own counting
+  endpoint validates the projected request; `committed` rebinds profile
+  and epoch in one compare-and-set, with the validated request preserved
+  as the swap's `projection_ref` artifact; `completed` releases the slot.
+  `blocked`/`aborted` keep the source binding, `failed_after_commit`
+  keeps the target — every terminal outcome releases the slot and keeps
+  its fence until a recorded recovery action exists.
+- Switch projection is provider-aware: a cross-provider target receives
+  the request without `source_profile_only` continuations (the canonical
+  records keep them — only the wire shape drops them), and `step` applies
+  the same rule for every later turn under the new binding. Same-provider
+  switches keep continuations verbatim.
+- `commit_swap` on the session store is the only write path allowed to
+  change `model_epoch`, `model_profile_ref` or `metadata.swap`; ordinary
+  commits still refuse model-binding changes.
 
 ## Verified
 
@@ -74,6 +91,13 @@ under the state-version and model-epoch compare-and-set.
   unchanged and resume replays committed state; the step limit fires on
   committed invocation count; `record_tool_result` refuses a second
   result on a terminal operation and lets the next turn continue.
+- `swap_model` verified: an OpenAI→Anthropic switch rebinds epoch and
+  profile in one commit, preserves the validated request as
+  `projection_ref`, drives a real turn under the new epoch, and a stale
+  writer holding the old epoch is refused; a target window too small for
+  the projection ends `blocked` with the source binding intact and the
+  fence holding; a switch-back is a new swap advancing one more epoch;
+  same-profile and unknown targets conflict before any network call.
 - No secret material appears in snapshots, artifacts or events.
 
 ## Honest limits
@@ -88,4 +112,10 @@ under the state-version and model-epoch compare-and-set.
 - A raced step may dispatch twice before its commit is refused — the
   single-writer run loop will serialize this; the record keeps honesty
   (two billed calls produce at most one committed turn).
-- Model switching (`swap`) is schema-checked but unimplemented.
+- Model switching now runs the coordinator above — `requested` and
+  `draining` phases are elided (the run consumes requests only at a turn
+  boundary where nothing is in flight). The interrupted-coordinator and
+  fenced-terminal recovery paths are fail-closed but not yet replayable:
+  a swap stuck in a holding phase, or a terminal fence, needs a recorded
+  recovery action that does not exist yet. `agent-runs.md` covers the
+  task-facing request path.
