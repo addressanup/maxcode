@@ -8,7 +8,10 @@ settles cancelled even mid-pause.
 """
 
 import json
+import shutil
+import tempfile
 import time
+from pathlib import Path
 
 from . import agent_gate, session_inference
 
@@ -113,75 +116,83 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
                      if max_seconds is not None else None)
     paused = 0
     mirrored: set = set()
+    # The process registry is attempt-owned: children live no longer than
+    # the attempt that spawned them, and every exit path reaps them.
+    process_dir = Path(tempfile.mkdtemp(prefix="maxcode-processes-"))
+    processes = {"dir": process_dir, "by_handle": {}}
 
     def cancelled():
         return _cancelled(store, task_id, stopping)
 
-    while True:
-        if cancelled():
-            return store.finish(task_id, owner, None, expected_generation=generation)
-        if time_deadline is not None and time.monotonic() >= time_deadline:
-            return store.finish_inference(task_id, owner, "finished",
-                                          "time_limit",
-                                          expected_generation=generation)
-        outcome = session_inference.drive(
-            session_store, session_id, config["credential"],
-            max_steps=config["max_steps"], base_url=base_url,
-            root=credential_root)
-        try:
-            _mirror_output(store, session_store, task_id, session_id, owner,
-                           generation, mirrored)
-        except Exception:
-            pass  # Output mirroring never blocks or fails a run's verdict.
-        name = outcome["outcome"]
-        if name == "paused":
-            paused += 1
-            if outcome["reason_code"] == "usage_limit" and paused <= pause_retries:
-                _wait(pause_seconds, cancelled)
-                continue
-            return store.finish_inference(task_id, owner, "failed",
-                                          outcome["reason_code"],
-                                          expected_generation=generation)
-        paused = 0
-        if name == "failed":
-            return store.finish_inference(task_id, owner, "failed",
-                                          outcome["reason_code"],
-                                          expected_generation=generation)
-        if name == "awaiting_dispatch":
-            deadline = time.monotonic() + approval_wait
-            while True:
-                gated = agent_gate.gate_and_dispatch(
-                    session_store, session_id, run_id=record["run_id"],
-                    decisions=lambda: store.approval_decisions(task_id),
-                    cancelled=cancelled)
-                if gated["cancelled"]:
-                    return store.finish(task_id, owner, None,
-                                        expected_generation=generation)
-                if gated["stopped"]:
-                    return store.finish_inference(task_id, owner, "failed",
-                                                  gated["stopped"],
-                                                  expected_generation=generation)
-                if not gated["pending_approval"]:
-                    break
-                wanted = ["approval-" + op_id for op_id in gated["pending_approval"]]
-                wait_left = deadline - time.monotonic()
-                if time_deadline is not None:
-                    wait_left = min(wait_left, time_deadline - time.monotonic())
-                decisions = _await_decisions(
-                    store, task_id, wanted, max(0.0, wait_left),
-                    cancelled, poll=approval_poll)
-                if decisions is None:
-                    if cancelled():
-                        break  # the top-of-loop check settles it cancelled
-                    if (time_deadline is not None
-                            and time.monotonic() >= time_deadline):
+    try:
+        while True:
+            if cancelled():
+                return store.finish(task_id, owner, None, expected_generation=generation)
+            if time_deadline is not None and time.monotonic() >= time_deadline:
+                return store.finish_inference(task_id, owner, "finished",
+                                              "time_limit",
+                                              expected_generation=generation)
+            outcome = session_inference.drive(
+                session_store, session_id, config["credential"],
+                max_steps=config["max_steps"], base_url=base_url,
+                root=credential_root)
+            try:
+                _mirror_output(store, session_store, task_id, session_id, owner,
+                               generation, mirrored)
+            except Exception:
+                pass  # Output mirroring never blocks or fails a run's verdict.
+            name = outcome["outcome"]
+            if name == "paused":
+                paused += 1
+                if outcome["reason_code"] == "usage_limit" and paused <= pause_retries:
+                    _wait(pause_seconds, cancelled)
+                    continue
+                return store.finish_inference(task_id, owner, "failed",
+                                              outcome["reason_code"],
+                                              expected_generation=generation)
+            paused = 0
+            if name == "failed":
+                return store.finish_inference(task_id, owner, "failed",
+                                              outcome["reason_code"],
+                                              expected_generation=generation)
+            if name == "awaiting_dispatch":
+                deadline = time.monotonic() + approval_wait
+                while True:
+                    gated = agent_gate.gate_and_dispatch(
+                        session_store, session_id, run_id=record["run_id"],
+                        decisions=lambda: store.approval_decisions(task_id),
+                        cancelled=cancelled, processes=processes)
+                    if gated["cancelled"]:
+                        return store.finish(task_id, owner, None,
+                                            expected_generation=generation)
+                    if gated["stopped"]:
+                        return store.finish_inference(task_id, owner, "failed",
+                                                      gated["stopped"],
+                                                      expected_generation=generation)
+                    if not gated["pending_approval"]:
+                        break
+                    wanted = ["approval-" + op_id for op_id in gated["pending_approval"]]
+                    wait_left = deadline - time.monotonic()
+                    if time_deadline is not None:
+                        wait_left = min(wait_left, time_deadline - time.monotonic())
+                    decisions = _await_decisions(
+                        store, task_id, wanted, max(0.0, wait_left),
+                        cancelled, poll=approval_poll)
+                    if decisions is None:
+                        if cancelled():
+                            break  # the top-of-loop check settles it cancelled
+                        if (time_deadline is not None
+                                and time.monotonic() >= time_deadline):
+                            return store.finish_inference(
+                                task_id, owner, "finished", "time_limit",
+                                expected_generation=generation)
                         return store.finish_inference(
-                            task_id, owner, "finished", "time_limit",
+                            task_id, owner, "finished", "awaiting_approval",
                             expected_generation=generation)
-                    return store.finish_inference(
-                        task_id, owner, "finished", "awaiting_approval",
-                        expected_generation=generation)
-            continue
-        return store.finish_inference(task_id, owner, "finished",
-                                      outcome.get("reason_code") or "inference_completed",
-                                      expected_generation=generation)
+                continue
+            return store.finish_inference(task_id, owner, "finished",
+                                          outcome.get("reason_code") or "inference_completed",
+                                          expected_generation=generation)
+    finally:
+        agent_gate.reap_processes(processes)
+        shutil.rmtree(process_dir, ignore_errors=True)

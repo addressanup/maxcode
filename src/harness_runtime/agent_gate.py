@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -25,7 +26,7 @@ from . import sandbox, session_inference
 # The tools this gate can execute today. Declaring other tools is legal;
 # proposals for them are denied honestly.
 EXECUTABLE = {"read_file", "write_file", "edit_file", "run_command",
-              "list_files"}
+              "list_files", "start_process", "poll_process", "stop_process"}
 READ_CAP = 65536
 WRITE_CAP = 65536
 COMMAND_CAP = 65536
@@ -298,6 +299,44 @@ def _edit_file(store, snapshot, operation, policy, byte_budget=None):
     return "ok", "edited %s (%d → %d bytes)" % (path, len(data), len(encoded)), len(encoded)
 
 
+def _command_setup(store, snapshot, operation, policy, tool):
+    """Shared fail-closed prologue for argv tools.
+
+    Returns ("deny"/"error", reason) or ("ok", argv, cwd). argv must
+    start with a declared allowed_commands prefix and run inside the
+    declared command_root — no shell, ever.
+    """
+    allowed = policy.get("allowed_commands")
+    if not allowed:
+        return "deny", "%s needs a declared allowed_commands list" % tool
+    arguments = json.loads(store.get_artifact(
+        snapshot["session_id"], operation["arguments_ref"]))
+    argv = arguments.get("argv")
+    if (type(argv) is not list or not argv or len(argv) > 64
+            or any(type(part) is not str or not part for part in argv)):
+        return "deny", "%s needs a nonempty argv string list" % tool
+    if not any(argv[:len(prefix)] == list(prefix) for prefix in allowed):
+        return "deny", "command is outside allowed_commands"
+    root = policy.get("command_root")
+    if root is None:
+        return "deny", "%s needs a declared command_root" % tool
+    cwd = Path(root).resolve()
+    if not cwd.is_dir():
+        return "error", "the command_root directory does not exist"
+    return "ok", argv, cwd
+
+
+def _sandbox_command(store, policy, run_tmp, argv):
+    """Wrap argv in the OS sandbox or return a denial reason."""
+    writable = ([Path(policy["write_root"]).resolve()]
+                if policy.get("write_root") else [])
+    sandbox_policy = sandbox.policy_for(writable, run_tmp, store.path.parent)
+    sandbox_policy = replace(sandbox_policy,
+                             network=bool(policy.get("network")))
+    return sandbox.wrap(argv, sandbox_policy,
+                        {"PATH": os.defpath, "LANG": "C.UTF-8"})
+
+
 def _run_command(store, snapshot, operation, policy, byte_budget=None):
     """Resolve the run_command proposal inside the OS sandbox.
 
@@ -308,35 +347,16 @@ def _run_command(store, snapshot, operation, policy, byte_budget=None):
     pinned policy says so. Output is captured bounded; a timeout kills
     the wrapped session.
     """
-    allowed = policy.get("allowed_commands")
-    if not allowed:
-        return "deny", "run_command needs a declared allowed_commands list", 0
-    arguments = json.loads(store.get_artifact(
-        snapshot["session_id"], operation["arguments_ref"]))
-    argv = arguments.get("argv")
-    if (type(argv) is not list or not argv or len(argv) > 64
-            or any(type(part) is not str or not part for part in argv)):
-        return "deny", "run_command needs a nonempty argv string list", 0
-    if not any(argv[:len(prefix)] == list(prefix) for prefix in allowed):
-        return "deny", "command is outside allowed_commands", 0
-    root = policy.get("command_root")
-    if root is None:
-        return "deny", "run_command needs a declared command_root", 0
-    cwd = Path(root).resolve()
-    if not cwd.is_dir():
-        return "error", "the command_root directory does not exist", 0
+    setup = _command_setup(store, snapshot, operation, policy, "run_command")
+    if setup[0] != "ok":
+        return setup[0], setup[1], 0
+    _, argv, cwd = setup
     timeout = policy.get("command_timeout_seconds", 30)
     run_tmp = Path(tempfile.mkdtemp(prefix="maxcode-command-"))
     try:
-        writable = ([Path(policy["write_root"]).resolve()]
-                    if policy.get("write_root") else [])
         try:
-            sandbox_policy = sandbox.policy_for(writable, run_tmp, store.path.parent)
-            sandbox_policy = replace(sandbox_policy,
-                                     network=bool(policy.get("network")))
-            command, environment = sandbox.wrap(
-                argv, sandbox_policy,
-                {"PATH": os.defpath, "LANG": "C.UTF-8"})
+            command, environment = _sandbox_command(
+                store, policy, run_tmp, argv)
         except (sandbox.SandboxUnavailable, RuntimeError) as exc:
             return "deny", "no working sandbox for this command: %s" % exc, 0
         try:
@@ -355,6 +375,135 @@ def _run_command(store, snapshot, operation, policy, byte_budget=None):
                 output, len(data))
     finally:
         shutil.rmtree(run_tmp, ignore_errors=True)
+
+
+def _kill_entry(entry):
+    """SIGTERM, then SIGKILL after a short grace, then reap."""
+    proc = entry["popen"]
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=2)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def reap_processes(processes):
+    """Kill and reap every live child — the driver's exit duty."""
+    for entry in processes["by_handle"].values():
+        _kill_entry(entry)
+    processes["by_handle"].clear()
+
+
+def _process_entry(processes, arguments):
+    handle = arguments.get("handle")
+    if handle is None:
+        live = list(processes["by_handle"].items())
+        if len(live) != 1:
+            return None, ("error" if live else "deny"), (
+                "handle required — %d live processes" % len(live)
+                if live else "no live processes")
+        return live[0][1], None, None
+    if type(handle) is not str or not handle:
+        return None, "deny", "needs a process handle string"
+    entry = processes["by_handle"].get(handle)
+    if entry is None:
+        return None, "error", ("no live process %s — it exited, was "
+                               "stopped, or the attempt that owned it "
+                               "ended" % handle)
+    return entry, None, None
+
+
+def _read_output(entry):
+    """Unread bytes since the last poll, capped; the file is append-only."""
+    try:
+        data = entry["file"].read_bytes()[entry["offset"]:]
+    except OSError:
+        return ""
+    entry["offset"] += len(data)
+    text = data[:COMMAND_CAP].decode("utf-8", errors="replace")
+    if len(data) > COMMAND_CAP:
+        text += "\n[truncated %d bytes]" % (len(data) - COMMAND_CAP)
+    return text
+
+
+def _start_process(store, snapshot, operation, policy, processes):
+    """Spawn a sandboxed child that outlives its own operation.
+
+    The registry belongs to the run attempt: the driver kills whatever
+    remains on any exit, a lost attempt takes its children honestly,
+    and command_timeout_seconds caps each child's lifetime so nothing
+    runs forever.
+    """
+    setup = _command_setup(store, snapshot, operation, policy, "start_process")
+    if setup[0] != "ok":
+        return setup[0], setup[1], 0
+    _, argv, cwd = setup
+    handle = "proc-" + operation["operation_id"]
+    lifetime = policy.get("command_timeout_seconds", 300)
+    output_path = processes["dir"] / (handle + ".log")
+    try:
+        command, environment = _sandbox_command(
+            store, policy, processes["dir"], argv)
+    except (sandbox.SandboxUnavailable, RuntimeError) as exc:
+        return "deny", "no working sandbox for this process: %s" % exc, 0
+    try:
+        stream = output_path.open("wb")
+        popen = subprocess.Popen(command, cwd=str(cwd), env=environment,
+                                 stdin=subprocess.DEVNULL, stdout=stream,
+                                 stderr=subprocess.STDOUT)
+        stream.close()
+    except OSError as exc:
+        return "error", "process launch failed: %s" % exc, 0
+    processes["by_handle"][handle] = {
+        "popen": popen, "file": output_path, "offset": 0, "handle": handle,
+        "argv": list(argv), "deadline": time.monotonic() + lifetime}
+    return ("ok", "started %s (pid %d, lifetime %ds)"
+            % (handle, popen.pid, lifetime), 0)
+
+
+def _poll_process(store, snapshot, operation, policy, processes):
+    arguments = json.loads(store.get_artifact(
+        snapshot["session_id"], operation["arguments_ref"]))
+    entry, kind, reason = _process_entry(processes, arguments)
+    if entry is None:
+        return kind, reason, 0
+    code = entry["popen"].poll()
+    stopped = ""
+    if code is None and time.monotonic() >= entry["deadline"]:
+        _kill_entry(entry)
+        code = entry["popen"].poll()
+        stopped = "lifetime exceeded; killed\n"
+    output = _read_output(entry)
+    if code is None:
+        return "ok", "running (pid %d)\n%s" % (
+            entry["popen"].pid, output or "(no new output)"), 0
+    return ("ok" if code == 0 else "error",
+            "%sexit %d\n%s" % (stopped, code, output or "(no output)"), 0)
+
+
+def _stop_process(store, snapshot, operation, policy, processes):
+    arguments = json.loads(store.get_artifact(
+        snapshot["session_id"], operation["arguments_ref"]))
+    entry, kind, reason = _process_entry(processes, arguments)
+    if entry is None:
+        return kind, reason, 0
+    if entry["popen"].poll() is None:
+        _kill_entry(entry)
+    code = entry["popen"].poll()
+    output = _read_output(entry)
+    return "ok", "stopped %s (exit %s)\n%s" % (
+        entry["handle"], code, output or "(no output)"), 0
+
+
+_PROCESS_TOOLS = {"start_process": _start_process,
+                  "poll_process": _poll_process,
+                  "stop_process": _stop_process}
 
 
 # Names and suffixes file tools never touch, wherever a root points: common
@@ -468,7 +617,7 @@ def _authorize(store, snapshot, operation):
 
 
 def _resolve(store, snapshot, operation, declared, requires_approval, policy,
-             budget, *, approved=False):
+             budget, *, approved=False, processes=None):
     """Decide one proposal before any commit.
 
     Returns ("awaiting",), ("denied", reason), or ("dispatched", succeeded,
@@ -489,11 +638,17 @@ def _resolve(store, snapshot, operation, declared, requires_approval, policy,
         return "awaiting",
     remainder = (_remainder(store, snapshot, budget, name)
                  if name in _BYTE_BUDGETS else None)
-    execute = {"read_file": _read_file, "write_file": _write_file,
-               "edit_file": _edit_file, "run_command": _run_command,
-               "list_files": _list_files}[name]
-    status, text, nbytes = execute(store, snapshot, operation, policy,
-                                   byte_budget=remainder)
+    if name in _PROCESS_TOOLS:
+        if processes is None:
+            return "denied", "process tools need a run-owned registry"
+        status, text, nbytes = _PROCESS_TOOLS[name](
+            store, snapshot, operation, policy, processes)
+    else:
+        execute = {"read_file": _read_file, "write_file": _write_file,
+                   "edit_file": _edit_file, "run_command": _run_command,
+                   "list_files": _list_files}[name]
+        status, text, nbytes = execute(store, snapshot, operation, policy,
+                                       byte_budget=remainder)
     if status == "deny":
         return "denied", text
     return "dispatched", status == "ok", text, nbytes
@@ -521,7 +676,8 @@ def _expired(policy, source, now):
 
 def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
                       cancelled=None, notice_after=NOTICE_AFTER,
-                      stop_after_failures=STOP_AFTER_FAILURES, now=None):
+                      stop_after_failures=STOP_AFTER_FAILURES, now=None,
+                      processes=None):
     """Decide every proposed operation and execute the authorized ones.
 
     `decisions` maps approval_id → {"decision", "reason"} or is a callable
@@ -568,7 +724,8 @@ def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
         call_id = _call_id(store, snapshot, operation["operation_id"])
         if source is None:
             resolved = _resolve(store, snapshot, operation, declared_names,
-                                requires_approval, policy, budget)
+                                requires_approval, policy, budget,
+                                processes=processes)
         elif source["decision"] in ("denied", "revoked"):
             label = "approval denied" if source["decision"] == "denied" else "approval revoked"
             reason = source.get("reason")
@@ -586,7 +743,8 @@ def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
                 # Resolve before authorizing so a refusal never orphans an
                 # authorized op; the grant decision already predates the read.
                 resolved = _resolve(store, snapshot, operation, declared_names,
-                                    requires_approval, policy, budget, approved=True)
+                                    requires_approval, policy, budget,
+                                    approved=True, processes=processes)
                 if resolved[0] == "dispatched":
                     snapshot = _authorize(store, snapshot, operation)
         decision_kind, *detail = resolved

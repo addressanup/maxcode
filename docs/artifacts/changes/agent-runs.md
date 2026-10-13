@@ -115,7 +115,18 @@ fixture broker.
     resolves before any authorization commit, so a denied operation is
     never left authorized. A spent token budget stops the drive loop
     before the next billed call as `finished` `token_limit`.
-  - Five executors exist. `read_file` reads UTF-8 inside the declared
+  - Five file tools and three process tools exist. `start_process`
+    spawns a sandboxed child under the same `allowed_commands`/
+    `command_root` rules as `run_command` and returns a `proc-…`
+    handle; `poll_process` reports running/exit plus new output
+    (64 KiB-capped, offset-tracked); `stop_process` sends SIGTERM then
+    SIGKILL. The registry is attempt-owned: the driver kills every live
+    child on any exit path, `command_timeout_seconds` caps each
+    child's lifetime, and a poll or stop on a dead handle is a recorded
+    error — children never outlive their attempt, and an interrupted
+    attempt's children die with it (a resumed run must restart its
+    processes; the record says so). `handle` is optional when exactly
+    one process is live. `read_file` reads UTF-8 inside the declared
     `read_root` (≤ 64 KiB); `list_files` returns a sorted recursive
     listing inside the same root (directories marked with a trailing
     slash, capped at 1024 entries, sensitive entries filtered out

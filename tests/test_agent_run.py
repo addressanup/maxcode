@@ -1075,6 +1075,65 @@ class AgentRunTests(ProviderTestCase):
             self.assertEqual(result["outcome"], "denied", expect)
             self.assertIn(expect, result["blocks"][-1]["text"], expect)
 
+    def test_process_tools_run_a_bounded_child_inside_the_sandbox(self):
+        from harness_runtime import sandbox
+        if not sandbox.capability()["available"]:
+            self.skipTest("no sandbox backend on this host")
+        process_tools = [
+            {"name": "start_process", "description": "Start a process",
+             "parameters": {"type": "object",
+                            "properties": {"argv": {"type": "array"}},
+                            "required": ["argv"]}},
+            {"name": "poll_process", "description": "Read process output",
+             "parameters": {"type": "object",
+                            "properties": {"handle": {"type": "string"}},
+                            "required": []}},
+            {"name": "stop_process", "description": "Stop a process",
+             "parameters": {"type": "object",
+                            "properties": {"handle": {"type": "string"}},
+                            "required": []}}]
+        task_id = self.submit(
+            tools=process_tools,
+            policy={"command_root": str(self.root),
+                    "allowed_commands": [["/bin/sh", "-c"]],
+                    "command_timeout_seconds": 60})
+        self.serve_turns(
+            tool_turn("start_process", "call_s",
+                      argv=["/bin/sh", "-c", "echo ready; sleep 30"]),
+            tool_turn("poll_process", "call_p"),
+            tool_turn("stop_process", "call_t"),
+            TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        operations = self.session(task_id)["metadata"]["operations"]
+        self.assertEqual([op["state"] for op in operations],
+                         ["succeeded", "succeeded", "succeeded"])
+        results = [json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], op["result_ref"]))
+            for op in operations]
+        started = results[0]["blocks"][0]["text"]
+        self.assertIn("started proc-", started)
+        self.assertIn("running (pid", results[1]["blocks"][0]["text"])
+        self.assertIn("ready", results[1]["blocks"][0]["text"])
+        self.assertIn("stopped proc-", results[2]["blocks"][0]["text"])
+        self.assertIn("exit -", results[2]["blocks"][0]["text"])
+
+    def test_poll_process_without_a_live_process_errors(self):
+        poll = {"name": "poll_process", "description": "Poll",
+                "parameters": {"type": "object", "properties": {},
+                               "required": []}}
+        task_id = self.submit(tools=[poll],
+                              policy={"allowed_commands": [["/bin/echo"]],
+                                      "command_root": str(self.root)})
+        self.serve_turns(tool_turn("poll_process", "call_p"), TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        operation, = self.session(task_id)["metadata"]["operations"]
+        result = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operation["result_ref"]))
+        self.assertIn("no live processes",
+                      result["blocks"][-1]["text"])
+
     def test_run_command_environment_and_timeout(self):
         from harness_runtime import sandbox
         if not sandbox.capability()["available"]:
