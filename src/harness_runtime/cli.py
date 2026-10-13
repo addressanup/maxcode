@@ -195,6 +195,18 @@ def parser():
                                        epilog="Example: harness workspace cleanup TASK_ID --apply PLAN_ID")
     cleanup.add_argument("task_id")
     cleanup.add_argument("--apply", metavar="PLAN_ID", help="Remove only the owned clean workspace and branch")
+    state = sub.add_parser("state", help="Inspect or remove this state directory",
+                           epilog="Example: harness state remove")
+    state_sub = state.add_subparsers(dest="state_command", required=True, parser_class=Parser)
+    remove = state_sub.add_parser(
+        "remove", help="Preview removal, or delete owned state with --apply",
+        epilog="Example: harness state remove --apply --remove-workspaces")
+    remove.add_argument("--apply", action="store_true",
+                        help="Delete the previewed owned content; blockers still refuse")
+    remove.add_argument("--remove-workspaces", action="store_true",
+                        help="Also delete retained workspaces holding unintegrated work")
+    remove.add_argument("--credentials", action="store_true",
+                        help="Also remove every credential profile and the profile index")
     service = sub.add_parser("service", help="Run or inspect the local queue service",
                              epilog="Example: harness service run --max-active 2")
     service_sub = service.add_subparsers(dest="service_command", required=True, parser_class=Parser)
@@ -446,6 +458,12 @@ def dispatch(args):
         from .project_init import init as init_project
         return None, {"init": init_project(args.directory or os.getcwd(),
                                            guidance=args.guidance)}, 0
+    if command == "state" and args.state_command == "remove":
+        from .state_removal import apply as remove_state, preview as preview_removal
+        flags = {"remove_workspaces": args.remove_workspaces,
+                 "remove_credentials": args.credentials}
+        report = remove_state(args.state_dir, **flags) if args.apply else preview_removal(args.state_dir, **flags)
+        return None, {"state_removal": report}, 0
     if command == "service" and args.service_command == "preflight":
         return None, {"service_preflight": service_preflight()}, 0
     if command == "sandbox":

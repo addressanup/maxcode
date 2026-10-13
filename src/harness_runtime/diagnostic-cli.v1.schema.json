@@ -31,6 +31,7 @@
         "purge",
         "workspace",
         "service",
+        "state",
         "input",
         "sandbox",
         "infer"
@@ -2466,6 +2467,109 @@
           "properties": {
             "infer": {
               "$ref": "#/$defs/inferResult"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "state_removal"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "state_removal": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "exists",
+                "state_directory",
+                "remove_workspaces",
+                "remove_credentials",
+                "tasks",
+                "workspaces",
+                "files",
+                "backups",
+                "locks",
+                "foreign",
+                "service_installed",
+                "credential_profiles",
+                "credential_directory",
+                "blockers"
+              ],
+              "properties": {
+                "exists": {
+                  "type": "boolean"
+                },
+                "state_directory": {
+                  "type": "string"
+                },
+                "remove_workspaces": {
+                  "type": "boolean"
+                },
+                "remove_credentials": {
+                  "type": "boolean"
+                },
+                "tasks": {
+                  "type": ["integer", "null"]
+                },
+                "workspaces": {
+                  "type": "array",
+                  "items": {"type": "string"}
+                },
+                "files": {
+                  "type": "array",
+                  "items": {"type": "string"}
+                },
+                "backups": {
+                  "type": "array",
+                  "items": {"type": "string"}
+                },
+                "locks": {
+                  "type": "array",
+                  "items": {"type": "string"}
+                },
+                "foreign": {
+                  "type": "array",
+                  "items": {"type": "string"}
+                },
+                "service_installed": {
+                  "type": ["boolean", "null"]
+                },
+                "credential_profiles": {
+                  "type": ["integer", "null"]
+                },
+                "credential_directory": {
+                  "type": ["string", "null"]
+                },
+                "blockers": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["code", "detail"],
+                    "properties": {
+                      "code": {"type": "string"},
+                      "detail": {"type": "string"}
+                    }
+                  }
+                },
+                "removed": {
+                  "type": "boolean"
+                },
+                "reason": {
+                  "type": ["string", "null"]
+                },
+                "removed_entries": {
+                  "type": "array",
+                  "items": {"type": "string"}
+                },
+                "directory_removed": {
+                  "type": "boolean"
+                },
+                "credentials_removed": {
+                  "type": "integer"
+                }
+              }
             }
           }
         },
