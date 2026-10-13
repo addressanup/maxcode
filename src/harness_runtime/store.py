@@ -135,12 +135,15 @@ def agent_config(config):
                     or type(tool["parameters"]) is not dict):
                 raise InvalidSnapshot("Tool %d needs name, description and a parameters object" % (index + 1))
     policy = config["policy"]
-    if type(policy) is not dict or set(policy) - {"read_root", "requires_approval", "budget"}:
-        raise InvalidSnapshot("Agent policy may set read_root, requires_approval and budget")
-    if "read_root" in policy:
-        root = policy["read_root"]
-        if type(root) is not str or not root.startswith("/") or len(root) > 4096:
-            raise InvalidSnapshot("policy.read_root must be an absolute path")
+    if type(policy) is not dict or set(policy) - {"read_root", "write_root",
+                                                 "requires_approval", "budget"}:
+        raise InvalidSnapshot("Agent policy may set read_root, write_root, "
+                              "requires_approval and budget")
+    for key in ("read_root", "write_root"):
+        if key in policy:
+            root = policy[key]
+            if type(root) is not str or not root.startswith("/") or len(root) > 4096:
+                raise InvalidSnapshot("policy.%s must be an absolute path" % key)
     if "requires_approval" in policy:
         approvals = policy["requires_approval"]
         if (type(approvals) is not list or len(approvals) > 64
@@ -148,12 +151,15 @@ def agent_config(config):
             raise InvalidSnapshot("policy.requires_approval lists tool names")
     if "budget" in policy:
         budget = policy["budget"]
-        if type(budget) is not dict or set(budget) - {"max_operations", "max_read_bytes"}:
-            raise InvalidSnapshot("policy.budget may set max_operations and max_read_bytes")
+        if type(budget) is not dict or set(budget) - {"max_operations", "max_read_bytes",
+                                                     "max_write_bytes"}:
+            raise InvalidSnapshot("policy.budget may set max_operations, "
+                                  "max_read_bytes and max_write_bytes")
         if "max_operations" in budget:
             _integer(budget["max_operations"], 1, 2**15, "policy.budget.max_operations")
-        if "max_read_bytes" in budget:
-            _integer(budget["max_read_bytes"], 1, 2**53, "policy.budget.max_read_bytes")
+        for key in ("max_read_bytes", "max_write_bytes"):
+            if key in budget:
+                _integer(budget[key], 1, 2**53, "policy.budget." + key)
     _integer(config["max_steps"], 1, 64, "Maximum steps")
     _integer(config["output_limit"], 1, 1048576, "Output limit bytes")
     return {"fixture": "agent", "model": config["model"],

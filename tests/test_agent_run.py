@@ -47,10 +47,28 @@ def read_turn(path):
     return event
 
 
+def tool_turn(tool, call, **arguments):
+    event = json.loads(json.dumps(READ_TURN))
+    event["response"]["output"][0]["name"] = tool
+    event["response"]["output"][0]["call_id"] = call
+    event["response"]["output"][0]["arguments"] = json.dumps(arguments)
+    return event
+
+
+def write_turn(path, content):
+    return tool_turn("write_file", "call_w", path=path, content=content)
+
+
 READ_TOOL = {"name": "read_file", "description": "Read a file inside the root",
              "parameters": {"type": "object",
                             "properties": {"path": {"type": "string"}},
                             "required": ["path"]}}
+
+WRITE_TOOL = {"name": "write_file", "description": "Write a file inside the root",
+              "parameters": {"type": "object",
+                             "properties": {"path": {"type": "string"},
+                                            "content": {"type": "string"}},
+                             "required": ["path", "content"]}}
 
 
 def agent_request(credential, **overrides):
@@ -580,6 +598,73 @@ class AgentRunTests(ProviderTestCase):
             self.session(task_id)["session_id"], operation["result_ref"]))
         self.assertEqual(result["outcome"], "denied")
         self.assertIn("budget", result["blocks"][-1]["text"])
+
+    def test_write_file_writes_and_reports_overwrites(self):
+        task_id = self.submit(tools=[WRITE_TOOL],
+                              policy={"write_root": str(self.root)})
+        self.serve_turns(write_turn("out.txt", "first"),
+                         write_turn("out.txt", "second"), TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        self.assertEqual(self.runtime.store.get(task_id)["reason_code"],
+                         "inference_completed")
+        self.assertEqual((self.root / "out.txt").read_text(), "second")
+        operations = self.session(task_id)["metadata"]["operations"]
+        self.assertEqual([op["state"] for op in operations],
+                         ["succeeded", "succeeded"])
+        results = [json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], op["result_ref"]))
+            for op in operations]
+        self.assertEqual([r["bytes"] for r in results], [5, 6])
+        self.assertIn("wrote", results[0]["blocks"][0]["text"])
+        self.assertIn("overwrote", results[1]["blocks"][0]["text"])
+
+    def test_write_file_fail_closed_paths(self):
+        target = self.root / "denied"
+        for turn, expect in (
+                (write_turn("../escape.txt", "x"), "outside"),
+                (write_turn("missing-dir/f.txt", "x"), "parent directory"),
+                (write_turn("big.txt", "x" * 70000), "write cap")):
+            task_id = self.submit(key="w-" + expect,
+                                  tools=[WRITE_TOOL],
+                                  policy={"write_root": str(self.root)})
+            self.serve_turns(turn, TEXT_TURN)
+            supervise(self.runtime, task_id, base_url=self.base,
+                      credential_root=self.root)
+            operation, = self.session(task_id)["metadata"]["operations"]
+            result = json.loads(self.runtime.store.database.get_artifact(
+                self.session(task_id)["session_id"], operation["result_ref"]),
+                )
+            self.assertIn(expect, result["blocks"][-1]["text"], expect)
+        self.assertFalse((self.root.parent / "escape.txt").exists())
+        self.assertFalse(target.exists())
+        # No write_root at all is a policy refusal.
+        task_id = self.submit(key="w-noroot", tools=[WRITE_TOOL])
+        self.serve_turns(write_turn("out.txt", "x"), TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        operation, = self.session(task_id)["metadata"]["operations"]
+        result = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operation["result_ref"]))
+        self.assertEqual(result["outcome"], "denied")
+        self.assertIn("write_root", result["blocks"][-1]["text"])
+
+    def test_write_byte_budget_denies_overflow(self):
+        task_id = self.submit(tools=[WRITE_TOOL], policy={
+            "write_root": str(self.root),
+            "budget": {"max_write_bytes": 8}})
+        self.serve_turns(write_turn("a.txt", "12345"),
+                         write_turn("b.txt", "12345"), TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        operations = self.session(task_id)["metadata"]["operations"]
+        self.assertEqual([op["state"] for op in operations],
+                         ["succeeded", "failed"])
+        result = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operations[1]["result_ref"]))
+        self.assertEqual(result["outcome"], "denied")
+        self.assertIn("write budget", result["blocks"][-1]["text"])
+        self.assertFalse((self.root / "b.txt").exists())
 
     def test_repeated_failures_stop_before_the_step_limit(self):
         task_id = self.submit(tools=[READ_TOOL], max_steps=16,

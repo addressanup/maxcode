@@ -70,15 +70,19 @@ fixture broker.
     evidence carries the driving attempt's id.
   - `policy.budget` pins a `resource-budget` record on the session
     (`budget_ref` now points at it): `max_operations` caps dispatched
-    tool executions and `max_read_bytes` caps cumulative read bytes.
+    tool executions and `max_read_bytes`/`max_write_bytes` cap cumulative
+    tool bytes.
     Consumption is derived only from committed operations (dispatch
     refs and recorded result `bytes`), so it survives resume; a denied
     proposal never consumes. Every refusal — undeclared, unexecutable,
     over budget — resolves before any authorization commit, so a denied
     operation is never left authorized.
-  - `read_file` is the only executor: it reads UTF-8 inside the declared
-    `read_root` (≤ 64 KiB); escapes, missing files, oversized files and
-    non-UTF-8 are recorded outcomes. The op walks the full legal chain
+  - `read_file` and `write_file` are the only executors. read_file reads
+    UTF-8 inside the declared `read_root` (≤ 64 KiB); write_file lands
+    UTF-8 text inside `write_root` atomically (same-directory temporary
+    + rename, ≤ 64 KiB, parent must exist) and reports `wrote`/`overwrote`
+    with the byte count. Escapes, missing parents and oversized content
+    are recorded outcomes. The op walks the full legal chain
     (authorized → dispatched → running → terminal) with a
     `dispatch-<run>` record ref, one commit per state.
   - Repetition control replays recorded proposal history
@@ -99,7 +103,7 @@ fixture broker.
 
 ## Verified
 
-- 28 tests (`tests/test_agent_run.py`): config validation; submit binds
+- 31 tests (`tests/test_agent_run.py`): config validation; submit binds
   `session_inference` with no session row; a text turn ends
   `inference_completed` with the committed message, invocation ref and
   mirrored output and **no** diagnostic checkpoint rows; `read_file`
@@ -141,9 +145,10 @@ fixture broker.
   granted approval's effect is decided before its authorize commit —
   a revoke that lands inside the read→commit window still cannot undo
   the read.
-- `read_file` is the only executor — no writes, commands, processes or
+- Only `read_file`/`write_file` exist — no commands, processes or
   network tools; the sandbox profiles from F5 are not attached to tool
-  execution yet.
+  execution yet, and write_root is a declared path, not yet bound to a
+  runtime workspace resource.
 - Cancellation is checked between billed calls, not between gate
   commits, so a long proposal batch finishes before the stop lands.
 - Pause tuning (30 s × 4) is a placeholder policy, not a studied one.

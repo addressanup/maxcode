@@ -9,6 +9,7 @@ history after each outcome, so a restarted loop reaches the same stop.
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 from harness_agent.repetition import repetition_decision, repetition_notice
@@ -16,10 +17,11 @@ from harness_state import InvalidSnapshot
 
 from . import session_inference
 
-# The only tool this gate can execute today. Declaring other tools is legal;
+# The tools this gate can execute today. Declaring other tools is legal;
 # proposals for them are denied honestly.
-EXECUTABLE = {"read_file"}
+EXECUTABLE = {"read_file", "write_file"}
 READ_CAP = 65536
+WRITE_CAP = 65536
 NOTICE_AFTER = 5
 STOP_AFTER_FAILURES = 8
 
@@ -121,17 +123,65 @@ def _read_file(store, snapshot, operation, policy, byte_budget=None):
         return "error", "file is not valid UTF-8", len(data)
 
 
-def _read_remainder(store, snapshot, budget):
-    """Unconsumed read bytes, derived only from committed results — or None."""
-    if not budget or budget.get("max_read_bytes") is None:
+def _write_file(store, snapshot, operation, policy, byte_budget=None):
+    """Resolve the write_file proposal: (status, text, bytes_consumed).
+
+    The write lands atomically (same-directory temporary, then rename) so an
+    interrupted attempt never leaves a half-written target. Denials never
+    touch the filesystem; overwriting an existing file is reported plainly.
+    """
+    root = policy.get("write_root")
+    if root is None:
+        return "deny", "write_file requires a declared write_root", 0
+    arguments = json.loads(store.get_artifact(
+        snapshot["session_id"], operation["arguments_ref"]))
+    path, content = arguments.get("path"), arguments.get("content")
+    if type(path) is not str or type(content) is not str:
+        return "deny", "write_file needs path and content strings", 0
+    data = content.encode("utf-8")
+    if len(data) > WRITE_CAP:
+        return "deny", "content exceeds the %d byte write cap" % WRITE_CAP, 0
+    if byte_budget is not None and len(data) > byte_budget:
+        return ("deny", "content of %d bytes exceeds the write budget remainder (%d)"
+                % (len(data), byte_budget), 0)
+    base = Path(root).resolve()
+    target = (base / path).resolve()
+    if base != target and base not in target.parents:
+        return "deny", "path resolves outside the declared write_root", 0
+    if not target.parent.is_dir():
+        return "error", "the parent directory does not exist", 0
+    if target.is_dir():
+        return "error", "the target is a directory", 0
+    existed = target.exists()
+    temporary = target.with_name(target.name + ".maxcode-tmp")
+    try:
+        temporary.write_bytes(data)
+        os.replace(temporary, target)
+    except OSError as exc:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return "error", "write failed: %s" % (exc.strerror or exc), len(data)
+    note = "overwrote" if existed else "wrote"
+    return "ok", "%s %d bytes at %s" % (note, len(data), path), len(data)
+
+
+_BYTE_BUDGETS = {"read_file": "max_read_bytes", "write_file": "max_write_bytes"}
+
+
+def _remainder(store, snapshot, budget, tool_name):
+    """Unconsumed bytes for a tool's budget, derived from committed results."""
+    ceiling = budget.get(_BYTE_BUDGETS[tool_name])
+    if ceiling is None:
         return None
     used = 0
     for op in snapshot["metadata"]["operations"]:
-        if op["tool_name"] != "read_file" or op["result_ref"] is None:
+        if op["tool_name"] != tool_name or op["result_ref"] is None:
             continue
         used += json.loads(store.get_artifact(
             snapshot["session_id"], op["result_ref"])).get("bytes", 0)
-    return max(0, budget["max_read_bytes"] - used)
+    return max(0, ceiling - used)
 
 
 def _budget_denial(store, snapshot, operation, budget):
@@ -144,10 +194,9 @@ def _budget_denial(store, snapshot, operation, budget):
                    if op["dispatch_record_ref"] is not None)
         if used >= maximum:
             return "operation budget exhausted (%d of %d used)" % (used, maximum)
-    if operation["tool_name"] == "read_file":
-        remainder = _read_remainder(store, snapshot, budget)
-        if remainder == 0:
-            return "read budget exhausted"
+    if operation["tool_name"] in _BYTE_BUDGETS:
+        if _remainder(store, snapshot, budget, operation["tool_name"]) == 0:
+            return "%s budget exhausted" % operation["tool_name"].split("_")[0]
     return None
 
 
@@ -206,10 +255,10 @@ def _resolve(store, snapshot, operation, declared, requires_approval, policy,
         return "denied", denial
     if not approved and name in requires_approval:
         return "awaiting",
-    remainder = (_read_remainder(store, snapshot, budget)
-                 if name == "read_file" else None)
-    status, text, nbytes = _read_file(store, snapshot, operation, policy,
-                                      byte_budget=remainder)
+    remainder = _remainder(store, snapshot, budget, name)
+    execute = _read_file if name == "read_file" else _write_file
+    status, text, nbytes = execute(store, snapshot, operation, policy,
+                                   byte_budget=remainder)
     if status == "deny":
         return "denied", text
     return "dispatched", status == "ok", text, nbytes

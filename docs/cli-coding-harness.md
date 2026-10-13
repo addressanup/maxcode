@@ -412,7 +412,7 @@ The first release supports sequential recorded agent runs, runtime resource owne
 | `harness auth login chatgpt` | Sign in a ChatGPT plan through OpenAI's browser flow with PKCE and a loopback callback; the token set goes to the OS credential store. |
 | `harness auth logout <profile>` | Remove a credential profile and its stored secret; a ChatGPT profile's refresh token is revoked first, with a clear report when revocation stays unconfirmed. |
 | `harness infer --model <profile> --credential <profile> [--invocation <file>]` | Admit one canonical invocation: validate, count with the profile's counting endpoint, refuse over-window, then dispatch one real call and print the bound normalized result. API keys are billed; plan calls use plan quota. |
-| `harness run --fixture agent --model <profile> --credential <profile> --task <text>` | Submit a session-driven agent run: the supervisor creates the task's canonical session, drives admitted turns until a verdict, and mirrors assistant text to bounded output. Optional `--instructions`, `--tools` (JSON files or `-` for stdin), `--max-steps`. |
+| `harness run --fixture agent --model <profile> --credential <profile> --task <text>` | Submit a session-driven agent run: the supervisor creates the task's canonical session, drives admitted turns until a verdict, and mirrors assistant text to bounded output. Optional `--instructions`, `--tools`, `--policy` (JSON files or `-` for stdin: `read_root`, `write_root`, `requires_approval`, `budget`), `--max-steps`. |
 
 Commands for listing agents, models, workspaces, and effective configuration are recommended. Update and uninstall operations can be provided by the supported package mechanism rather than additional CLI subcommands.
 
