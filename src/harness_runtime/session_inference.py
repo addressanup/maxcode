@@ -280,6 +280,33 @@ def _pending(snapshot):
             if op["state"] in ("proposed", "awaiting_approval")]
 
 
+def _tokens_spent(store, snapshot):
+    """Billed tokens across committed turns: counted input + reported output."""
+    spent = 0
+    for message in snapshot["conversation"]["messages"]:
+        if message["role"] != "assistant":
+            continue
+        blob = json.loads(store.get_artifact(snapshot["session_id"],
+                                             message["content_ref"]))
+        invocation = blob["invocation"]
+        spent += invocation.get("counted_input_tokens") or 0
+        spent += (invocation.get("usage") or {}).get("output_tokens") or 0
+    return spent
+
+
+def _budget_cap(store, snapshot, key):
+    ref = snapshot["metadata"]["budget_ref"]
+    if ref["id"] == "none":
+        return None
+    resource = next((r for r in snapshot["metadata"]["resources"]
+                     if r["resource_id"] == ref["id"]), None)
+    if resource is None:
+        raise InvalidSnapshot("The budget_ref record is missing")
+    budget = json.loads(store.get_artifact(snapshot["session_id"],
+                                           resource["descriptor_ref"]))
+    return budget.get(key)
+
+
 def drive(store, session_id, credential_id, *, max_steps=16, base_url=None, root=None):
     """Drive admitted turns until the loop must stop; never silently loop.
 
@@ -287,7 +314,8 @@ def drive(store, session_id, credential_id, *, max_steps=16, base_url=None, root
     max_output). `awaiting_dispatch` — proposals are recorded and waiting on
     the tool gate; looping again without results would only re-ask. `paused`
     — usage limit or expired sign-in; resuming later replays the committed
-    state. `stopped` — the step limit was reached. `failed` — anything else.
+    state. `stopped` — the step or token budget was reached. `failed` —
+    anything else.
     Provider and commit failures commit nothing, so a paused or failed run
     restarts from the last committed turn.
     """
@@ -301,6 +329,11 @@ def drive(store, session_id, credential_id, *, max_steps=16, base_url=None, root
         if len(snapshot["metadata"]["invocation_refs"]) >= max_steps:
             return {"outcome": "stopped", "reason_code": "step_limit", "steps": steps}
         try:
+            max_tokens = _budget_cap(store, snapshot, "max_tokens")
+            if (max_tokens is not None
+                    and _tokens_spent(store, snapshot) >= max_tokens):
+                return {"outcome": "stopped", "reason_code": "token_limit",
+                        "steps": steps}
             outcome = step(store, session_id, credential_id,
                            base_url=base_url, root=root)
         except CredentialUnavailable as exc:

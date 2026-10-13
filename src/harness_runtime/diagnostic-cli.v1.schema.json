@@ -890,6 +890,10 @@
                         "max_write_bytes": {
                           "type": "integer",
                           "minimum": 1
+                        },
+                        "max_tokens": {
+                          "type": "integer",
+                          "minimum": 1
                         }
                       }
                     }

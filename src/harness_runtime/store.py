@@ -154,12 +154,12 @@ def agent_config(config):
     if "budget" in policy:
         budget = policy["budget"]
         if type(budget) is not dict or set(budget) - {"max_operations", "max_read_bytes",
-                                                     "max_write_bytes"}:
+                                                     "max_write_bytes", "max_tokens"}:
             raise InvalidSnapshot("policy.budget may set max_operations, "
-                                  "max_read_bytes and max_write_bytes")
+                                  "max_read_bytes, max_write_bytes and max_tokens")
         if "max_operations" in budget:
             _integer(budget["max_operations"], 1, 2**15, "policy.budget.max_operations")
-        for key in ("max_read_bytes", "max_write_bytes"):
+        for key in ("max_read_bytes", "max_write_bytes", "max_tokens"):
             if key in budget:
                 _integer(budget[key], 1, 2**53, "policy.budget." + key)
     if "allowed_commands" in policy:

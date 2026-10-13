@@ -77,13 +77,16 @@ fixture broker.
     evidence carries the driving attempt's id.
   - `policy.budget` pins a `resource-budget` record on the session
     (`budget_ref` now points at it): `max_operations` caps dispatched
-    tool executions and `max_read_bytes`/`max_write_bytes` cap cumulative
-    tool bytes.
-    Consumption is derived only from committed operations (dispatch
-    refs and recorded result `bytes`), so it survives resume; a denied
-    proposal never consumes. Every refusal — undeclared, unexecutable,
-    over budget — resolves before any authorization commit, so a denied
-    operation is never left authorized.
+    tool executions, `max_read_bytes`/`max_write_bytes` cap cumulative
+    tool bytes, and `max_tokens` caps billed model tokens.
+    Consumption is derived only from committed records — operation
+    dispatch refs and result `bytes` for tools, and each committed
+    turn's `counted_input_tokens` + reported `usage.output_tokens` for
+    tokens — so it survives resume; a denied proposal never consumes.
+    Every refusal — undeclared, unexecutable, over budget — resolves
+    before any authorization commit, so a denied operation is never
+    left authorized. A spent token budget stops the drive loop before
+    the next billed call as `finished` `token_limit`.
   - Three executors exist. `read_file` reads UTF-8 inside the declared
     `read_root` (≤ 64 KiB); `write_file` lands UTF-8 text inside
     `write_root` atomically (same-directory temporary + rename,
@@ -120,7 +123,7 @@ fixture broker.
 
 ## Verified
 
-- 38 tests (`tests/test_agent_run.py`): config validation; submit binds
+- 39 tests (`tests/test_agent_run.py`): config validation; submit binds
   `session_inference` with no session row; a text turn ends
   `inference_completed` with the committed message, invocation ref and
   mirrored output and **no** diagnostic checkpoint rows; `read_file`
@@ -139,7 +142,8 @@ fixture broker.
   decision re-parks with a fresh wait, and non-resumable settlements
   conflict; durable budgets deny over-limit proposals — an operation cap
   and a byte cap count committed dispatches and recorded result bytes,
-  and a granted approval still faces the budget before authorizing;
+  a granted approval still faces the budget before authorizing, and a
+  token cap stops the drive loop before the next billed call;
   `run_command` executes allowed argv inside the sandbox (writes land
   in `write_root`, an escape attempt fails without reaching the host
   filesystem), denials fire without a sandbox (outside the allowlist,
@@ -165,11 +169,12 @@ fixture broker.
   S3 allows this (post-dispatch revocation cannot promise reversal).
   Approval expiry bounds grant freshness; scope and identity binding
   are still ahead (A2).
-- Budgets cover executed operations and read bytes; token budgets still
-  ride the admission's counting gate only (context window), and a
-  granted approval's effect is decided before its authorize commit —
-  a revoke that lands inside the read→commit window still cannot undo
-  the read.
+- Budgets cover dispatched operations, read/write bytes and billed
+  tokens (counted input + reported output); the token check runs
+  between turns, so a single turn can overshoot the cap before the
+  next admission refuses. A granted approval's effect is decided
+  before its authorize commit — a revoke that lands inside the
+  read→commit window still cannot undo the read.
 - `run_command` exists but is argv-allowlist only — no persistent
   processes, interactive shells or PTY tools; killing a timed-out
   wrapper is best-effort against grandchildren, and `write_root` is a

@@ -113,7 +113,7 @@ class AgentConfigTests(unittest.TestCase):
             dict(self.valid(), max_steps=0),
             dict(self.valid(), policy={"budget": "flat"}),
             dict(self.valid(), policy={"budget": {"max_operations": 0}}),
-            dict(self.valid(), policy={"budget": {"max_tokens": 10}}),
+            dict(self.valid(), policy={"budget": {"max_turns": 10}}),
             {k: v for k, v in self.valid().items() if k != "task"},
         ]
         for config in bad:
@@ -330,6 +330,24 @@ class AgentRunTests(ProviderTestCase):
         self.assertIn("not today", result["blocks"][-1]["text"])
         # The denial is a normal observation the next request carries.
         self.assertEqual(len(session["metadata"]["invocation_refs"]), 2)
+
+    def test_token_budget_stops_new_billed_calls(self):
+        # 42 counted tokens/turn (the stub reports no usage): the cap of
+        # 100 admits three turns and stops before the fourth.
+        (self.root / "notes.txt").write_text("content")
+        task_id = self.submit(key="submit-tokens", tools=[READ_TOOL],
+                              policy={"read_root": str(self.root),
+                                      "budget": {"max_tokens": 100}})
+        self.serve_turns(read_turn("notes.txt"), read_turn("notes.txt"))
+        record = self.runtime.store.claim(task_id, "owner-test", os.getpid())
+        run_agent(self.runtime, record, "owner-test", record["owner_generation"],
+                  lambda: False, base_url=self.base, credential_root=self.root,
+                  approval_wait=0.1, approval_poll=0.05)
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual((snapshot["run_state"], snapshot["reason_code"]),
+                         ("finished", "token_limit"))
+        self.assertEqual(
+            len(self.session(task_id)["metadata"]["invocation_refs"]), 3)
 
     def test_approval_expiry_denies_a_stale_grant(self):
         (self.root / "notes.txt").write_text("late content")
