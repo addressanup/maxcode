@@ -22,6 +22,7 @@ from .providers import ProviderError, probe as providers_probe
 from .git_workspace import GitInterrupted, Git, Workspaces, WorkspaceError, WorkspaceUnsupported, workspace_request
 from .linux_scope import ScopeUnavailable, capability as linux_scope_capability, require_available
 from .native_service import preflight as service_preflight
+from .release_verify import ReleaseError, ReleaseKeyMissing
 from .resource_limits import (ResourceLimitUnavailable, capability as resource_limit_capability,
                               parse_required_limits, require_limits)
 from .sandbox import (SandboxUnavailable, capability as sandbox_capability,
@@ -207,6 +208,17 @@ def parser():
                         help="Also delete retained workspaces holding unintegrated work")
     remove.add_argument("--credentials", action="store_true",
                         help="Also remove every credential profile and the profile index")
+    update = sub.add_parser(
+        "update", help="Verify a signed release manifest and package before installation",
+        epilog="Example: harness update --manifest release.json --package dist.tar.gz")
+    update.add_argument("--manifest", required=True, metavar="PATH",
+                        help="Signed release manifest JSON")
+    update.add_argument("--package", required=True, metavar="PATH",
+                        help="The package file the manifest pins by digest")
+    update.add_argument("--signature", metavar="PATH",
+                        help="Detached base64 RS256 signature (default: MANIFEST.sig)")
+    update.add_argument("--key", metavar="PATH",
+                        help="Release key JWK (default: release.jwk in the state directory)")
     service = sub.add_parser("service", help="Run or inspect the local queue service",
                              epilog="Example: harness service run --max-active 2")
     service_sub = service.add_subparsers(dest="service_command", required=True, parser_class=Parser)
@@ -464,6 +476,10 @@ def dispatch(args):
                  "remove_credentials": args.credentials}
         report = remove_state(args.state_dir, **flags) if args.apply else preview_removal(args.state_dir, **flags)
         return None, {"state_removal": report}, 0
+    if command == "update":
+        from .release_verify import verify_release
+        return None, {"update": verify_release(args.state_dir, args.manifest, args.package,
+                                               args.signature, key_path=args.key)}, 0
     if command == "service" and args.service_command == "preflight":
         return None, {"service_preflight": service_preflight()}, 0
     if command == "sandbox":
@@ -732,7 +748,7 @@ def main(argv=None):
     except (StateError, OSError, KeyboardInterrupt) as exc:
         if isinstance(exc, (IncompatibleStore, WorkspaceUnsupported, ScopeUnavailable, TerminalUnavailable,
                             SandboxUnavailable, CredentialUnavailable, XcodeUnavailable,
-                            ResourceLimitUnavailable, SupervisorUnitsUnavailable)):
+                            ResourceLimitUnavailable, SupervisorUnitsUnavailable, ReleaseKeyMissing)):
             code = 8
         elif isinstance(exc, (GitInterrupted, CleanupUnconfirmed, SupervisorUnitStateUnknown)):
             code = 7
@@ -740,7 +756,7 @@ def main(argv=None):
             code = 11
         elif isinstance(exc, ProviderError):
             code = 2 if exc.reason in ("context_window", "provider_error") else 8
-        elif isinstance(exc, (InvalidSnapshot, NotFound)):
+        elif isinstance(exc, (InvalidSnapshot, NotFound, ReleaseError)):
             code = 2
         elif isinstance(exc, KeyboardInterrupt):
             code = 10

@@ -32,6 +32,7 @@
         "workspace",
         "service",
         "state",
+        "update",
         "input",
         "sandbox",
         "infer"
@@ -2467,6 +2468,59 @@
           "properties": {
             "infer": {
               "$ref": "#/$defs/inferResult"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "update"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "update": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "verified",
+                "release",
+                "platform",
+                "runtime_format",
+                "package_sha256",
+                "manifest",
+                "signature",
+                "package",
+                "install"
+              ],
+              "properties": {
+                "verified": {
+                  "type": "boolean"
+                },
+                "release": {
+                  "type": "string"
+                },
+                "platform": {
+                  "type": "string"
+                },
+                "runtime_format": {
+                  "type": "integer"
+                },
+                "package_sha256": {
+                  "type": "string"
+                },
+                "manifest": {
+                  "type": "string"
+                },
+                "signature": {
+                  "type": "string"
+                },
+                "package": {
+                  "type": "string"
+                },
+                "install": {
+                  "type": "string"
+                }
+              }
             }
           }
         },
