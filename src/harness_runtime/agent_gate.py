@@ -10,18 +10,23 @@ history after each outcome, so a restarted loop reaches the same stop.
 import hashlib
 import json
 import os
+import shutil
+import subprocess
+import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 from harness_agent.repetition import repetition_decision, repetition_notice
 from harness_state import InvalidSnapshot
 
-from . import session_inference
+from . import sandbox, session_inference
 
 # The tools this gate can execute today. Declaring other tools is legal;
 # proposals for them are denied honestly.
-EXECUTABLE = {"read_file", "write_file"}
+EXECUTABLE = {"read_file", "write_file", "run_command"}
 READ_CAP = 65536
 WRITE_CAP = 65536
+COMMAND_CAP = 65536
 NOTICE_AFTER = 5
 STOP_AFTER_FAILURES = 8
 
@@ -167,6 +172,65 @@ def _write_file(store, snapshot, operation, policy, byte_budget=None):
     return "ok", "%s %d bytes at %s" % (note, len(data), path), len(data)
 
 
+def _run_command(store, snapshot, operation, policy, byte_budget=None):
+    """Resolve the run_command proposal inside the OS sandbox.
+
+    Commands never run unsandboxed: argv must start with a declared
+    allowed_commands prefix, executes without a shell under a minimal
+    environment, writes only inside write_root/run_tmp, hides state,
+    credential and common secret paths, and gets no network unless the
+    pinned policy says so. Output is captured bounded; a timeout kills
+    the wrapped session.
+    """
+    allowed = policy.get("allowed_commands")
+    if not allowed:
+        return "deny", "run_command needs a declared allowed_commands list", 0
+    arguments = json.loads(store.get_artifact(
+        snapshot["session_id"], operation["arguments_ref"]))
+    argv = arguments.get("argv")
+    if (type(argv) is not list or not argv or len(argv) > 64
+            or any(type(part) is not str or not part for part in argv)):
+        return "deny", "run_command needs a nonempty argv string list", 0
+    if not any(argv[:len(prefix)] == list(prefix) for prefix in allowed):
+        return "deny", "command is outside allowed_commands", 0
+    root = policy.get("command_root")
+    if root is None:
+        return "deny", "run_command needs a declared command_root", 0
+    cwd = Path(root).resolve()
+    if not cwd.is_dir():
+        return "error", "the command_root directory does not exist", 0
+    timeout = policy.get("command_timeout_seconds", 30)
+    run_tmp = Path(tempfile.mkdtemp(prefix="maxcode-command-"))
+    try:
+        writable = ([Path(policy["write_root"]).resolve()]
+                    if policy.get("write_root") else [])
+        try:
+            sandbox_policy = sandbox.policy_for(writable, run_tmp, store.path.parent)
+            sandbox_policy = replace(sandbox_policy,
+                                     network=bool(policy.get("network")))
+            command, environment = sandbox.wrap(
+                argv, sandbox_policy,
+                {"PATH": os.defpath, "LANG": "C.UTF-8"})
+        except (sandbox.SandboxUnavailable, RuntimeError) as exc:
+            return "deny", "no working sandbox for this command: %s" % exc, 0
+        try:
+            completed = subprocess.run(
+                command, cwd=str(cwd), env=environment,
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired:
+            return "error", "command timed out after %d seconds" % timeout, 0
+        data = completed.stdout
+        text = data[:COMMAND_CAP].decode("utf-8", errors="replace")
+        if len(data) > COMMAND_CAP:
+            text += "\n[truncated %d bytes]" % (len(data) - COMMAND_CAP)
+        output = "exit %d\n%s" % (completed.returncode, text)
+        return ("ok" if completed.returncode == 0 else "error",
+                output, len(data))
+    finally:
+        shutil.rmtree(run_tmp, ignore_errors=True)
+
+
 _BYTE_BUDGETS = {"read_file": "max_read_bytes", "write_file": "max_write_bytes"}
 
 
@@ -255,8 +319,10 @@ def _resolve(store, snapshot, operation, declared, requires_approval, policy,
         return "denied", denial
     if not approved and name in requires_approval:
         return "awaiting",
-    remainder = _remainder(store, snapshot, budget, name)
-    execute = _read_file if name == "read_file" else _write_file
+    remainder = (_remainder(store, snapshot, budget, name)
+                 if name in _BYTE_BUDGETS else None)
+    execute = {"read_file": _read_file, "write_file": _write_file,
+               "run_command": _run_command}[name]
     status, text, nbytes = execute(store, snapshot, operation, policy,
                                    byte_budget=remainder)
     if status == "deny":

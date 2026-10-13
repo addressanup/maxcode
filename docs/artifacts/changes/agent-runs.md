@@ -13,9 +13,11 @@ fixture broker.
 - `store.agent_config` validates the durable config: pinned `model`
   profile, `cred-…` credential reference, bounded `task` and
   `instructions` (system/developer authority), optional `tools`,
-  gate `policy` (`read_root`, `requires_approval`), `max_steps` and
-  `output_limit`. Agent runs spawn no processes, so `required_limits`,
-  `--sandbox` and workspaces are refused at submit.
+  gate `policy` (`read_root`, `write_root`, `command_root`,
+  `allowed_commands`, `command_timeout_seconds`, `network`,
+  `requires_approval`, `budget`), `max_steps` and `output_limit`. Agent
+  runs spawn no processes, so `required_limits`, `--sandbox` and
+  workspaces are refused at submit.
 - `submit` leaves `session_id` NULL for agent tasks: the column
   references the sessions table, so the row binds only after the owning
   supervisor creates the session. `bind_agent_session` records it under
@@ -77,14 +79,24 @@ fixture broker.
     proposal never consumes. Every refusal — undeclared, unexecutable,
     over budget — resolves before any authorization commit, so a denied
     operation is never left authorized.
-  - `read_file` and `write_file` are the only executors. read_file reads
-    UTF-8 inside the declared `read_root` (≤ 64 KiB); write_file lands
-    UTF-8 text inside `write_root` atomically (same-directory temporary
-    + rename, ≤ 64 KiB, parent must exist) and reports `wrote`/`overwrote`
-    with the byte count. Escapes, missing parents and oversized content
-    are recorded outcomes. The op walks the full legal chain
-    (authorized → dispatched → running → terminal) with a
-    `dispatch-<run>` record ref, one commit per state.
+  - Three executors exist. `read_file` reads UTF-8 inside the declared
+    `read_root` (≤ 64 KiB); `write_file` lands UTF-8 text inside
+    `write_root` atomically (same-directory temporary + rename,
+    ≤ 64 KiB, parent must exist) and reports `wrote`/`overwrote` with
+    the byte count. Escapes, missing parents and oversized content are
+    recorded outcomes. `run_command` executes a declared
+    `allowed_commands` argv prefix **only inside the OS sandbox**
+    (`sandbox.policy_for` + `wrap` — never unsandboxed): argv is
+    exec'd without a shell under a minimal environment (no inherited
+    credentials or `PYTHONPATH`), writes are limited to `write_root`
+    and a per-invocation `run_tmp`, state/credential/secret paths are
+    hidden, network is denied unless `policy.network` allows it, and
+    output is merged-captured and truncated at 64 KiB. Timeouts
+    (default 30 s, capped 300) kill the wrapped session; a missing
+    allowlist, `command_root` or sandbox backend denies before any
+    exec. The op walks the full legal chain (authorized → dispatched →
+    running → terminal) with a `dispatch-<run>` record ref, one commit
+    per state.
   - Repetition control replays recorded proposal history
     (`harness_agent.repetition`) after each resolved outcome: a notice
     rides inside the fifth identical proposal's result, and eight
@@ -103,7 +115,7 @@ fixture broker.
 
 ## Verified
 
-- 31 tests (`tests/test_agent_run.py`): config validation; submit binds
+- 37 tests (`tests/test_agent_run.py`): config validation; submit binds
   `session_inference` with no session row; a text turn ends
   `inference_completed` with the committed message, invocation ref and
   mirrored output and **no** diagnostic checkpoint rows; `read_file`
@@ -121,7 +133,12 @@ fixture broker.
   conflict; durable budgets deny over-limit proposals — an operation cap
   and a byte cap count committed dispatches and recorded result bytes,
   and a granted approval still faces the budget before authorizing;
-  eight identical read failures stop
+  `run_command` executes allowed argv inside the sandbox (writes land
+  in `write_root`, an escape attempt fails without reaching the host
+  filesystem), denials fire without a sandbox (outside the allowlist,
+  no allowlist, no `command_root`), the child environment carries no
+  inherited `OPENAI_API_KEY`/`PYTHONPATH`, and a timeout records an
+  honest error; eight identical read failures stop
   `repeated_failing_proposal` before the step limit with the notice
   riding the fifth result; `usage_limit` pauses then fails with
   state_version untouched; durable cancel during a 30 s pause settles
@@ -145,10 +162,10 @@ fixture broker.
   granted approval's effect is decided before its authorize commit —
   a revoke that lands inside the read→commit window still cannot undo
   the read.
-- Only `read_file`/`write_file` exist — no commands, processes or
-  network tools; the sandbox profiles from F5 are not attached to tool
-  execution yet, and write_root is a declared path, not yet bound to a
-  runtime workspace resource.
+- `run_command` exists but is argv-allowlist only — no persistent
+  processes, interactive shells or PTY tools; killing a timed-out
+  wrapper is best-effort against grandchildren, and `write_root` is a
+  declared path, not yet bound to a runtime workspace resource.
 - Cancellation is checked between billed calls, not between gate
   commits, so a long proposal batch finishes before the stop lands.
 - Pause tuning (30 s × 4) is a placeholder policy, not a studied one.

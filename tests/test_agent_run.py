@@ -5,6 +5,7 @@ import sys
 import threading
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
@@ -59,6 +60,10 @@ def write_turn(path, content):
     return tool_turn("write_file", "call_w", path=path, content=content)
 
 
+def command_turn(*argv):
+    return tool_turn("run_command", "call_c", argv=list(argv))
+
+
 READ_TOOL = {"name": "read_file", "description": "Read a file inside the root",
              "parameters": {"type": "object",
                             "properties": {"path": {"type": "string"}},
@@ -69,6 +74,11 @@ WRITE_TOOL = {"name": "write_file", "description": "Write a file inside the root
                              "properties": {"path": {"type": "string"},
                                             "content": {"type": "string"}},
                              "required": ["path", "content"]}}
+
+COMMAND_TOOL = {"name": "run_command", "description": "Run an allowed command",
+                "parameters": {"type": "object",
+                               "properties": {"argv": {"type": "array"}},
+                               "required": ["argv"]}}
 
 
 def agent_request(credential, **overrides):
@@ -665,6 +675,80 @@ class AgentRunTests(ProviderTestCase):
         self.assertEqual(result["outcome"], "denied")
         self.assertIn("write budget", result["blocks"][-1]["text"])
         self.assertFalse((self.root / "b.txt").exists())
+
+    def command_config(self, commands, **extra):
+        return {"tools": [COMMAND_TOOL],
+                "policy": {"command_root": str(self.root),
+                           "allowed_commands": commands,
+                           "command_timeout_seconds": 10, **extra}}
+
+    def test_run_command_executes_only_inside_the_sandbox(self):
+        from harness_runtime import sandbox
+        if not sandbox.capability()["available"]:
+            self.skipTest("no sandbox backend on this host")
+        task_id = self.submit(**self.command_config(
+            [["/bin/echo"], ["/bin/sh", "-c"]], write_root=str(self.root)))
+        self.serve_turns(
+            command_turn("/bin/echo", "hello"),
+            command_turn("/bin/sh", "-c", "echo made > made.txt"),
+            command_turn("/bin/sh", "-c", "echo no > /escape-marker"),
+            TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        operations = self.session(task_id)["metadata"]["operations"]
+        self.assertEqual([op["state"] for op in operations],
+                         ["succeeded", "succeeded", "failed"])
+        results = [json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], op["result_ref"]))
+            for op in operations]
+        self.assertIn("exit 0\nhello", results[0]["blocks"][0]["text"])
+        self.assertEqual((self.root / "made.txt").read_text().strip(), "made")
+        self.assertIn("exit", results[2]["blocks"][0]["text"])
+        self.assertFalse(Path("/escape-marker").exists())
+
+    def test_run_command_denials_need_no_sandbox(self):
+        # Outside the allowlist, missing allowlist, bad argv — all denials.
+        cases = [
+            ({"command_root": str(self.root), "allowed_commands": [["/bin/echo"]]},
+             command_turn("/bin/rm", "x"), "outside"),
+            ({"command_root": str(self.root), "allowed_commands": []},
+             command_turn("/bin/echo", "x"), "allowed_commands"),
+            ({"allowed_commands": [["/bin/echo"]]},
+             command_turn("/bin/echo", "x"), "command_root"),
+        ]
+        for index, (policy, turn, expect) in enumerate(cases):
+            task_id = self.submit(key="cmd-%d" % index,
+                                  tools=[COMMAND_TOOL], policy=policy)
+            self.serve_turns(turn, TEXT_TURN)
+            supervise(self.runtime, task_id, base_url=self.base,
+                      credential_root=self.root)
+            operation, = self.session(task_id)["metadata"]["operations"]
+            result = json.loads(self.runtime.store.database.get_artifact(
+                self.session(task_id)["session_id"], operation["result_ref"]))
+            self.assertEqual(result["outcome"], "denied", expect)
+            self.assertIn(expect, result["blocks"][-1]["text"], expect)
+
+    def test_run_command_environment_and_timeout(self):
+        from harness_runtime import sandbox
+        if not sandbox.capability()["available"]:
+            self.skipTest("no sandbox backend on this host")
+        task_id = self.submit(**self.command_config(
+            [["/usr/bin/env"], ["/bin/sleep"]], command_timeout_seconds=1))
+        with unittest.mock.patch.dict(os.environ,
+                                      {"OPENAI_API_KEY": "sk-test-secret"}):
+            self.serve_turns(command_turn("/usr/bin/env"),
+                             command_turn("/bin/sleep", "5"), TEXT_TURN)
+            supervise(self.runtime, task_id, base_url=self.base,
+                      credential_root=self.root)
+        operations = self.session(task_id)["metadata"]["operations"]
+        env_result = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operations[0]["result_ref"]))
+        env_text = env_result["blocks"][0]["text"]
+        self.assertNotIn("OPENAI_API_KEY", env_text)
+        self.assertNotIn("PYTHONPATH", env_text)
+        timeout_result = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operations[1]["result_ref"]))
+        self.assertIn("timed out", timeout_result["blocks"][-1]["text"])
 
     def test_repeated_failures_stop_before_the_step_limit(self):
         task_id = self.submit(tools=[READ_TOOL], max_steps=16,

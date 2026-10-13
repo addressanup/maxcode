@@ -135,11 +135,12 @@ def agent_config(config):
                     or type(tool["parameters"]) is not dict):
                 raise InvalidSnapshot("Tool %d needs name, description and a parameters object" % (index + 1))
     policy = config["policy"]
-    if type(policy) is not dict or set(policy) - {"read_root", "write_root",
-                                                 "requires_approval", "budget"}:
-        raise InvalidSnapshot("Agent policy may set read_root, write_root, "
-                              "requires_approval and budget")
-    for key in ("read_root", "write_root"):
+    if type(policy) is not dict or set(policy) - {
+            "read_root", "write_root", "command_root", "requires_approval",
+            "budget", "allowed_commands", "command_timeout_seconds", "network"}:
+        raise InvalidSnapshot(
+            "Agent policy may set roots, requires_approval, budget and command rules")
+    for key in ("read_root", "write_root", "command_root"):
         if key in policy:
             root = policy[key]
             if type(root) is not str or not root.startswith("/") or len(root) > 4096:
@@ -160,6 +161,18 @@ def agent_config(config):
         for key in ("max_read_bytes", "max_write_bytes"):
             if key in budget:
                 _integer(budget[key], 1, 2**53, "policy.budget." + key)
+    if "allowed_commands" in policy:
+        commands = policy["allowed_commands"]
+        if (type(commands) is not list or len(commands) > 64 or
+                any(type(prefix) is not list or not 1 <= len(prefix) <= 32 or
+                    any(type(part) is not str or not part for part in prefix)
+                    for prefix in commands)):
+            raise InvalidSnapshot("policy.allowed_commands lists argv prefixes")
+    if "command_timeout_seconds" in policy:
+        _integer(policy["command_timeout_seconds"], 1, 300,
+                 "policy.command_timeout_seconds")
+    if "network" in policy and type(policy["network"]) is not bool:
+        raise InvalidSnapshot("policy.network is a boolean")
     _integer(config["max_steps"], 1, 64, "Maximum steps")
     _integer(config["output_limit"], 1, 1048576, "Output limit bytes")
     return {"fixture": "agent", "model": config["model"],
