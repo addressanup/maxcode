@@ -26,7 +26,7 @@ from .terminal_state import Terminals, new_terminal, settle_terminal, terminal_c
 ACTIVE = frozenset(("starting", "running", "stopping"))
 TERMINAL = frozenset(("finished", "failed", "cancelled", "interrupted"))
 PROCESS_FINAL = frozenset(("exited", "not_started", "unknown"))
-RUNTIME_FORMAT = 11
+RUNTIME_FORMAT = 12
 SESSION_COLUMN = "session_id TEXT REFERENCES sessions(session_id) DEFERRABLE INITIALLY DEFERRED"
 SESSION_DDL = (
     "CREATE UNIQUE INDEX runtime_session_identity ON runtime_tasks (session_id)",
@@ -50,7 +50,7 @@ QUEUE_DDL = (
 )
 DDL = (
     "CREATE TABLE runtime_format (version INTEGER NOT NULL)",
-    "INSERT INTO runtime_format VALUES (11)",
+    "INSERT INTO runtime_format VALUES (12)",
     """CREATE TABLE runtime_tasks (
         task_id TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE,
         launch_id TEXT NOT NULL UNIQUE, config TEXT NOT NULL,
@@ -62,7 +62,8 @@ DDL = (
         process_tracking TEXT NOT NULL DEFAULT 'direct_children',
         process_resources TEXT NOT NULL DEFAULT '[]',
         execution_scope TEXT NOT NULL DEFAULT '{"mode":"direct_child","state":"untracked","reason_code":null}',
-        %s, terminal TEXT, resource_limits TEXT, sandbox TEXT
+        %s, terminal TEXT, resource_limits TEXT, sandbox TEXT,
+        candidate TEXT
     )""" % SESSION_COLUMN,
     """CREATE TABLE runtime_events (
         task_id TEXT NOT NULL REFERENCES runtime_tasks(task_id),
@@ -99,6 +100,7 @@ def fixture_config(steps=10, interval_ms=100, output_limit=65536):
 
 
 AGENT_KEYS = {"fixture", "model", "credential", "task", "instructions",
+              "contract",
               "tools", "policy", "max_steps", "output_limit"}
 
 
@@ -194,11 +196,32 @@ def agent_config(config, workspace=False):
     if "approval_expiry_seconds" in policy:
         _integer(policy["approval_expiry_seconds"], 1, 86400,
                  "policy.approval_expiry_seconds")
+    contract = config["contract"]
+    if contract is not None:
+        if type(contract) is not dict or set(contract) != {"checks"}:
+            raise InvalidSnapshot("An agent contract declares a checks list")
+        checks = contract["checks"]
+        if type(checks) is not list or not 1 <= len(checks) <= 16:
+            # Q1: an empty check set must not yield a passed result.
+            raise InvalidSnapshot("contract.checks declares 1-16 checks")
+        for index, check in enumerate(checks):
+            if (type(check) is not dict
+                    or not {"id", "argv"} <= set(check) <= {"id", "argv", "timeout_seconds"}
+                    or type(check["id"]) is not str or not 1 <= len(check["id"]) <= 64
+                    or type(check["argv"]) is not list or not 1 <= len(check["argv"]) <= 32
+                    or any(type(part) is not str or not part for part in check["argv"])):
+                raise InvalidSnapshot("contract.checks[%d] needs an id and an argv list" % index)
+            if "timeout_seconds" in check:
+                _integer(check["timeout_seconds"], 1, 3600,
+                         "contract.checks[%d].timeout_seconds" % index)
+        if len({check["id"] for check in checks}) != len(checks):
+            raise InvalidSnapshot("contract.checks ids must be unique")
     _integer(config["max_steps"], 1, 64, "Maximum steps")
     _integer(config["output_limit"], 1, 1048576, "Output limit bytes")
     return {"fixture": "agent", "model": config["model"],
             "credential": config["credential"], "task": config["task"],
             "instructions": instructions, "tools": tools, "policy": policy,
+            "contract": contract,
             "max_steps": config["max_steps"], "output_limit": config["output_limit"]}
 
 
@@ -272,6 +295,13 @@ class TaskStore:
                     # without fencing the process in.
                     db.execute("ALTER TABLE runtime_tasks ADD COLUMN sandbox TEXT")
                     db.execute("UPDATE runtime_format SET version = 11")
+                    versions = [11]
+                if versions == [11]:
+                    # Format-11 code would verify a workspace without
+                    # recording the candidate it checked.
+                    db.execute("ALTER TABLE runtime_tasks ADD COLUMN candidate TEXT")
+                    db.execute("UPDATE runtime_format SET version = 12")
+                    versions = [12]
                 elif versions != [RUNTIME_FORMAT]:
                     raise IncompatibleStore("Unsupported diagnostic runtime format")
 
@@ -287,6 +317,11 @@ class TaskStore:
         state = row["state"]
         task_state = {"starting": "running", "stopping": "running",
                       "finished": "needs_verification", "interrupted": "recovering"}.get(state, state)
+        candidate = json.loads(row["candidate"]) if row["candidate"] else None
+        verification = candidate["verification_state"] if candidate else "unchecked"
+        if state == "finished":
+            task_state = {"passed": "ready_for_review",
+                          "failed": "failed"}.get(verification, "needs_verification")
         actions = ["status", "attach"]
         if state in ACTIVE or state == "queued":
             actions.append("cancel")
@@ -299,7 +334,7 @@ class TaskStore:
                 "session_inference" if json.loads(row["config"]).get("fixture") == "agent"
                 else "trusted_counter_fixture"),
             "task_state": task_state, "run_state": state,
-            "verification_state": "unchecked", "acceptance_state": "unaccepted",
+            "verification_state": verification, "acceptance_state": "unaccepted",
             "state_version": row["version"], "config": json.loads(row["config"]),
             "workspace": json.loads(row["workspace"]) if row["workspace"] else None,
             "owner_token": row["owner"], "supervisor_pid": row["supervisor_pid"],
@@ -320,6 +355,8 @@ class TaskStore:
             snapshot["resource_limits"] = json.loads(row["resource_limits"])
         if row["sandbox"] is not None:
             snapshot["sandbox"] = json.loads(row["sandbox"])
+        if candidate is not None:
+            snapshot["candidate"] = candidate
         return snapshot
 
     def _event(self, db, task_id, kind, resource_id=None, *, terminal_id=None, input_id=None,
@@ -1045,6 +1082,24 @@ class TaskStore:
         """The newest unconsumed model.swap request, or None."""
         with self.database._transaction() as db:
             return self._pending_swap(db, task_id)
+
+    def record_verification(self, task_id, candidate, *, expected_version):
+        """Record a captured candidate and its check evidence atomically.
+
+        The compare-and-set on the task version is the race guard: a run
+        resumed mid-verify bumps the version, this write conflicts, and
+        the stale evidence is discarded rather than bound to new work.
+        """
+        with self.database._transaction(write=True) as db:
+            row = self._row(db, task_id)
+            if row["version"] != expected_version:
+                raise Conflict("The task changed while verification ran")
+            db.execute("UPDATE runtime_tasks SET candidate = ?, version = version + 1 "
+                       "WHERE task_id = ?", (canonical_json(candidate), task_id))
+            self._event(db, task_id, "verification.settled",
+                        extra={"candidate": {"id": candidate["candidate_id"],
+                                             "tree": candidate["tree"],
+                                             "state": candidate["verification_state"]}})
 
     def swap_request(self, task_id, swap_id):
         """The recorded model.swap request for one swap id, or None."""

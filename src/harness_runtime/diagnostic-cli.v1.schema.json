@@ -23,6 +23,7 @@
         "doctor",
         null,
         "diff",
+        "verify",
         "workspace",
         "service",
         "input",
@@ -651,6 +652,7 @@
             "queued",
             "running",
             "needs_verification",
+            "ready_for_review",
             "failed",
             "cancelled",
             "recovering"
@@ -669,7 +671,13 @@
           ]
         },
         "verification_state": {
-          "const": "unchecked"
+          "enum": [
+            "unchecked",
+            "checking",
+            "passed",
+            "failed",
+            "unresolved"
+          ]
         },
         "acceptance_state": {
           "const": "unaccepted"
@@ -745,6 +753,7 @@
                 "instructions",
                 "tools",
                 "policy",
+                "contract",
                 "max_steps",
                 "output_limit"
               ],
@@ -904,6 +913,56 @@
                       }
                     }
                   }
+                },
+                "contract": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "checks"
+                      ],
+                      "properties": {
+                        "checks": {
+                          "type": "array",
+                          "minItems": 1,
+                          "maxItems": 16,
+                          "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "id",
+                              "argv"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 64
+                              },
+                              "argv": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 32,
+                                "items": {
+                                  "type": "string",
+                                  "minLength": 1
+                                }
+                              },
+                              "timeout_seconds": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 3600
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  ]
                 },
                 "max_steps": {
                   "type": "integer",
@@ -1079,6 +1138,9 @@
             "backend"
           ],
           "additionalProperties": false
+        },
+        "candidate": {
+          "$ref": "#/$defs/verificationRecord"
         }
       },
       "required": [
@@ -1593,7 +1655,8 @@
                 8,
                 9,
                 10,
-                11
+                11,
+                12
               ]
             },
             "state_directory": {
@@ -1998,8 +2061,164 @@
               "$ref": "#/$defs/inferResult"
             }
           }
+        },
+        {
+          "type": "object",
+          "required": [
+            "verification",
+            "snapshot"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "verification": {
+              "$ref": "#/$defs/verificationRecord"
+            },
+            "snapshot": {
+              "$ref": "#/$defs/snapshot"
+            }
+          }
         }
       ]
+    },
+    "verificationRecord": {
+      "type": "object",
+      "required": [
+        "candidate_id",
+        "tree",
+        "base_revision",
+        "status_base64",
+        "captured_at",
+        "verified_at",
+        "contract_checks",
+        "verification_state",
+        "checks"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "candidate_id": {
+          "type": "string",
+          "pattern": "^candidate-[0-9a-f]{32}$"
+        },
+        "tree": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+        },
+        "base_revision": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+        },
+        "status_base64": {
+          "type": "string"
+        },
+        "captured_at": {
+          "type": "string"
+        },
+        "verified_at": {
+          "type": "string"
+        },
+        "contract_checks": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "verification_state": {
+          "enum": [
+            "unchecked",
+            "checking",
+            "passed",
+            "failed",
+            "unresolved"
+          ]
+        },
+        "checks": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "required": [
+              "check_id",
+              "argv",
+              "outcome",
+              "reason_code",
+              "exit_code",
+              "output_tail",
+              "output_capped",
+              "elapsed_ms",
+              "environment"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "check_id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              },
+              "argv": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "items": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "outcome": {
+                "enum": [
+                  "passed",
+                  "failed",
+                  "error"
+                ]
+              },
+              "reason_code": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "exit_code": {
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "output_tail": {
+                "type": "string",
+                "maxLength": 8192
+              },
+              "output_capped": {
+                "type": "boolean"
+              },
+              "elapsed_ms": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "environment": {
+                "type": "object",
+                "required": [
+                  "cwd",
+                  "timeout_seconds",
+                  "environment"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "cwd": {
+                    "const": "candidate-copy"
+                  },
+                  "timeout_seconds": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 3600
+                  },
+                  "environment": {
+                    "const": "minimal-scrubbed"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     },
     "workspace": {
       "type": "object",

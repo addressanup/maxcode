@@ -86,21 +86,22 @@ class Git:
         if match is None or tuple(map(int, match.groups())) < (2, 31):
             raise WorkspaceUnsupported("Git 2.31 or newer is required")
 
-    def run(self, directory, *arguments, allowed=(0,)):
+    def run(self, directory, *arguments, allowed=(0,), env_extra=None):
         command = [self.executable, "--no-pager", "-c", "core.hooksPath=" + os.devnull,
                    "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
                    "-c", "core.attributesFile=" + os.devnull, "-c", "submodule.recurse=false",
                    "-c", "gc.auto=0", "-c", "maintenance.auto=false", *arguments]
+        env = self.environment if env_extra is None else dict(self.environment, **env_extra)
         try:
             if self.process_owner is not None:
                 # The store imports workspace_request from this module; defer
                 # the runtime-dependent broker import until execution.
                 from .broker import WorkspaceGitBroker
                 broker = WorkspaceGitBroker(self.process_owner, self.process_owner.lease)
-                result = broker.run_git(command, cwd=directory, env=self.environment,
+                result = broker.run_git(command, cwd=directory, env=env,
                                         timeout=GIT_TIMEOUT, output_limit=OUTPUT_LIMIT)
             else:
-                result = run_process(command, cwd=directory, env=self.environment,
+                result = run_process(command, cwd=directory, env=env,
                                      timeout=GIT_TIMEOUT, output_limit=OUTPUT_LIMIT)
         except ProcessLaunchFailed as exc:
             raise WorkspaceError("Git process could not start") from exc
@@ -243,3 +244,33 @@ class Workspaces:
         # This remains an observational diff, not a verified candidate or a lock on user edits.
         self.inspect(task_id)
         return report
+
+    def capture(self, task_id):
+        """Freeze the owned worktree as a stable Git tree digest.
+
+        A temporary index seeded from the recorded base revision is synced
+        to the worktree (`add -A` covers tracked edits, deletions, modes,
+        symlink targets and included untracked files; ignored paths stay
+        excluded) and `write-tree` names the result immutably. The
+        worktree's own index and HEAD are untouched.
+        """
+        report = self.inspect(task_id)
+        plan = report["workspace"]["plan"]
+        path = Path(plan["path"])
+        index = Path(report["workspace"]["identity"]["git_dir"]) / "maxcode-verify.index"
+        env = {"GIT_INDEX_FILE": str(index)}
+        try:
+            self.git.run(path, "read-tree", plan["base_revision"], env_extra=env)
+            self.git.run(path, "add", "-A", "--", ".", env_extra=env)
+            tree = self.git.run(path, "write-tree", env_extra=env).strip().decode("ascii")
+        finally:
+            try:
+                index.unlink()
+            except FileNotFoundError:
+                pass
+        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", tree):
+            raise WorkspaceError("Git did not return a full tree ID")
+        report = self.inspect(task_id)
+        return {"tree": tree, "base_revision": plan["base_revision"],
+                "status_base64": report["status_base64"],
+                "worktree": str(path)}

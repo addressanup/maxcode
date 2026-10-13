@@ -117,7 +117,8 @@ def agent_request(credential, **overrides):
               "credential": credential, "task": "List the directory.",
               "instructions": [{"authority": "system",
                                 "text": "You are a coding agent."}],
-              "tools": None, "policy": {}, "max_steps": 8, "output_limit": 4096}
+              "tools": None, "policy": {}, "contract": None,
+              "max_steps": 8, "output_limit": 4096}
     config.update(overrides)
     return config
 
@@ -143,11 +144,24 @@ class AgentConfigTests(unittest.TestCase):
             dict(self.valid(), policy={"budget": "flat"}),
             dict(self.valid(), policy={"budget": {"max_operations": 0}}),
             dict(self.valid(), policy={"budget": {"max_turns": 10}}),
+            dict(self.valid(), contract={"checks": []}),
+            dict(self.valid(), contract={"tests": [["true"]]}),
+            dict(self.valid(), contract={"checks": [{"id": "c"}]}),
+            dict(self.valid(), contract={"checks": [{"id": "c", "argv": []}]}),
+            dict(self.valid(), contract={"checks": [{"id": "c", "argv": ["true"],
+                                                     "timeout_seconds": 0}]}),
+            dict(self.valid(), contract={"checks": [{"id": "c", "argv": ["a"]},
+                                                    {"id": "c", "argv": ["b"]}]}),
             {k: v for k, v in self.valid().items() if k != "task"},
+            {k: v for k, v in self.valid().items() if k != "contract"},
         ]
         for config in bad:
             with self.assertRaises(InvalidSnapshot, msg=str(config)[:80]):
                 agent_config(config)
+        preserved = agent_config(dict(
+            self.valid(), contract={"checks": [{"id": "c", "argv": ["make", "test"],
+                                                "timeout_seconds": 30}]}))
+        self.assertEqual(preserved["contract"]["checks"][0]["id"], "c")
 
 
 class AgentRunTests(ProviderTestCase):
@@ -1048,9 +1062,9 @@ class AgentRunTests(ProviderTestCase):
         self.assertIn("notes.txt", text)
         self.assertNotIn(".env", text)
 
-    def repository(self):
+    def repository(self, name="source"):
         from harness_runtime.git_workspace import Git, workspace_request
-        repo = self.root / "source"
+        repo = self.root / name
         repo.mkdir()
         git = Git()
         git.run(repo, "init", "-q")
@@ -1410,6 +1424,132 @@ class AgentRunTests(ProviderTestCase):
         result = json.loads(self.runtime.store.database.get_artifact(
             session["session_id"], operation["result_ref"]))
         self.assertIn("rejected", result["blocks"][-1]["text"])
+
+    # --- completion contract and verification (A4) --------------------------
+
+    def contract(self, *checks):
+        return {"checks": [dict(id="check-%d" % index, argv=list(argv), **extra)
+                           for index, (argv, extra) in enumerate(checks)]}
+
+    def workspace_run(self, checks, key="submit-verify", name="source"):
+        from harness_runtime.verification import verify
+        repo, request = self.repository(name)
+        task_id = self.submit(key=key, workspace=request,
+                              tools=[WRITE_TOOL], policy={},
+                              contract=self.contract(*checks))
+        self.serve_turns(write_turn("notes.txt", "delta beta\n"), TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        self.assertEqual(self.runtime.store.get(task_id)["run_state"], "finished")
+        return repo, task_id, verify
+
+    def test_verify_passes_and_binds_evidence_to_the_candidate(self):
+        repo, task_id, verify = self.workspace_run(
+            [(["grep", "-q", "delta", "notes.txt"], {})])
+        record = verify(self.runtime, task_id)
+        self.assertEqual(record["verification_state"], "passed")
+        self.assertRegex(record["tree"], r"^[0-9a-f]{40}$")
+        self.assertNotEqual(record["tree"], "0" * 40)
+        check, = record["checks"]
+        self.assertEqual((check["outcome"], check["exit_code"]), ("passed", 0))
+        self.assertEqual(check["argv"], ["grep", "-q", "delta", "notes.txt"])
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual(snapshot["verification_state"], "passed")
+        self.assertEqual(snapshot["task_state"], "ready_for_review")
+        self.assertEqual(snapshot["candidate"]["candidate_id"],
+                         record["candidate_id"])
+        events = self.runtime.store.events_after(
+            task_id, {"stream": "task_control", "task_id": task_id,
+                      "sequence": 0})
+        settled, = [e for e in events["events"]
+                    if e["type"] == "verification.settled"]
+        self.assertEqual(settled["payload"]["candidate"]["state"], "passed")
+        # A re-capture sees the same tree: the check ran on a copy.
+        self.assertEqual(
+            verify(self.runtime, task_id)["verification_state"], "passed")
+
+    def test_verify_failed_check_fails_the_task(self):
+        repo, task_id, verify = self.workspace_run(
+            [(["/bin/sh", "-c", "test -f missing.txt"], {})])
+        record = verify(self.runtime, task_id)
+        self.assertEqual(record["verification_state"], "failed")
+        check, = record["checks"]
+        self.assertEqual((check["outcome"], check["exit_code"]), ("failed", 1))
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual((snapshot["task_state"], snapshot["verification_state"]),
+                         ("failed", "failed"))
+
+    def test_verify_check_errors_are_unresolved_not_failures(self):
+        repo, task_id, verify = self.workspace_run(
+            [(["./no-such-program"], {}),
+             (["/bin/sh", "-c", "sleep 5"], {"timeout_seconds": 1})])
+        record = verify(self.runtime, task_id)
+        self.assertEqual(record["verification_state"], "unresolved")
+        self.assertEqual([c["outcome"] for c in record["checks"]],
+                         ["error", "error"])
+        self.assertEqual([c["reason_code"] for c in record["checks"]],
+                         ["process_launch_failed", "process_deadline_exceeded"])
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual((snapshot["task_state"], snapshot["verification_state"]),
+                         ("needs_verification", "unresolved"))
+
+    def test_check_writes_stay_inside_the_disposable_copy(self):
+        repo, task_id, verify = self.workspace_run(
+            [(["/bin/sh", "-c", "echo junk > .check-marker; "
+               "grep -q delta notes.txt"], {})])
+        record = verify(self.runtime, task_id)
+        self.assertEqual(record["verification_state"], "passed")
+        worktree = Path(self.runtime.store.get(task_id)["workspace"]["plan"]["path"])
+        self.assertFalse((worktree / ".check-marker").exists())
+        self.assertEqual(verify(self.runtime, task_id)["tree"], record["tree"])
+
+    def test_verify_needs_a_contract_and_a_settled_workspace_run(self):
+        from harness_runtime.verification import verify
+        from harness_runtime.git_workspace import WorkspaceUnsupported
+        repo, request = self.repository()
+        task_id = self.submit(key="v-nocontract", workspace=request,
+                              tools=[WRITE_TOOL], policy={})
+        with self.assertRaises(Conflict):  # still queued, not settled
+            verify(self.runtime, task_id)
+        self.serve(TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        with self.assertRaises(InvalidSnapshot):  # Q1: no contract, no pass
+            verify(self.runtime, task_id)
+        # A contract on a workspace-less task is honest unsupported.
+        task_id = self.submit(key="v-noworkspace",
+                              contract=self.contract(
+                                  (["/bin/sh", "-c", "true"], {})))
+        self.serve(TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        with self.assertRaises(WorkspaceUnsupported):
+            verify(self.runtime, task_id)
+
+    def test_verification_commit_conflicts_on_a_moved_task(self):
+        repo, task_id, verify = self.workspace_run(
+            [(["/bin/sh", "-c", "true"], {})])
+        record = verify(self.runtime, task_id)
+        with self.assertRaises(Conflict):
+            self.runtime.store.record_verification(
+                task_id, dict(record, candidate_id="candidate-stale"),
+                expected_version=1)
+
+    def test_cli_verify_exit_codes(self):
+        repo, task_id, verify = self.workspace_run(
+            [(["/bin/sh", "-c", "true"], {})], key="submit-cli-verify")
+        code, response = invoke(
+            ["--state-dir", str(self.runtime.directory), "verify", task_id])
+        self.assertEqual(code, 0)
+        valid_cli(response)
+        self.assertEqual(response["result"]["snapshot"]["verification_state"],
+                         "passed")
+        repo, task_id, verify = self.workspace_run(
+            [(["/bin/sh", "-c", "false"], {})], key="submit-cli-verify-2",
+            name="source-2")
+        code, response = invoke(
+            ["--state-dir", str(self.runtime.directory), "verify", task_id])
+        self.assertEqual(code, 4)
 
 
 if __name__ == "__main__":

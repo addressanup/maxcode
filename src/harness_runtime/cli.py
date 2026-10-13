@@ -85,6 +85,10 @@ def parser():
     run.add_argument("--wait-seconds", type=int, default=0, help="Wait 0–120 seconds; timeout never cancels")
     run.add_argument("--repository", help="Local repository for a retained, task-specific Git worktree")
     run.add_argument("--base-revision", help="Full commit ID (default: HEAD observed during preparation)")
+    run.add_argument("--contract",
+                     help="Agent fixture: completion contract JSON file or '-' for stdin; "
+                          "{\"checks\": [{\"id\": …, \"argv\": […]}]} — nonempty, runs inside a "
+                          "disposable copy of the captured candidate")
     run.add_argument("--process-scope", choices=["direct-child", "linux-subreaper"], default="direct-child",
                      help="Linux subreaper mode drains descendants after each command; it is not isolation")
     tasks = sub.add_parser("tasks", help="Page through diagnostic tasks, newest first", epilog="Example: harness tasks --limit 20")
@@ -141,6 +145,10 @@ def parser():
     diff = sub.add_parser("diff", help="Inspect tracked changes against the recorded workspace base",
                           epilog="Example: harness diff TASK_ID")
     diff.add_argument("task_id")
+    verify = sub.add_parser(
+        "verify", help="Capture the workspace candidate and run the task's declared checks",
+        epilog="Example: harness verify TASK_ID — exit 4 on a completed failing check, 12 when evidence is unresolved")
+    verify.add_argument("task_id")
     workspace = sub.add_parser("workspace", help="Inspect a retained Git workspace",
                                epilog="Example: harness workspace inspect TASK_ID")
     workspace_sub = workspace.add_subparsers(dest="workspace_command", required=True, parser_class=Parser)
@@ -294,11 +302,13 @@ def _agent_config(args):
     instructions = DEFAULT_INSTRUCTIONS if text is None else _arg_json(text, "instructions")
     tools = _arg_json(_read_arg_text(None, args.tools, "tools"), "tools") if args.tools else None
     policy = _arg_json(_read_arg_text(None, args.policy, "policy"), "policy") if args.policy else {}
+    contract = (_arg_json(_read_arg_text(None, args.contract, "contract"), "contract")
+                if args.contract else None)
     if args.steps != 10 or args.interval_ms != 100 or args.lifetime_seconds != 30:
         raise InvalidSnapshot("--steps, --interval-ms and --lifetime-seconds apply to process fixtures")
     return {"fixture": "agent", "model": args.model, "credential": args.credential,
             "task": task, "instructions": instructions, "tools": tools,
-            "policy": policy,
+            "policy": policy, "contract": contract,
             "max_steps": args.max_steps, "output_limit": args.output_limit}
 
 
@@ -465,8 +475,15 @@ def dispatch(args):
     if command in ("diff", "workspace"):
         manager = Workspaces(runtime)
         return None, manager.diff(args.task_id) if command == "diff" else manager.inspect(args.task_id), 0
+    if command == "verify":
+        from .verification import verify as run_verification
+        record = run_verification(runtime, args.task_id)
+        return None, {"verification": record, "snapshot": runtime.status(args.task_id)}, \
+            {"passed": 0, "failed": 4, "unresolved": 12}[record["verification_state"]]
     receipt = None
     if command == "run":
+        if args.contract and args.fixture != "agent":
+            raise InvalidSnapshot("--contract applies to the agent fixture")
         config = (_agent_config(args) if args.fixture == "agent" else
                   terminal_config(args.lifetime_seconds, args.output_limit) if args.fixture == "terminal" else
                   fixture_config(args.steps, args.interval_ms, args.output_limit))
