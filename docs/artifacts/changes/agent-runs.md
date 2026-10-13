@@ -98,12 +98,16 @@ fixture broker.
     resolves before any authorization commit, so a denied operation is
     never left authorized. A spent token budget stops the drive loop
     before the next billed call as `finished` `token_limit`.
-  - Three executors exist. `read_file` reads UTF-8 inside the declared
+  - Four executors exist. `read_file` reads UTF-8 inside the declared
     `read_root` (≤ 64 KiB); `write_file` lands UTF-8 text inside
     `write_root` atomically (same-directory temporary + rename,
     ≤ 64 KiB, parent must exist) and reports `wrote`/`overwrote` with
-    the byte count. Escapes, missing parents and oversized content are
-    recorded outcomes. Both file tools deny a fixed sensitive-file set
+    the byte count. `edit_file` replaces one unique `old` text span
+    with `new` under the same write_root rules — a missing or repeated
+    match is a recorded error, and the write-byte budget counts the
+    full resulting file since the atomic rewrite writes all of it.
+    Escapes, missing parents and oversized content are
+    recorded outcomes. All three file tools deny a fixed sensitive-file set
     wherever a root points — `.env*` env files, private-key names
     (`id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`) and suffixes
     (`.pem`, `.key`, `.p12`, `.pfx`), common credential files

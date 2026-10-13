@@ -24,7 +24,7 @@ from . import sandbox, session_inference
 
 # The tools this gate can execute today. Declaring other tools is legal;
 # proposals for them are denied honestly.
-EXECUTABLE = {"read_file", "write_file", "run_command"}
+EXECUTABLE = {"read_file", "write_file", "edit_file", "run_command"}
 READ_CAP = 65536
 WRITE_CAP = 65536
 COMMAND_CAP = 65536
@@ -177,6 +177,67 @@ def _write_file(store, snapshot, operation, policy, byte_budget=None):
     return "ok", "%s %d bytes at %s" % (note, len(data), path), len(data)
 
 
+def _edit_file(store, snapshot, operation, policy, byte_budget=None):
+    """Resolve the edit_file proposal: replace one unique `old` with `new`.
+
+    Same boundaries as write_file — write_root, sensitive rules, atomic
+    rename, and the write-byte budget counts the full resulting file,
+    since the atomic rewrite writes all of it. An `old` text that is not
+    found, or that matches more than one place, is a recorded error the
+    model can fix by widening or narrowing the match.
+    """
+    root = policy.get("write_root")
+    if root is None:
+        return "deny", "edit_file requires a declared write_root", 0
+    arguments = json.loads(store.get_artifact(
+        snapshot["session_id"], operation["arguments_ref"]))
+    path = arguments.get("path")
+    old, new = arguments.get("old"), arguments.get("new")
+    if type(path) is not str or type(old) is not str or type(new) is not str:
+        return "deny", "edit_file needs path, old and new strings", 0
+    if not old:
+        return "deny", "edit_file needs a nonempty old string", 0
+    base = Path(root).resolve()
+    target = (base / path).resolve()
+    if base != target and base not in target.parents:
+        return "deny", "path resolves outside the declared write_root", 0
+    if _sensitive(target, store.path.parent):
+        return "deny", "path matches a sensitive-file rule", 0
+    if target.is_dir():
+        return "error", "the target is a directory", 0
+    try:
+        data = target.read_bytes()
+    except OSError as exc:
+        return "error", "read failed: %s" % (exc.strerror or exc), 0
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return "error", "file is not valid UTF-8", len(data)
+    if text.count(old) != 1:
+        count = text.count(old)
+        if count == 0:
+            return "error", "the old text was not found", 0
+        return ("error", "the old text matches %d places; "
+                "make it unique" % count, 0)
+    encoded = text.replace(old, new, 1).encode("utf-8")
+    if len(encoded) > WRITE_CAP:
+        return "deny", "the resulting file exceeds the %d byte write cap" % WRITE_CAP, 0
+    if byte_budget is not None and len(encoded) > byte_budget:
+        return ("deny", "resulting file of %d bytes exceeds the write "
+                "budget remainder (%d)" % (len(encoded), byte_budget), 0)
+    temporary = target.with_name(target.name + ".maxcode-tmp")
+    try:
+        temporary.write_bytes(encoded)
+        os.replace(temporary, target)
+    except OSError as exc:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return "error", "write failed: %s" % (exc.strerror or exc), len(encoded)
+    return "ok", "edited %s (%d → %d bytes)" % (path, len(data), len(encoded)), len(encoded)
+
+
 def _run_command(store, snapshot, operation, policy, byte_budget=None):
     """Resolve the run_command proposal inside the OS sandbox.
 
@@ -268,7 +329,8 @@ def _config_root():
         return None
 
 
-_BYTE_BUDGETS = {"read_file": "max_read_bytes", "write_file": "max_write_bytes"}
+_BYTE_BUDGETS = {"read_file": "max_read_bytes", "write_file": "max_write_bytes",
+                 "edit_file": "max_write_bytes"}
 
 
 def _remainder(store, snapshot, budget, tool_name):
@@ -359,7 +421,7 @@ def _resolve(store, snapshot, operation, declared, requires_approval, policy,
     remainder = (_remainder(store, snapshot, budget, name)
                  if name in _BYTE_BUDGETS else None)
     execute = {"read_file": _read_file, "write_file": _write_file,
-               "run_command": _run_command}[name]
+               "edit_file": _edit_file, "run_command": _run_command}[name]
     status, text, nbytes = execute(store, snapshot, operation, policy,
                                    byte_budget=remainder)
     if status == "deny":

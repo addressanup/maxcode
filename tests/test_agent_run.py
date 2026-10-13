@@ -92,6 +92,18 @@ COMMAND_TOOL = {"name": "run_command", "description": "Run an allowed command",
                                "properties": {"argv": {"type": "array"}},
                                "required": ["argv"]}}
 
+EDIT_TOOL = {"name": "edit_file",
+             "description": "Replace one unique text span inside the root",
+             "parameters": {"type": "object",
+                            "properties": {"path": {"type": "string"},
+                                           "old": {"type": "string"},
+                                           "new": {"type": "string"}},
+                            "required": ["path", "old", "new"]}}
+
+
+def edit_turn(path, old, new):
+    return tool_turn("edit_file", "call_e", path=path, old=old, new=new)
+
 
 def agent_request(credential, **overrides):
     config = {"fixture": "agent", "model": "gpt-6.1-sol",
@@ -828,6 +840,69 @@ class AgentRunTests(ProviderTestCase):
         self.assertEqual(result["outcome"], "denied")
         self.assertIn("write budget", result["blocks"][-1]["text"])
         self.assertFalse((self.root / "b.txt").exists())
+
+    def test_edit_file_replaces_one_unique_span(self):
+        (self.root / "notes.txt").write_text("alpha beta beta gamma")
+        task_id = self.submit(tools=[EDIT_TOOL],
+                              policy={"write_root": str(self.root)})
+        self.serve_turns(edit_turn("notes.txt", "alpha beta", "delta"),
+                         TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        self.assertEqual((self.root / "notes.txt").read_text(),
+                         "delta beta gamma")
+        operation, = self.session(task_id)["metadata"]["operations"]
+        self.assertEqual(operation["state"], "succeeded")
+        result = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operation["result_ref"]))
+        self.assertIn("edited", result["blocks"][0]["text"])
+
+    def test_edit_file_reports_missing_and_ambiguous_spans(self):
+        (self.root / "notes.txt").write_text("same same")
+        task_id = self.submit(key="e-ambiguous", tools=[EDIT_TOOL],
+                              policy={"write_root": str(self.root)})
+        self.serve_turns(edit_turn("notes.txt", "same", "x"), TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        operation, = self.session(task_id)["metadata"]["operations"]
+        result = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operation["result_ref"]))
+        self.assertEqual(operation["state"], "failed")
+        self.assertIn("2 places", result["blocks"][-1]["text"])
+        self.assertEqual((self.root / "notes.txt").read_text(), "same same")
+
+        task_id = self.submit(key="e-missing", tools=[EDIT_TOOL],
+                              policy={"write_root": str(self.root)})
+        self.serve_turns(edit_turn("notes.txt", "absent", "x"), TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        operation, = self.session(task_id)["metadata"]["operations"]
+        result = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operation["result_ref"]))
+        self.assertEqual(operation["state"], "failed")
+        self.assertIn("not found", result["blocks"][-1]["text"])
+
+    def test_edit_file_fail_closed_paths(self):
+        task_id = self.submit(key="e-escape", tools=[EDIT_TOOL],
+                              policy={"write_root": str(self.root)})
+        self.serve_turns(edit_turn("../escape.txt", "a", "b"), TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        operation, = self.session(task_id)["metadata"]["operations"]
+        result = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operation["result_ref"]))
+        self.assertEqual(result["outcome"], "denied")
+        self.assertIn("outside", result["blocks"][-1]["text"])
+
+        task_id = self.submit(key="e-noroot", tools=[EDIT_TOOL])
+        self.serve_turns(edit_turn("out.txt", "a", "b"), TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        operation, = self.session(task_id)["metadata"]["operations"]
+        result = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operation["result_ref"]))
+        self.assertEqual(result["outcome"], "denied")
+        self.assertIn("write_root", result["blocks"][-1]["text"])
 
     def test_sensitive_files_deny_inside_a_broad_root(self):
         for name in (".env", "id_rsa", "server.pem", "notes.txt"):
