@@ -26,7 +26,7 @@ from .terminal_state import Terminals, new_terminal, settle_terminal, terminal_c
 ACTIVE = frozenset(("starting", "running", "stopping"))
 TERMINAL = frozenset(("finished", "failed", "cancelled", "interrupted"))
 PROCESS_FINAL = frozenset(("exited", "not_started", "unknown"))
-RUNTIME_FORMAT = 12
+RUNTIME_FORMAT = 13
 SESSION_COLUMN = "session_id TEXT REFERENCES sessions(session_id) DEFERRABLE INITIALLY DEFERRED"
 SESSION_DDL = (
     "CREATE UNIQUE INDEX runtime_session_identity ON runtime_tasks (session_id)",
@@ -50,7 +50,7 @@ QUEUE_DDL = (
 )
 DDL = (
     "CREATE TABLE runtime_format (version INTEGER NOT NULL)",
-    "INSERT INTO runtime_format VALUES (12)",
+    "INSERT INTO runtime_format VALUES (13)",
     """CREATE TABLE runtime_tasks (
         task_id TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE,
         launch_id TEXT NOT NULL UNIQUE, config TEXT NOT NULL,
@@ -63,7 +63,7 @@ DDL = (
         process_resources TEXT NOT NULL DEFAULT '[]',
         execution_scope TEXT NOT NULL DEFAULT '{"mode":"direct_child","state":"untracked","reason_code":null}',
         %s, terminal TEXT, resource_limits TEXT, sandbox TEXT,
-        candidate TEXT
+        candidate TEXT, acceptance TEXT
     )""" % SESSION_COLUMN,
     """CREATE TABLE runtime_events (
         task_id TEXT NOT NULL REFERENCES runtime_tasks(task_id),
@@ -302,6 +302,12 @@ class TaskStore:
                     db.execute("ALTER TABLE runtime_tasks ADD COLUMN candidate TEXT")
                     db.execute("UPDATE runtime_format SET version = 12")
                     versions = [12]
+                if versions == [12]:
+                    # Format-12 code would accept a candidate with no durable
+                    # record of what was accepted or why it lapsed.
+                    db.execute("ALTER TABLE runtime_tasks ADD COLUMN acceptance TEXT")
+                    db.execute("UPDATE runtime_format SET version = 13")
+                    versions = [13]
                 elif versions != [RUNTIME_FORMAT]:
                     raise IncompatibleStore("Unsupported diagnostic runtime format")
 
@@ -319,9 +325,13 @@ class TaskStore:
                       "finished": "needs_verification", "interrupted": "recovering"}.get(state, state)
         candidate = json.loads(row["candidate"]) if row["candidate"] else None
         verification = candidate["verification_state"] if candidate else "unchecked"
+        acceptance = json.loads(row["acceptance"]) if row["acceptance"] else None
+        acceptance_state = acceptance["state"] if acceptance else "unaccepted"
         if state == "finished":
             task_state = {"passed": "ready_for_review",
                           "failed": "failed"}.get(verification, "needs_verification")
+            if verification == "passed" and acceptance_state == "accepted":
+                task_state = "completed"
         actions = ["status", "attach"]
         if state in ACTIVE or state == "queued":
             actions.append("cancel")
@@ -334,7 +344,7 @@ class TaskStore:
                 "session_inference" if json.loads(row["config"]).get("fixture") == "agent"
                 else "trusted_counter_fixture"),
             "task_state": task_state, "run_state": state,
-            "verification_state": verification, "acceptance_state": "unaccepted",
+            "verification_state": verification, "acceptance_state": acceptance_state,
             "state_version": row["version"], "config": json.loads(row["config"]),
             "workspace": json.loads(row["workspace"]) if row["workspace"] else None,
             "owner_token": row["owner"], "supervisor_pid": row["supervisor_pid"],
@@ -357,6 +367,8 @@ class TaskStore:
             snapshot["sandbox"] = json.loads(row["sandbox"])
         if candidate is not None:
             snapshot["candidate"] = candidate
+        if acceptance is not None:
+            snapshot["acceptance"] = acceptance
         return snapshot
 
     def _event(self, db, task_id, kind, resource_id=None, *, terminal_id=None, input_id=None,
@@ -1100,6 +1112,45 @@ class TaskStore:
                         extra={"candidate": {"id": candidate["candidate_id"],
                                              "tree": candidate["tree"],
                                              "state": candidate["verification_state"]}})
+            # New evidence replaces the candidate an acceptance bound to;
+            # the decision survives as invalidated history in one commit.
+            self._invalidate_acceptance(db, task_id, "candidate_replaced")
+
+    def _invalidate_acceptance(self, db, task_id, reason):
+        """Flip an accepted decision to invalidated inside its caller's
+        transaction; unaccepted or already-invalidated records stay put."""
+        row = self._row(db, task_id)
+        if not row["acceptance"]:
+            return
+        acceptance = json.loads(row["acceptance"])
+        if acceptance["state"] != "accepted":
+            return
+        acceptance = dict(acceptance, state="invalidated",
+                          invalidated_at=_now(), invalidation_reason=reason)
+        db.execute("UPDATE runtime_tasks SET acceptance = ? WHERE task_id = ?",
+                   (canonical_json(acceptance), task_id))
+        self._event(db, task_id, "acceptance.invalidated",
+                    extra={"acceptance": {"id": acceptance["decision_id"],
+                                          "candidate_id": acceptance["candidate_id"],
+                                          "reason": reason}})
+
+    def record_acceptance(self, task_id, acceptance, *, expected_version):
+        """Commit a user acceptance bound to the named candidate.
+
+        The version compare-and-set is the same race guard as
+        record_verification: a task that moved mid-review conflicts and
+        the decision is not recorded against newer work.
+        """
+        with self.database._transaction(write=True) as db:
+            row = self._row(db, task_id)
+            if row["version"] != expected_version:
+                raise Conflict("The task changed while acceptance was recorded")
+            db.execute("UPDATE runtime_tasks SET acceptance = ?, version = version + 1 "
+                       "WHERE task_id = ?", (canonical_json(acceptance), task_id))
+            self._event(db, task_id, "acceptance.decided",
+                        extra={"acceptance": {"id": acceptance["decision_id"],
+                                              "candidate_id": acceptance["candidate_id"],
+                                              "state": "accepted"}})
 
     def swap_request(self, task_id, swap_id):
         """The recorded model.swap request for one swap id, or None."""
@@ -1196,11 +1247,16 @@ class TaskStore:
             db.execute("""UPDATE runtime_tasks SET version = version + 1,
                 state = 'queued', reason = 'resume_queued', run_id = ?, launch_id = ?,
                 owner = NULL, supervisor_pid = NULL, owner_generation = 0,
-                process_pid = NULL, exit_code = NULL WHERE task_id = ?""",
+                process_pid = NULL, exit_code = NULL, candidate = NULL
+                WHERE task_id = ?""",
                        (run_id, _id("launch"), task_id))
             self._event(db, task_id, "run.resume", extra={"resume": {
                 "from_run_id": row["run_id"], "to_run_id": run_id,
                 "from_reason": row["reason"]}})
+            # A new run attempt makes the old candidate's evidence stale:
+            # the candidate column clears above and a recorded acceptance
+            # invalidates in the same commit, before any dispatch.
+            self._invalidate_acceptance(db, task_id, "new_run")
             return self._receipt(db, idempotency_key, digest, self._snapshot(self._row(db, task_id)))
 
     def cancel(self, task_id, *, idempotency_key):

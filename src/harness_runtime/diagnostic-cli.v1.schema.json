@@ -24,6 +24,7 @@
         null,
         "diff",
         "verify",
+        "accept",
         "workspace",
         "service",
         "input",
@@ -653,6 +654,7 @@
             "running",
             "needs_verification",
             "ready_for_review",
+            "completed",
             "failed",
             "cancelled",
             "recovering"
@@ -680,7 +682,11 @@
           ]
         },
         "acceptance_state": {
-          "const": "unaccepted"
+          "enum": [
+            "unaccepted",
+            "accepted",
+            "invalidated"
+          ]
         },
         "state_version": {
           "type": "integer",
@@ -1141,6 +1147,9 @@
         },
         "candidate": {
           "$ref": "#/$defs/verificationRecord"
+        },
+        "acceptance": {
+          "$ref": "#/$defs/acceptanceRecord"
         }
       },
       "required": [
@@ -1656,7 +1665,8 @@
                 9,
                 10,
                 11,
-                12
+                12,
+                13
               ]
             },
             "state_directory": {
@@ -2077,8 +2087,79 @@
               "$ref": "#/$defs/snapshot"
             }
           }
+        },
+        {
+          "type": "object",
+          "required": [
+            "acceptance",
+            "snapshot"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "acceptance": {
+              "$ref": "#/$defs/acceptanceRecord"
+            },
+            "snapshot": {
+              "$ref": "#/$defs/snapshot"
+            }
+          }
         }
       ]
+    },
+    "acceptanceRecord": {
+      "type": "object",
+      "required": [
+        "decision_id",
+        "candidate_id",
+        "tree",
+        "contract_checks",
+        "state",
+        "decided_at",
+        "invalidated_at",
+        "invalidation_reason"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "decision_id": {
+          "type": "string",
+          "pattern": "^decision-[0-9a-f]{32}$"
+        },
+        "candidate_id": {
+          "type": "string",
+          "pattern": "^candidate-[0-9a-f]{32}$"
+        },
+        "tree": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}([0-9a-f]{24})?$"
+        },
+        "contract_checks": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16
+        },
+        "state": {
+          "enum": [
+            "accepted",
+            "invalidated"
+          ]
+        },
+        "decided_at": {
+          "type": "string"
+        },
+        "invalidated_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "invalidation_reason": {
+          "enum": [
+            "candidate_replaced",
+            "new_run",
+            null
+          ]
+        }
+      }
     },
     "verificationRecord": {
       "type": "object",

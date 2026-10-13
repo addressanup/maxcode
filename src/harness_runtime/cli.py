@@ -149,6 +149,12 @@ def parser():
         "verify", help="Capture the workspace candidate and run the task's declared checks",
         epilog="Example: harness verify TASK_ID — exit 4 on a completed failing check, 12 when evidence is unresolved")
     verify.add_argument("task_id")
+    accept = sub.add_parser(
+        "accept", help="Record user acceptance of the named verified candidate; never merges or publishes",
+        epilog="Example: harness accept TASK_ID --candidate candidate-…")
+    accept.add_argument("task_id")
+    accept.add_argument("--candidate", required=True,
+                        help="The candidate_id this acceptance binds; a moved task or drifted worktree conflicts")
     workspace = sub.add_parser("workspace", help="Inspect a retained Git workspace",
                                epilog="Example: harness workspace inspect TASK_ID")
     workspace_sub = workspace.add_subparsers(dest="workspace_command", required=True, parser_class=Parser)
@@ -480,6 +486,11 @@ def dispatch(args):
         record = run_verification(runtime, args.task_id)
         return None, {"verification": record, "snapshot": runtime.status(args.task_id)}, \
             {"passed": 0, "failed": 4, "unresolved": 12}[record["verification_state"]]
+    if command == "accept":
+        from .verification import accept as record_acceptance
+        record = record_acceptance(runtime, args.task_id, args.candidate)
+        return None, {"acceptance": record,
+                      "snapshot": runtime.status(args.task_id)}, 0
     receipt = None
     if command == "run":
         if args.contract and args.fixture != "agent":

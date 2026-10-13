@@ -1551,6 +1551,114 @@ class AgentRunTests(ProviderTestCase):
             ["--state-dir", str(self.runtime.directory), "verify", task_id])
         self.assertEqual(code, 4)
 
+    # --- acceptance decisions (A4) ------------------------------------------
+
+    def accepted_run(self, key="submit-accept"):
+        from harness_runtime.verification import accept, verify
+        repo, task_id, _ = self.workspace_run(
+            [(["grep", "-q", "delta", "notes.txt"], {})], key=key)
+        candidate = verify(self.runtime, task_id)
+        self.assertEqual(candidate["verification_state"], "passed")
+        return repo, task_id, candidate, accept, verify
+
+    def test_accept_binds_the_candidate_and_projects_completed(self):
+        repo, task_id, candidate, accept, verify = self.accepted_run()
+        decision = accept(self.runtime, task_id, candidate["candidate_id"])
+        self.assertEqual((decision["state"], decision["candidate_id"],
+                          decision["tree"]),
+                         ("accepted", candidate["candidate_id"],
+                          candidate["tree"]))
+        self.assertIsNone(decision["invalidated_at"])
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual((snapshot["acceptance_state"], snapshot["task_state"]),
+                         ("accepted", "completed"))
+        self.assertEqual(snapshot["acceptance"]["decision_id"],
+                         decision["decision_id"])
+        events = self.runtime.store.events_after(
+            task_id, {"stream": "task_control", "task_id": task_id,
+                      "sequence": 0})
+        decided, = [e for e in events["events"]
+                    if e["type"] == "acceptance.decided"]
+        self.assertEqual(decided["payload"]["acceptance"]["id"],
+                         decision["decision_id"])
+
+    def test_accept_is_idempotent_for_the_same_candidate(self):
+        repo, task_id, candidate, accept, verify = self.accepted_run()
+        first = accept(self.runtime, task_id, candidate["candidate_id"])
+        second = accept(self.runtime, task_id, candidate["candidate_id"])
+        self.assertEqual(first, second)
+        events = self.runtime.store.events_after(
+            task_id, {"stream": "task_control", "task_id": task_id,
+                      "sequence": 0})
+        self.assertEqual(len([e for e in events["events"]
+                              if e["type"] == "acceptance.decided"]), 1)
+
+    def test_accept_refuses_without_passing_evidence(self):
+        from harness_runtime.verification import accept, verify
+        repo, task_id, _ = self.workspace_run(
+            [(["/bin/sh", "-c", "false"], {})])
+        candidate = verify(self.runtime, task_id)
+        self.assertEqual(candidate["verification_state"], "failed")
+        with self.assertRaises(Conflict):
+            accept(self.runtime, task_id, candidate["candidate_id"])
+        with self.assertRaises(Conflict):  # a candidate id that never was
+            accept(self.runtime, task_id, "candidate-" + "0" * 32)
+        self.assertEqual(self.runtime.store.get(task_id)["acceptance_state"],
+                         "unaccepted")
+
+    def test_accept_conflicts_when_the_workspace_drifted(self):
+        repo, task_id, candidate, accept, verify = self.accepted_run()
+        worktree = Path(self.runtime.store.get(task_id)["workspace"]["plan"]["path"])
+        (worktree / "notes.txt").write_text("changed during review\n")
+        with self.assertRaises(Conflict):
+            accept(self.runtime, task_id, candidate["candidate_id"])
+        self.assertEqual(self.runtime.store.get(task_id)["acceptance_state"],
+                         "unaccepted")
+
+    def test_reverification_replaces_the_candidate_and_invalidates(self):
+        repo, task_id, candidate, accept, verify = self.accepted_run()
+        decision = accept(self.runtime, task_id, candidate["candidate_id"])
+        newer = verify(self.runtime, task_id)  # same tree, new evidence
+        self.assertNotEqual(newer["candidate_id"], candidate["candidate_id"])
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual((snapshot["acceptance_state"], snapshot["task_state"]),
+                         ("invalidated", "ready_for_review"))
+        self.assertEqual(snapshot["acceptance"]["decision_id"],
+                         decision["decision_id"])
+        self.assertEqual(snapshot["acceptance"]["invalidation_reason"],
+                         "candidate_replaced")
+        self.assertIsNotNone(snapshot["acceptance"]["invalidated_at"])
+        events = self.runtime.store.events_after(
+            task_id, {"stream": "task_control", "task_id": task_id,
+                      "sequence": 0})
+        invalidated, = [e for e in events["events"]
+                        if e["type"] == "acceptance.invalidated"]
+        self.assertEqual(invalidated["payload"]["acceptance"]["reason"],
+                         "candidate_replaced")
+        # Eligibility returns only through a new acceptance on new evidence.
+        reaccept = accept(self.runtime, task_id, newer["candidate_id"])
+        self.assertEqual(reaccept["state"], "accepted")
+        self.assertNotEqual(reaccept["decision_id"], decision["decision_id"])
+
+    def test_cli_accept_records_the_decision(self):
+        repo, task_id, candidate, accept, verify = self.accepted_run(
+            key="submit-cli-accept")
+        code, response = invoke(
+            ["--state-dir", str(self.runtime.directory), "accept", task_id,
+             "--candidate", candidate["candidate_id"]])
+        self.assertEqual(code, 0)
+        valid_cli(response)
+        snapshot = response["result"]["snapshot"]
+        self.assertEqual((snapshot["acceptance_state"], snapshot["task_state"]),
+                         ("accepted", "completed"))
+        self.assertEqual(response["result"]["acceptance"]["candidate_id"],
+                         candidate["candidate_id"])
+        code, response = invoke(
+            ["--state-dir", str(self.runtime.directory), "accept", task_id,
+             "--candidate", "candidate-" + "1" * 32])
+        self.assertEqual(code, 11)
+        valid_cli(response)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -331,6 +331,7 @@ class CleanupApplyTests(CleanupFixture):
             db.execute("ALTER TABLE runtime_tasks DROP COLUMN resource_limits")
             db.execute("ALTER TABLE runtime_tasks DROP COLUMN sandbox")
             db.execute("ALTER TABLE runtime_tasks DROP COLUMN candidate")
+            db.execute("ALTER TABLE runtime_tasks DROP COLUMN acceptance")
             db.execute("UPDATE runtime_format SET version = 7")
         before = self.database_contents()
         self.assertEqual(self.cli("workspace", "cleanup", task)[0], 8)
@@ -345,8 +346,8 @@ class CleanupApplyTests(CleanupFixture):
         with self.store.database._transaction(write=True) as db:
             db.execute("DROP TRIGGER refuse_upgrade")
         TaskStore(self.store.database.path)
-        # Formats 9–12 add only the empty limits, sandbox and candidate
-        # columns; every other row is unchanged.
+        # Formats 9–13 add only the empty limits, sandbox, candidate and
+        # acceptance columns; every other row is unchanged.
         with sqlite3.connect(str(self.store.database.path)) as source, sqlite3.connect(":memory:") as copy:
             source.backup(copy)
             self.assertEqual(copy.execute("SELECT COUNT(*) FROM runtime_tasks WHERE resource_limits IS NOT NULL")
@@ -356,6 +357,7 @@ class CleanupApplyTests(CleanupFixture):
             copy.execute("ALTER TABLE runtime_tasks DROP COLUMN resource_limits")
             copy.execute("ALTER TABLE runtime_tasks DROP COLUMN sandbox")
             copy.execute("ALTER TABLE runtime_tasks DROP COLUMN candidate")
+            copy.execute("ALTER TABLE runtime_tasks DROP COLUMN acceptance")
             after = list(copy.iterdump())
         self.assertEqual([x for x in before if not x.startswith('INSERT INTO "runtime_format"')],
                          [x for x in after if not x.startswith('INSERT INTO "runtime_format"')])

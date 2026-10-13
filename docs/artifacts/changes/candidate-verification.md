@@ -44,6 +44,25 @@ candidate — all under a task-version compare-and-set.
   the full candidate record; the CLI schema pins the record shape.
 - Exit codes follow the contract: `passed` → 0, a completed failing
   check → 4, unresolved evidence → 12.
+- `harness accept TASK_ID --candidate CANDIDATE_ID` records the user
+  decision atomically: the task must be finished, the named candidate
+  must be current with `passed` evidence, and a fresh capture of the
+  live worktree must hash to the same tree — a workspace that moved
+  during review conflicts instead of binding newer content. The record
+  (`decision-*`) embeds candidate id, tree and check count, commits
+  under the same version compare-and-set, and emits
+  `acceptance.decided`. A repeat accept of the same candidate returns
+  the recorded decision without a duplicate event.
+- Invalidation is durable, not a projection trick (runtime format 13):
+  the task's `acceptance` column holds the latest decision; when new
+  evidence replaces the candidate or a new run attempt is queued, the
+  same transaction flips `accepted` → `invalidated` with a reason and
+  emits `acceptance.invalidated`. `unaccepted` still means no decision
+  was ever recorded; a lapsed one stays visible until a new acceptance
+  succeeds. `completed` projects only when the current candidate holds
+  passing evidence and an accepted decision.
+- A resumed run clears the candidate column in the same commit that
+  requeues the task: stale evidence can never project as current.
 
 ## Verified
 
@@ -58,6 +77,14 @@ candidate — all under a task-version compare-and-set.
   workspace each fail honestly before any capture.
 - A stale `expected_version` at record time conflicts; the CLI returns
   0/4 for passed/failed and schema-valid responses.
+- `accept` after a passing verify projects `accepted`/`completed` and
+  emits exactly one `acceptance.decided`; a repeat returns the same
+  record. Accepting a failed candidate, a wrong id, or a worktree that
+  drifted since capture each conflicts without writing.
+- A second `verify` on an accepted task replaces the candidate and
+  flips the decision to `invalidated` (`acceptance.invalidated`,
+  `candidate_replaced`) in one commit; a new accept on the new
+  candidate restores `accepted` with a fresh decision id.
 
 ## Honest limits
 
@@ -68,8 +95,15 @@ candidate — all under a task-version compare-and-set.
   environment but no OS sandbox or network fence; contract commands are
   trusted task inputs, not model output.
 - One candidate is kept — a later `verify` replaces the record (the
-  event stream preserves history). Baseline-vs-candidate classification
-  (Q3) and the acceptance decision (`accept`, `export`) are still open;
-  `acceptance_state` remains `unaccepted`.
+  event stream preserves history) and invalidates any acceptance, even
+  when the tree is unchanged, because the bound evidence set moved.
+  Baseline-vs-candidate classification (Q3) and export remain open.
 - Checks are limited to argv programs resolvable in the minimal PATH;
   there is no evaluator identity beyond the exact command line.
+- The `accept` decision carries no actor identity beyond "the CLI
+  caller" — a multi-user authority model is out of scope for the local
+  first release.
+- `resume` invalidates acceptance and clears the candidate, but a
+  finished `accepted` task is not resumable today (`RESUMABLE_REASONS`
+  covers only approval/limit/auth stops), so that guard is exercised
+  through `candidate_replaced` rather than a live resume race.

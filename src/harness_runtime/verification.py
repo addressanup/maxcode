@@ -114,3 +114,39 @@ def verify(runtime, task_id):
     store.record_verification(task_id, record,
                               expected_version=snapshot["state_version"])
     return record
+
+
+def accept(runtime, task_id, candidate_id):
+    """Record user acceptance bound to the named candidate.
+
+    The decision is an atomic comparison, not a flag flip: the task must
+    still hold the same candidate with passing evidence, and the live
+    worktree must still hash to the same tree — a workspace that moved
+    during review makes the acceptance conflict rather than bind newer
+    content. A repeat accept of the same candidate returns the existing
+    decision; everything else needs new evidence first.
+    """
+    store = runtime.store
+    snapshot = runtime.status(task_id)
+    if snapshot["run_state"] != "finished":
+        raise Conflict("Acceptance requires a settled run")
+    candidate = snapshot.get("candidate")
+    if candidate is None or candidate["candidate_id"] != candidate_id:
+        raise Conflict("The expected candidate is not current")
+    existing = snapshot.get("acceptance")
+    if (existing and existing["state"] == "accepted"
+            and existing["candidate_id"] == candidate_id):
+        return existing
+    if candidate["verification_state"] != "passed":
+        raise Conflict("Acceptance requires passing check evidence")
+    captured = Workspaces(runtime).capture(task_id)
+    if captured["tree"] != candidate["tree"]:
+        raise Conflict("The workspace changed since the candidate was captured")
+    record = {"decision_id": _id("decision"), "candidate_id": candidate_id,
+              "tree": candidate["tree"],
+              "contract_checks": candidate["contract_checks"],
+              "state": "accepted", "decided_at": _now(),
+              "invalidated_at": None, "invalidation_reason": None}
+    store.record_acceptance(task_id, record,
+                            expected_version=snapshot["state_version"])
+    return record
