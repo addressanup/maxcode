@@ -171,6 +171,12 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
                     request = store.swap_request(task_id, session_swap["swap_id"])
                     billed = (request or {}).get("credential") or config["credential"]
                     config = dict(config, credential=billed)
+            if store.pause_pending(task_id, record["run_id"]):
+                # A recorded pause settles at the boundary, before the next
+                # billed call — never mid-turn. The run is resumable.
+                return store.finish_inference(task_id, owner, "finished",
+                                              "paused",
+                                              expected_generation=generation)
             outcome = session_inference.drive(
                 session_store, session_id, config["credential"],
                 max_steps=config["max_steps"], base_url=base_url,

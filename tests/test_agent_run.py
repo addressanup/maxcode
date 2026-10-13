@@ -841,6 +841,94 @@ class AgentRunTests(ProviderTestCase):
         with self.assertRaises(Conflict):
             self.runtime.store.resume(parked, idempotency_key="p-2")
 
+    def test_pause_while_queued_parks_before_the_first_billed_call(self):
+        task_id = self.submit()
+        receipt = self.runtime.store.pause(task_id, idempotency_key="pause-1")
+        self.assertEqual(receipt["snapshot"]["run_state"], "queued")
+        self.serve(TEXT_TURN)
+        self.claim_run(task_id)
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual((snapshot["run_state"], snapshot["reason_code"]),
+                         ("finished", "paused"))
+        # The boundary check precedes drive: no counting or billed call ran.
+        self.assertEqual(StubProvider.calls, [])
+        # A paused run resumes against its committed session.
+        self.runtime.store.resume(task_id, idempotency_key="resume-1")
+        self.claim_run(task_id)
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual((snapshot["run_state"], snapshot["reason_code"]),
+                         ("finished", "inference_completed"))
+
+    def test_pause_lands_between_turns_and_does_not_carry_to_a_resumed_attempt(self):
+        (self.root / "notes.txt").write_text("boundary")
+        task_id = self.submit(tools=[READ_TOOL],
+                              policy={"read_root": str(self.root)})
+        self.route("/v1/responses/input_tokens", 200, b'{"input_tokens": 42}')
+        events = [read_turn("notes.txt"), read_turn("notes.txt")]
+        fired = []
+
+        def respond():
+            if len(StubProvider.calls) >= 4 and not fired:
+                fired.append(True)
+                # Lands inside turn 2's billed call; consumption waits for
+                # the boundary — the in-flight turn still commits.
+                self.runtime.store.pause(task_id, idempotency_key="pause-mid")
+            return (200, "text/event-stream",
+                    sse(events.pop(0) if events else TEXT_TURN))
+        StubProvider.routes["/v1/responses"] = respond
+        self.claim_run(task_id)
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual((snapshot["run_state"], snapshot["reason_code"]),
+                         ("finished", "paused"))
+        self.assertTrue(fired)
+        self.assertEqual(len(self.session(task_id)["metadata"]["operations"]), 2)
+        # Resume starts a fresh attempt with no pending pause.
+        self.assertFalse(self.runtime.store.pause_pending(
+            task_id, self.runtime.store.get(task_id)["run_id"]))
+        self.runtime.store.resume(task_id, idempotency_key="resume-1")
+        self.claim_run(task_id)
+        self.assertEqual(self.runtime.store.get(task_id)["reason_code"],
+                         "inference_completed")
+
+    def test_pause_refusals_and_idempotent_replay(self):
+        task_id = self.submit()
+        receipt = self.runtime.store.pause(task_id, idempotency_key="pause-1")
+        self.assertEqual(self.runtime.store.pause(task_id, idempotency_key="pause-1"),
+                         receipt)
+        with self.assertRaises(NotFound):
+            self.runtime.store.pause("task-missing", idempotency_key="pause-x")
+        fixture = self.runtime.store.submit(
+            {"fixture": "counter", "steps": 1, "interval_ms": 1,
+             "output_limit": 1024}, idempotency_key="fix-1")
+        with self.assertRaises(Conflict):
+            self.runtime.store.pause(fixture["snapshot"]["task_id"],
+                                     idempotency_key="pause-fixture")
+        # A settled agent run refuses; a purged one too.
+        self.serve(TEXT_TURN)
+        done = self.submit(key="submit-done")
+        self.claim_run(done)
+        with self.assertRaises(Conflict):
+            self.runtime.store.pause(done, idempotency_key="pause-done")
+        self.runtime.store.purge(done, idempotency_key="purge-done")
+        with self.assertRaises(Conflict):
+            self.runtime.store.pause(done, idempotency_key="pause-purged")
+
+    def test_cli_pause_receipt_and_confirmed_wait_exit(self):
+        task_id = self.submit()
+        code, response = invoke(
+            ["--state-dir", str(self.runtime.directory), "pause", task_id,
+             "--idempotency-key", "cli-pause-1"])
+        self.assertEqual(code, 0)
+        valid_cli(response)
+        self.serve(TEXT_TURN)
+        self.claim_run(task_id)
+        self.assertEqual(self.runtime.store.get(task_id)["reason_code"], "paused")
+        code, response = invoke(
+            ["--state-dir", str(self.runtime.directory), "attach", task_id,
+             "--wait-seconds", "1"])
+        self.assertEqual(code, 6)
+        valid_cli(response)
+
     def test_operation_budget_denies_past_the_limit(self):
         (self.root / "notes.txt").write_text("small")
         task_id = self.submit(tools=[READ_TOOL], policy={

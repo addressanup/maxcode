@@ -1285,7 +1285,8 @@ class TaskStore:
 
     # Reasons a settled agent run can resume from: each is an external
     # condition that may now be resolved. Everything else is final.
-    RESUMABLE_REASONS = ("awaiting_approval", "usage_limit", "authentication_required")
+    RESUMABLE_REASONS = ("awaiting_approval", "usage_limit", "authentication_required",
+                         "paused")
 
     def resume(self, task_id, *, idempotency_key):
         """Requeue a settled agent run against its committed session.
@@ -1421,6 +1422,54 @@ class TaskStore:
             db.execute("INSERT INTO runtime_requests VALUES (?, ?, ?)",
                        (idempotency_key, digest, canonical_json(receipt)))
             return receipt
+
+    def pause(self, task_id, *, idempotency_key):
+        """Record a durable pause request for a live or queued agent run.
+
+        The request is task-control evidence only — the owning run consumes
+        it at a turn boundary and settles `finished`/`paused` (resumable).
+        A queued run carries the request into its attempt and parks before
+        its first turn. Counter, terminal and external-agent fixtures have
+        no internal safe boundary, so pausing them is refused rather than
+        approximated by a kill.
+        """
+        request = {"operation": "pause", "task_id": task_id}
+        with self.database._transaction(write=True) as db:
+            digest, receipt = self._request(db, idempotency_key, request)
+            if receipt is not None:
+                return receipt
+            row = self._row(db, task_id)
+            if row["purged"] is not None:
+                raise Conflict("A purged task retains no runnable content")
+            if json.loads(row["config"]).get("fixture") != "agent":
+                raise Conflict("Safe-boundary pause is only supported for agent runs")
+            if row["state"] != "queued" and row["state"] not in ACTIVE:
+                raise Conflict("Only a live or queued agent run can be paused")
+            db.execute("UPDATE runtime_tasks SET version = version + 1 WHERE task_id = ?",
+                       (task_id,))
+            self._event(db, task_id, "pause.requested")
+            return self._receipt(db, idempotency_key, digest,
+                                 self._snapshot(self._row(db, task_id)))
+
+    def pause_pending(self, task_id, run_id):
+        """Whether an unconsumed pause request stands for this run attempt.
+
+        A request binds the run_id live when it was recorded: a resumed
+        attempt starts unpaused, matching the replay-conservative rule that
+        a fresh run never silently re-applies a prior attempt's control.
+        """
+        with self.database._transaction() as db:
+            row = self._row(db, task_id)
+            if row["state"] != "queued" and row["state"] not in ACTIVE:
+                return False
+            for record in db.execute(
+                    "SELECT body FROM runtime_events WHERE task_id = ? ORDER BY sequence",
+                    (task_id,)).fetchall():
+                event = json.loads(record["body"])
+                if (event["type"] == "pause.requested"
+                        and event["run_id"] == run_id):
+                    return True
+            return False
 
     def cancel(self, task_id, *, idempotency_key):
         with self.database._transaction(write=True) as db:

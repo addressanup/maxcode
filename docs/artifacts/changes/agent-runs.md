@@ -99,6 +99,18 @@ fixture broker.
     bound. The session's `run_id` keeps the creating attempt (immutable
     there); the `run.resume` event maps from→to run ids and dispatch
     evidence carries the driving attempt's id.
+  - `harness pause TASK --idempotency-key …` records a durable
+    `pause.requested` event for a queued or live agent run; the owning
+    loop consumes it at a turn boundary and settles
+    `finished`/`paused` — a resumable reason, so `resume` requeues the
+    same session. A request binds the run_id it was recorded against:
+    the resumed attempt starts unpaused. The pause precedes the next
+    billed call but never interrupts an in-flight turn, and a queued
+    run parks before its first billed call. Counter, terminal and
+    external-agent fixtures have no internal safe boundary and refuse
+    the request. A waited `attach` on the settled run exits 6.
+    `paused` joins the resumable reasons alongside
+    `awaiting_approval`, `usage_limit` and `authentication_required`.
   - `policy.budget` pins a `resource-budget` record on the session
     (`budget_ref` now points at it): `max_operations` caps dispatched
     tool executions, `max_read_bytes`/`max_write_bytes` cap cumulative
@@ -246,7 +258,14 @@ fixture broker.
   and replays identical keys; `session_projection` refuses; CLI
   approve/deny record schema-valid decisions; CLI submit +
   schema-valid response + supervised completion; CLI rejection of
-  missing fields.
+  missing fields. Pause: a request on a queued run parks it before
+  the first billed call (`finished`/`paused`, zero provider calls)
+  and `resume` then completes it; a request landing inside turn 2's
+  billed call is consumed at the next boundary — the in-flight turn
+  commits first — and never carries to the resumed attempt; replaying
+  the key returns the stored receipt, while counter fixtures, settled
+  and purged tasks each refuse; a CLI `pause` returns a schema-valid
+  receipt and the waited `attach` exits 6.
 
 ## Honest limits
 
@@ -285,7 +304,10 @@ fixture broker.
 - Cancellation is checked between billed calls and between gate queue
   commits, but not inside a single operation's commit chain — an
   in-flight executor (a running command) finishes before the stop
-  lands.
+  lands. `harness pause` shares that granularity: it is consumed at
+  the same turn boundary, so a running tool or a long billed call
+  completes first, and a run parked on `awaiting_approval` settles
+  that way — the request is not separately consumed there.
 - Pause tuning (30 s × 4) is a placeholder policy, not a studied one.
 - Assistant text mirrors into output only at committed-turn boundaries;
   no streaming deltas.

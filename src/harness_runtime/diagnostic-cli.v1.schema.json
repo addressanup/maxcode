@@ -19,6 +19,7 @@
         "deny",
         "revoke",
         "resume",
+        "pause",
         "swap-model",
         "doctor",
         null,

@@ -120,6 +120,10 @@ def parser():
                                     help="approval-… id; required when several are pending")
         command_parser.add_argument("--reason", help="Note the model observes with the decision")
         command_parser.add_argument("--idempotency-key", required=True)
+    pause = sub.add_parser("pause", help="Request a confirmed safe-boundary pause for an agent run",
+                           epilog="Example: harness pause TASK_ID --idempotency-key pause-1")
+    pause.add_argument("task_id")
+    pause.add_argument("--idempotency-key", required=True)
     resume = sub.add_parser("resume", help="Requeue a settled agent run against its committed session",
                             epilog="Example: harness resume TASK_ID --idempotency-key resume-1")
     resume.add_argument("task_id")
@@ -286,6 +290,9 @@ def _wait(runtime, task_id, seconds):
     while True:
         snapshot = runtime.status(task_id)
         if snapshot["run_state"] in TERMINAL:
+            if (snapshot["run_state"] == "finished"
+                    and snapshot["reason_code"] == "paused"):
+                return snapshot, 6
             return snapshot, {"finished": 3, "failed": 4, "cancelled": 5, "interrupted": 7}[snapshot["run_state"]]
         if time.monotonic() >= deadline:
             return snapshot, 10
@@ -566,6 +573,9 @@ def dispatch(args):
     if command == "cancel":
         runtime.status(task_id)
         receipt = runtime.store.cancel(task_id, idempotency_key=args.idempotency_key)
+    if command == "pause":
+        runtime.status(task_id)
+        receipt = runtime.store.pause(task_id, idempotency_key=args.idempotency_key)
     if command == "resume":
         runtime.status(task_id)
         receipt = runtime.store.resume(task_id, idempotency_key=args.idempotency_key)
