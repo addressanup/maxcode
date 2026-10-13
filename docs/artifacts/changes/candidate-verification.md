@@ -34,6 +34,16 @@ candidate — all under a task-version compare-and-set.
   shape. Launch failures, timeouts and output-limit stops record
   `error` — `unresolved` is never a pass and never a completed failure
   (Q2).
+- Baseline attribution (Q3): when any check does not pass on the
+  candidate, every declared check reruns in order on a second
+  disposable copy materialized from the recorded base revision —
+  earlier checks may create inputs later ones need, so a per-check
+  clean copy would misattribute. Each check records its baseline
+  outcome and a `classification`: `introduced` (base passed,
+  candidate failed), `pre_existing` (failed on both — still blocks
+  completion), or `unknown` (baseline materialization failed, the
+  baseline check errored, or the candidate check itself errored).
+  An all-passed run skips the baseline pass (`not_run`).
 - The verdict commits atomically as the task's `candidate` column via a
   task-version compare-and-set; a `verification.settled` event records
   it on the task-control stream. A task version that moved mid-verify
@@ -113,6 +123,10 @@ candidate — all under a task-version compare-and-set.
   configured credentials, and non-empty destinations all conflict or
   refuse before a byte is written; an existing destination file
   survives untouched.
+- Q3: a check failing on the candidate but passing on the base tree
+  classifies `introduced`; failing on both is `pre_existing` and still
+  blocks completion; an erroring check or unrunnable baseline records
+  `unknown`.
 
 ## Honest limits
 
@@ -125,7 +139,6 @@ candidate — all under a task-version compare-and-set.
 - One candidate is kept — a later `verify` replaces the record (the
   event stream preserves history) and invalidates any acceptance, even
   when the tree is unchanged, because the bound evidence set moved.
-  Baseline-vs-candidate classification (Q3) remains open.
 - Export is a file bundle, not a stream: the whole patch and record
   pass through memory before redaction, bounded by the 2 MB Git output
   cap (a larger candidate fails honestly instead of leaking
@@ -133,6 +146,11 @@ candidate — all under a task-version compare-and-set.
   manifest, not copied — raw artifact export is a separate decision.
 - Checks are limited to argv programs resolvable in the minimal PATH;
   there is no evaluator identity beyond the exact command line.
+- Retention accounting is honest but minimal: nothing in the runtime
+  deletes artifact blobs or candidate records today, so every reference
+  stays resolvable and the manifest's digest index remains the
+  accounting record. A real retention/deletion policy is a separate
+  decision.
 - The `accept` decision carries no actor identity beyond "the CLI
   caller" — a multi-user authority model is out of scope for the local
   first release.

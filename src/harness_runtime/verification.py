@@ -80,6 +80,52 @@ def _extract(manager, worktree, tree, scratch):
         bundle.extractall(scratch)
 
 
+def _baseline_evidence(manager, worktree, base_revision, contract, scratch):
+    """Re-run the declared checks against the recorded base revision.
+
+    Q3 attribution: a failing candidate check is `pre_existing` when it
+    also fails on the baseline, `introduced` when the baseline passes,
+    and `unknown` whenever the comparison itself cannot run. All checks
+    run in declared order on one baseline copy — later checks may depend
+    on earlier checks' artifacts, so a clean-per-check run would
+    misattribute. Baseline failure still blocks completion; the
+    classification only records where the breakage started.
+    """
+    baseline_dir = Path(
+        tempfile.mkdtemp(prefix="verify-base-", dir=str(scratch.parent)))
+    try:
+        try:
+            _extract(manager, worktree, base_revision, baseline_dir)
+        except Exception:
+            return {check["id"]: {"state": "unavailable", "exit_code": None,
+                                  "reason_code": "baseline_unavailable",
+                                  "elapsed_ms": 0, "cwd": "baseline-copy"}
+                    for check in contract["checks"]}
+        results = {}
+        for check in contract["checks"]:
+            evidence = _run_check(check, baseline_dir)
+            results[check["id"]] = {"state": evidence["outcome"],
+                                    "exit_code": evidence["exit_code"],
+                                    "reason_code": evidence["reason_code"],
+                                    "elapsed_ms": evidence["elapsed_ms"],
+                                    "cwd": "baseline-copy"}
+        return results
+    finally:
+        try:
+            os.unlink(str(baseline_dir) + ".tar")
+        except FileNotFoundError:
+            pass
+        shutil.rmtree(baseline_dir, ignore_errors=True)
+
+
+def _classify(outcome, baseline):
+    if outcome == "passed":
+        return None
+    if outcome == "error" or baseline["state"] in ("error", "unavailable"):
+        return "unknown"
+    return "pre_existing" if baseline["state"] == "failed" else "introduced"
+
+
 def verify(runtime, task_id):
     """Capture the task's workspace candidate and evaluate its contract."""
     store = runtime.store
@@ -98,6 +144,19 @@ def verify(runtime, task_id):
     try:
         _extract(manager, Path(captured["worktree"]), captured["tree"], scratch)
         checks = [_run_check(check, scratch) for check in contract["checks"]]
+        if any(check["outcome"] != "passed" for check in checks):
+            baseline = _baseline_evidence(manager, Path(captured["worktree"]),
+                                          captured["base_revision"], contract,
+                                          scratch)
+        else:
+            baseline = {check["id"]: {"state": "not_run", "exit_code": None,
+                                      "reason_code": None, "elapsed_ms": 0,
+                                      "cwd": None}
+                        for check in contract["checks"]}
+        checks = [dict(check, baseline=baseline[check["check_id"]],
+                       classification=_classify(check["outcome"],
+                                                baseline[check["check_id"]]))
+                  for check in checks]
     finally:
         try:
             os.unlink(str(scratch) + ".tar")

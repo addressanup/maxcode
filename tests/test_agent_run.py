@@ -1536,6 +1536,32 @@ class AgentRunTests(ProviderTestCase):
                 task_id, dict(record, candidate_id="candidate-stale"),
                 expected_version=1)
 
+    def test_failed_checks_classify_against_the_base_revision(self):
+        repo, task_id, verify = self.workspace_run(
+            [(["grep", "-q", "alpha", "notes.txt"], {}),     # passes on base
+             (["/bin/sh", "-c", "test -f missing.txt"], {}), # fails on both
+             (["./no-such-program"], {})])                 # errors on both
+        record = verify(self.runtime, task_id)
+        self.assertEqual(record["verification_state"], "unresolved")
+        outcomes = [(c["outcome"], c["baseline"]["state"],
+                     c["classification"]) for c in record["checks"]]
+        self.assertEqual(outcomes,
+                         [("failed", "passed", "introduced"),
+                          ("failed", "failed", "pre_existing"),
+                          ("error", "error", "unknown")])
+        # Classification is attribution, not forgiveness: the task still
+        # fails verification and stays unaccepted.
+        self.assertEqual(self.runtime.store.get(task_id)["task_state"],
+                         "needs_verification")
+
+    def test_all_passed_checks_skip_the_baseline_run(self):
+        repo, task_id, verify = self.workspace_run(
+            [(["grep", "-q", "delta", "notes.txt"], {})])
+        check, = verify(self.runtime, task_id)["checks"]
+        self.assertEqual((check["outcome"], check["baseline"]["state"],
+                          check["classification"]),
+                         ("passed", "not_run", None))
+
     def test_cli_verify_exit_codes(self):
         repo, task_id, verify = self.workspace_run(
             [(["/bin/sh", "-c", "true"], {})], key="submit-cli-verify")

@@ -2317,7 +2317,9 @@
               "output_tail",
               "output_capped",
               "elapsed_ms",
-              "environment"
+              "environment",
+              "baseline",
+              "classification"
             ],
             "additionalProperties": false,
             "properties": {
@@ -2386,6 +2388,58 @@
                     "const": "minimal-scrubbed"
                   }
                 }
+              },
+              "baseline": {
+                "type": "object",
+                "required": [
+                  "state",
+                  "exit_code",
+                  "reason_code",
+                  "elapsed_ms",
+                  "cwd"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "state": {
+                    "enum": [
+                      "not_run",
+                      "unavailable",
+                      "passed",
+                      "failed",
+                      "error"
+                    ]
+                  },
+                  "exit_code": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "reason_code": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "elapsed_ms": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "cwd": {
+                    "enum": [
+                      "baseline-copy",
+                      null
+                    ]
+                  }
+                }
+              },
+              "classification": {
+                "enum": [
+                  "introduced",
+                  "pre_existing",
+                  "unknown",
+                  null
+                ]
               }
             }
           }
