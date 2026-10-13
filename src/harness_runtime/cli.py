@@ -76,6 +76,10 @@ def parser():
     run.add_argument("--instructions", help="Agent fixture: JSON file of instruction records "
                      "[{\"authority\": \"system|developer\", \"text\": …}]; '-' reads stdin; "
                      "default is a minimal coding-agent instruction")
+    run.add_argument("--context", action="append", default=[], metavar="PATH",
+                     help="Agent fixture: include a file's content as untrusted "
+                          "context with digest provenance (repeatable; resolves "
+                          "inside --repository or the current directory)")
     run.add_argument("--tools", help="Agent fixture: JSON file of tool declarations "
                      "[{\"name\": …, \"description\": …, \"parameters\": {…}}]; '-' reads stdin")
     run.add_argument("--policy", help="Agent fixture: JSON gate policy "
@@ -346,12 +350,13 @@ def _agent_config(args):
     # exact bytes the session later commits, so a queued run cannot pick up
     # content changed between submit and start.
     project = Path(args.repository).resolve() if args.repository else Path.cwd()
-    from .project_init import load_guidance
+    from .project_init import load_context_files, load_guidance
     return {"fixture": "agent", "model": args.model, "credential": args.credential,
             "task": task, "instructions": instructions, "tools": tools,
             "policy": policy, "contract": contract,
             "max_steps": args.max_steps, "output_limit": args.output_limit,
-            "guidance": load_guidance(project)}
+            "guidance": load_guidance(project),
+            "context": load_context_files(args.context, project)}
 
 
 def _claude_config(args):
@@ -573,6 +578,8 @@ def dispatch(args):
             raise InvalidSnapshot("--claude-binary and --timeout-seconds apply to the claude fixture")
         if args.contract and args.fixture not in ("agent", "claude"):
             raise InvalidSnapshot("--contract applies to the agent and claude fixtures")
+        if args.context and args.fixture != "agent":
+            raise InvalidSnapshot("--context applies to the agent fixture")
         config = (_agent_config(args) if args.fixture == "agent" else
                   _claude_config(args) if args.fixture == "claude" else
                   terminal_config(args.lifetime_seconds, args.output_limit) if args.fixture == "terminal" else

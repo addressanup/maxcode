@@ -40,6 +40,15 @@ rather than being silently replaced.
   bound by `source_ref` to a `resource-guidance-N` opaque resource
   whose descriptor artifact stores the full adoption record.
   Unadopted project files are never loaded.
+- `harness run --fixture agent --context PATH` (repeatable, ≤32,
+  ≤1 MiB each) completes K1's assembly inputs: a user-selected file
+  enters the session as a `user`-role, `untrusted_source`-trust
+  message — S2's rule that project content stays untrusted regardless
+  of who selected it — with `path`/`sha256`/`bytes` provenance in a
+  `resource-context-N` descriptor artifact. Missing, unreadable,
+  directory and oversized paths refuse at submit; resolved-path
+  duplicates dedupe. Selection is submit-time, so the committed bytes
+  are exactly what was read.
 - Refusals: a missing/unreadable/directory guidance path, a file over
   the 1 MiB adoption bound, and a foreign or malformed `maxcode.json`
   all refuse before any write — a refused adoption leaves no config.
@@ -62,12 +71,20 @@ rather than being silently replaced.
   `user`/`user_instruction` message with its provenance artifact and
   `resource-guidance-1` record; malformed guidance entries refuse
   config validation (`tests/test_agent_run.py`).
+- A supervised agent run with a selected file commits it as a
+  `user`/`untrusted_source` message ordered after the task request and
+  adopted guidance, with `resource-context-1` provenance; the loader
+  dedupes aliases and refuses missing, directory and oversized paths
+  (`tests/test_init.py`, `tests/test_agent_run.py`).
 
 - A run bound to a different `--repository` or run from another
   directory does not pick up this project's config — project lookup
   checks exactly one root, not parent directories.
-- Adopted guidance only reaches built-in agent runs; the Claude Code
-  adapter keeps its own context system.
+- Adopted guidance and selected files only reach built-in agent runs;
+  the Claude Code adapter keeps its own context system.
+- Selected files go on the wire as-is — including a sensitive file the
+  user explicitly selects; the sensitive-file deny list guards
+  model-initiated tool reads, not explicit user selection.
 - The configuration filename (`maxcode.json`) and record shapes are API
   design decisions the spec leaves open; a later version can migrate.
 - Init does not create the state directory or a git repository; a

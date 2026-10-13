@@ -816,7 +816,8 @@
                 "contract",
                 "max_steps",
                 "output_limit",
-                "guidance"
+                "guidance",
+                "context"
               ],
               "properties": {
                 "fixture": {
@@ -1034,6 +1035,40 @@
                       },
                       "scope": {
                         "const": "project"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "context": {
+                  "type": "array",
+                  "maxItems": 32,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "path",
+                      "resolved",
+                      "sha256",
+                      "bytes",
+                      "text"
+                    ],
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "resolved": {
+                        "type": "string"
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "bytes": {
+                        "type": "integer",
+                        "minimum": 0
                       },
                       "text": {
                         "type": "string"

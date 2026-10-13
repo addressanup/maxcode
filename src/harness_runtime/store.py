@@ -149,8 +149,8 @@ def claude_config(config):
 
 
 AGENT_KEYS = {"fixture", "model", "credential", "task", "instructions",
-              "contract",
-              "tools", "policy", "max_steps", "output_limit", "guidance"}
+              "contract", "tools", "policy", "max_steps", "output_limit",
+              "guidance", "context"}
 
 
 def agent_config(config, workspace=False):
@@ -265,6 +265,22 @@ def agent_config(config, workspace=False):
                     or len(record["text"].encode("utf-8")) > 1048576)):
             raise InvalidSnapshot(
                 "guidance record %d is not a digest-bound adoption" % (index + 1))
+    context = config["context"]
+    if type(context) is not list or len(context) > 32:
+        raise InvalidSnapshot("context lists at most 32 selected files")
+    for index, record in enumerate(context):
+        if (type(record) is not dict
+                or set(record) != {"path", "resolved", "sha256", "bytes", "text"}
+                or type(record["path"]) is not str
+                or type(record["resolved"]) is not str
+                or (type(record["sha256"]) is not str
+                    or len(record["sha256"]) != 64
+                    or any(c not in "0123456789abcdef" for c in record["sha256"]))
+                or type(record["bytes"]) is not int or record["bytes"] < 0
+                or (type(record["text"]) is not str
+                    or len(record["text"].encode("utf-8")) > 1048576)):
+            raise InvalidSnapshot(
+                "context record %d is not a digest-bound file selection" % (index + 1))
     contract = _contract(config["contract"])
     _integer(config["max_steps"], 1, 64, "Maximum steps")
     _integer(config["output_limit"], 1, 1048576, "Output limit bytes")
@@ -273,7 +289,7 @@ def agent_config(config, workspace=False):
             "instructions": instructions, "tools": tools, "policy": policy,
             "contract": contract,
             "max_steps": config["max_steps"], "output_limit": config["output_limit"],
-            "guidance": guidance}
+            "guidance": guidance, "context": context}
 
 
 def validate_max_active(value):

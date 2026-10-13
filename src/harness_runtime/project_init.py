@@ -12,6 +12,10 @@ adoption never loads the file into any run's instructions; unadopted or
 changed content stays untrusted until a later context-assembly slice binds
 it to a run. Re-adopting the same path re-digests it, which is how a changed
 file gets a fresh, honest provenance record.
+
+`load_context_files` is K1's other input: user-selected files enter a run
+with their own digest provenance but stay `untrusted_source` — selection
+chooses what the model sees, not what authority the content carries.
 """
 
 import getpass
@@ -25,7 +29,7 @@ from pathlib import Path
 from harness_state import Conflict, InvalidSnapshot
 
 CONFIG_NAME = "maxcode.json"
-MAX_GUIDANCE_BYTES = 1024 * 1024
+MAX_FILE_BYTES = 1024 * 1024
 
 
 def _now():
@@ -51,7 +55,7 @@ def _guidance_record(path, root):
     if not os.access(resolved, os.R_OK):
         raise InvalidSnapshot("Guidance path is not a readable file: %s" % path)
     data = resolved.read_bytes()
-    if len(data) > MAX_GUIDANCE_BYTES:
+    if len(data) > MAX_FILE_BYTES:
         raise InvalidSnapshot("Guidance file exceeds the 1 MiB adoption bound: %s" % path)
     return {
         "path": str(path), "resolved": str(resolved),
@@ -121,6 +125,37 @@ def load_guidance(root):
                 "Adopted guidance changed since adoption: %s — re-adopt it "
                 "with `harness init --guidance`" % resolved)
         items.append(dict(record, text=data.decode("utf-8", "replace")))
+    return items
+
+
+def load_context_files(paths, root):
+    """Read user-selected context files with digest provenance.
+
+    Each path resolves inside `root` (the bound repository, else the
+    current directory). Missing, unreadable, directory, duplicate or
+    oversized paths refuse before any task is submitted — a selected
+    file that cannot be read is a submit-time error, never a silent
+    omission from context.
+    """
+    items = []
+    seen = set()
+    for path in paths:
+        candidate = Path(path)
+        if not candidate.is_absolute():
+            candidate = Path(root) / candidate
+        resolved = Path(os.path.realpath(candidate))
+        if not resolved.is_file() or not os.access(resolved, os.R_OK):
+            raise InvalidSnapshot("Context path is not a readable file: %s" % path)
+        if str(resolved) in seen:
+            continue
+        seen.add(str(resolved))
+        data = resolved.read_bytes()
+        if len(data) > MAX_FILE_BYTES:
+            raise InvalidSnapshot("Context file exceeds the 1 MiB bound: %s" % path)
+        items.append({
+            "path": str(path), "resolved": str(resolved),
+            "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
+            "text": data.decode("utf-8", "replace")})
     return items
 
 

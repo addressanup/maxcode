@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from harness_state import Conflict, InvalidSnapshot
-from harness_runtime.project_init import init, load_guidance
+from harness_runtime.project_init import init, load_context_files, load_guidance
 from test_providers import invoke, valid_cli
 
 
@@ -147,7 +147,7 @@ class InitTests(unittest.TestCase):
             task="t", task_file=None, instructions=None, tools=None,
             policy=None, contract=None, steps=10, interval_ms=100,
             lifetime_seconds=30, max_steps=16, output_limit=4096,
-            repository=str(self.root))
+            repository=str(self.root), context=[])
         config = _agent_config(args)
         self.assertEqual(config["guidance"][0]["text"], "keep diffs small\n")
         self.assertEqual(config["guidance"][0]["path"], "AGENTS.md")
@@ -155,6 +155,50 @@ class InitTests(unittest.TestCase):
         guidance.write_text("changed\n")
         with self.assertRaises(Conflict):
             _agent_config(args)
+
+    def test_context_files_load_with_digest_provenance(self):
+        notes = self.root / "notes.txt"
+        notes.write_text("alpha beta\n")
+        subdir = self.root / "src"
+        subdir.mkdir()
+        module = subdir / "m.py"
+        module.write_text("x = 1\n")
+        items = load_context_files(["notes.txt", "src/m.py"], str(self.root))
+        self.assertEqual([i["path"] for i in items], ["notes.txt", "src/m.py"])
+        import hashlib
+        self.assertEqual(items[0]["sha256"],
+                         hashlib.sha256(b"alpha beta\n").hexdigest())
+        self.assertEqual(items[1]["resolved"], str(module.resolve()))
+        # A repeated or aliased selection dedupes; missing, directory and
+        # oversized paths refuse before submit.
+        self.assertEqual(len(load_context_files(
+            ["notes.txt", "./notes.txt", str(notes)], str(self.root))), 1)
+        for bad in ("absent.txt", "src"):
+            with self.assertRaises(InvalidSnapshot, msg=bad):
+                load_context_files([bad], str(self.root))
+        big = self.root / "big.bin"
+        big.write_bytes(b"x" * (1024 * 1024 + 1))
+        with self.assertRaises(InvalidSnapshot):
+            load_context_files([str(big)], str(self.root))
+
+    def test_agent_config_binds_selected_files(self):
+        from types import SimpleNamespace
+        from harness_runtime.cli import _agent_config
+        notes = self.root / "notes.txt"
+        notes.write_text("context body\n")
+        args = SimpleNamespace(
+            model="gpt-6.1-sol",
+            credential="cred-" + "0" * 8 + "-0000-0000-0000-000000000000",
+            task="t", task_file=None, instructions=None, tools=None,
+            policy=None, contract=None, steps=10, interval_ms=100,
+            lifetime_seconds=30, max_steps=16, output_limit=4096,
+            repository=str(self.root), context=["notes.txt"])
+        config = _agent_config(args)
+        self.assertEqual(config["context"][0]["text"], "context body\n")
+        notes.write_text("moved\n")
+        # Selection is submit-time: the new bytes, honestly digested.
+        config = _agent_config(args)
+        self.assertEqual(config["context"][0]["text"], "moved\n")
 
     def test_cli_init_contract(self):
         code, response = invoke(["init", str(self.root)])

@@ -547,7 +547,7 @@ def _distill_range(store, snapshot, distill_turns, wire_map, *,
 
 def create(store, *, task_id, run_id, task_request, instructions, model_id,
            tools=None, policy=None, session_id=None, idempotency_key=None,
-           refs=None, guidance=None):
+           refs=None, guidance=None, context=None):
     """Open a schema-v1 session: the task request is message 1.
 
     `instructions` is a list of (authority, text) pairs recorded verbatim as
@@ -562,7 +562,10 @@ def create(store, *, task_id, run_id, task_request, instructions, model_id,
     adoption record plus `text`. It enters the conversation as user-role,
     user_instruction-trust messages — user priority, never system or
     developer authority — and its full provenance record rides as a
-    session artifact named by the message's source_ref.
+    session artifact named by the message's source_ref. `context` is the
+    untrusted side of K1: user-selected files arrive as
+    untrusted_source messages with digest provenance — selection
+    includes content, it does not trust it.
     """
     profile_ = model_profile(model_id)  # sessions pin evaluated profiles only
     tools = list(tools or [])
@@ -621,27 +624,35 @@ def create(store, *, task_id, run_id, task_request, instructions, model_id,
         "source_ref": {"id": "task-request", "version": 1},
         "content_ref": blob("artifact-message-0001", TEXT, task_request),
         "operation_ids": []}]
-    for index, item in enumerate(guidance or (), start=1):
-        provenance = {key: value for key, value in item.items() if key != "text"}
-        resource_id = "resource-guidance-%d" % index
-        resources.append({
-            "resource_id": resource_id, "kind": "opaque",
-            "owner_ref": run_id, "owner_generation": 1, "state": "live",
-            "recovery_class": "retained_by_owner", "codec_version": 1,
-            "descriptor_ref": blob("artifact-guidance-%d" % index,
-                                   JSON_MEDIA, provenance),
-            "checkpoint_ref": None, "credential_ref": None})
-        header = ("Adopted project guidance — %s "
-                  "(sha256 %s, adopted by %s):\n\n"
-                  % (item["path"], item["sha256"], item["adopted_by"]))
-        messages.append({
-            "message_id": "message-%04d" % (index + 1),
-            "event_sequence": index + 1,
-            "role": "user", "trust": "user_instruction",
-            "source_ref": {"id": resource_id, "version": 1},
-            "content_ref": blob("artifact-message-%04d" % (index + 1),
-                                TEXT, header + item["text"]),
-            "operation_ids": []})
+    sequence = 1
+    for label, kind, trust, items in (
+            ("guidance", "Adopted project guidance", "user_instruction",
+             guidance or ()),
+            ("context", "Selected file", "untrusted_source", context or ())):
+        for index, item in enumerate(items, start=1):
+            sequence += 1
+            provenance = {k: v for k, v in item.items() if k != "text"}
+            resource_id = "resource-%s-%d" % (label, index)
+            resources.append({
+                "resource_id": resource_id, "kind": "opaque",
+                "owner_ref": run_id, "owner_generation": 1, "state": "live",
+                "recovery_class": "retained_by_owner", "codec_version": 1,
+                "descriptor_ref": blob("artifact-%s-%d" % (label, index),
+                                       JSON_MEDIA, provenance),
+                "checkpoint_ref": None, "credential_ref": None})
+            header = "%s — %s (sha256 %s):\n\n" % (kind, item["path"],
+                                                  item["sha256"])
+            if trust == "user_instruction":
+                header = "%s — %s (sha256 %s, adopted by %s):\n\n" % (
+                    kind, item["path"], item["sha256"], item["adopted_by"])
+            messages.append({
+                "message_id": "message-%04d" % sequence,
+                "event_sequence": sequence,
+                "role": "user", "trust": trust,
+                "source_ref": {"id": resource_id, "version": 1},
+                "content_ref": blob("artifact-message-%04d" % sequence,
+                                    TEXT, header + item["text"]),
+                "operation_ids": []})
     snapshot = {
         "schema_version": 1, "session_id": session_id, "task_id": task_id,
         "run_id": run_id, "state_version": 1, "model_epoch": 0,

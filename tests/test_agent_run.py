@@ -118,7 +118,7 @@ def agent_request(credential, **overrides):
               "instructions": [{"authority": "system",
                                 "text": "You are a coding agent."}],
               "tools": None, "policy": {}, "contract": None,
-              "max_steps": 8, "output_limit": 4096, "guidance": []}
+              "max_steps": 8, "output_limit": 4096, "guidance": [], "context": []}
     config.update(overrides)
     return config
 
@@ -259,6 +259,38 @@ class AgentRunTests(ProviderTestCase):
                          hashlib.sha256(text.encode()).hexdigest())
         self.assertEqual(provenance["adopted_by"], "tester")
         self.assertNotIn("text", provenance)
+
+    def test_selected_files_commit_as_untrusted_source(self):
+        body = "x = 1\n"
+        task_id = self.submit(
+            guidance=[{"path": "AGENTS.md", "resolved": "/p/AGENTS.md",
+                       "sha256": "b" * 64, "bytes": 5, "adopted_by": "u",
+                       "adopted_at": "2026-05-01T00:00:00Z",
+                       "scope": "project", "text": "notes"}],
+            context=[{"path": "src/m.py", "resolved": "/p/src/m.py",
+                      "sha256": hashlib.sha256(body.encode()).hexdigest(),
+                      "bytes": len(body.encode()), "text": body}])
+        self.serve(TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        session = self.session(task_id)
+        messages = session["conversation"]["messages"]
+        self.assertEqual([m["trust"] for m in messages],
+                         ["user_instruction", "user_instruction",
+                          "untrusted_source", "model_output"])
+        selected = messages[2]
+        self.assertEqual((selected["role"], selected["source_ref"]["id"]),
+                         ("user", "resource-context-1"))
+        content = self.runtime.store.database.get_artifact(
+            session["session_id"], selected["content_ref"]).decode()
+        self.assertIn("Selected file — src/m.py", content)
+        self.assertTrue(content.endswith(body))
+        index = {a["id"]: a for a in
+                 self.runtime.store.database.artifact_index(session["session_id"])}
+        provenance = json.loads(self.runtime.store.database.get_artifact(
+            session["session_id"], index["artifact-context-1"]))
+        self.assertEqual(provenance["sha256"],
+                         hashlib.sha256(body.encode()).hexdigest())
 
     def test_guidance_records_validate(self):
         valid = {"path": "AGENTS.md", "resolved": "/p/AGENTS.md",
