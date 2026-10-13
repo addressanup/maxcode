@@ -32,6 +32,7 @@ TOOL_MEDIA = "application/vnd.maxcode.tool-result+json"
 JSON_MEDIA = "application/json"
 TOOLS_RESOURCE = "resource-tools"
 POLICY_RESOURCE = "resource-policy"
+BUDGET_RESOURCE = "resource-budget"
 
 
 def _artifact(artifact_id, media_type, data):
@@ -128,13 +129,25 @@ def create(store, *, task_id, run_id, task_request, instructions, model_id,
             "recovery_class": "retained_by_owner", "codec_version": 1,
             "descriptor_ref": blob("artifact-tools", JSON_MEDIA, tools),
             "checkpoint_ref": None, "credential_ref": None})
+    budget = None
     if policy is not None:
-        resources.append({
-            "resource_id": POLICY_RESOURCE, "kind": "opaque",
-            "owner_ref": run_id, "owner_generation": 1, "state": "live",
-            "recovery_class": "retained_by_owner", "codec_version": 1,
-            "descriptor_ref": blob("artifact-policy", JSON_MEDIA, policy),
-            "checkpoint_ref": None, "credential_ref": None})
+        budget = policy.get("budget")
+        descriptor = {key: value for key, value in policy.items() if key != "budget"}
+        if descriptor:
+            resources.append({
+                "resource_id": POLICY_RESOURCE, "kind": "opaque",
+                "owner_ref": run_id, "owner_generation": 1, "state": "live",
+                "recovery_class": "retained_by_owner", "codec_version": 1,
+                "descriptor_ref": blob("artifact-policy", JSON_MEDIA, descriptor),
+                "checkpoint_ref": None, "credential_ref": None})
+        if budget:
+            resources.append({
+                "resource_id": BUDGET_RESOURCE, "kind": "opaque",
+                "owner_ref": run_id, "owner_generation": 1, "state": "live",
+                "recovery_class": "retained_by_owner", "codec_version": 1,
+                "descriptor_ref": blob("artifact-budget", JSON_MEDIA, budget),
+                "checkpoint_ref": None, "credential_ref": None})
+    pinned_policy = next((r for r in resources if r["resource_id"] == POLICY_RESOURCE), None)
     refs = refs or {}
     snapshot = {
         "schema_version": 1, "session_id": session_id, "task_id": task_id,
@@ -151,13 +164,14 @@ def create(store, *, task_id, run_id, task_request, instructions, model_id,
             "summary": None},
         "metadata": {
             "workspace_ref": refs.get("workspace_ref", placeholder),
-            "policy_ref": ({"id": POLICY_RESOURCE, "version": 1} if policy is not None
+            "policy_ref": ({"id": POLICY_RESOURCE, "version": 1} if pinned_policy is not None
                            else refs.get("policy_ref", placeholder)),
             "completion_contract_ref": refs.get("completion_contract_ref", placeholder),
             "tool_registry_ref": ({"id": TOOLS_RESOURCE, "version": 1} if tools is not None
                                   else placeholder),
             "model_profile_ref": {"id": model_id, "version": 1},
-            "budget_ref": refs.get("budget_ref", placeholder),
+            "budget_ref": ({"id": BUDGET_RESOURCE, "version": 1} if budget is not None
+                           else refs.get("budget_ref", placeholder)),
             "approval_refs": [], "invocation_refs": [],
             "operations": [], "resources": resources, "provider_extensions": [],
             "swap": None},
@@ -357,7 +371,7 @@ _RESULT_PATH = {"proposed": ["authorized", "dispatched", "running"],
 
 
 def record_tool_result(store, session_id, operation_id, *, succeeded, blocks,
-                       call_id, dispatch_record_ref, idempotency_key=None):
+                       call_id, dispatch_record_ref, idempotency_key=None, extra=None):
     """Commit a tool operation's outcome and its tool message.
 
     The operation walks its legal chain to the terminal state in one commit
@@ -375,7 +389,7 @@ def record_tool_result(store, session_id, operation_id, *, succeeded, blocks,
         raise Conflict("Operation %s is already terminal" % operation_id)
     sequence = snapshot["conversation"]["through_sequence"] + 1
     blob = _artifact("artifact-result-%s" % operation_id, TOOL_MEDIA,
-                     {"call_id": call_id, "blocks": blocks})
+                     {"call_id": call_id, "blocks": blocks, **(extra or {})})
     for state in path:
         document = dict(snapshot)
         document["state_version"] = snapshot["state_version"] + 1

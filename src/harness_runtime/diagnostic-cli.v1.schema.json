@@ -837,6 +837,21 @@
                         "type": "string",
                         "minLength": 1
                       }
+                    },
+                    "budget": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "max_operations": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 32768
+                        },
+                        "max_read_bytes": {
+                          "type": "integer",
+                          "minimum": 1
+                        }
+                      }
                     }
                   }
                 },

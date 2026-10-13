@@ -81,6 +81,9 @@ class AgentConfigTests(unittest.TestCase):
             dict(self.valid(), instructions=[{"authority": "system"}]),
             dict(self.valid(), tools=[{"name": "t"}]),
             dict(self.valid(), max_steps=0),
+            dict(self.valid(), policy={"budget": "flat"}),
+            dict(self.valid(), policy={"budget": {"max_operations": 0}}),
+            dict(self.valid(), policy={"budget": {"max_tokens": 10}}),
             {k: v for k, v in self.valid().items() if k != "task"},
         ]
         for config in bad:
@@ -507,6 +510,76 @@ class AgentRunTests(ProviderTestCase):
         self.runtime.store.resume(parked, idempotency_key="p-1")
         with self.assertRaises(Conflict):
             self.runtime.store.resume(parked, idempotency_key="p-2")
+
+    def test_operation_budget_denies_past_the_limit(self):
+        (self.root / "notes.txt").write_text("small")
+        task_id = self.submit(tools=[READ_TOOL], policy={
+            "read_root": str(self.root),
+            "budget": {"max_operations": 2}})
+        self.serve_turns(read_turn("notes.txt"), read_turn("notes.txt"),
+                         read_turn("notes.txt"), TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        self.assertEqual(self.runtime.store.get(task_id)["reason_code"],
+                         "inference_completed")
+        operations = self.session(task_id)["metadata"]["operations"]
+        self.assertEqual([op["state"] for op in operations],
+                         ["succeeded", "succeeded", "failed"])
+        self.assertIsNone(operations[2]["dispatch_record_ref"])
+        result = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operations[2]["result_ref"]))
+        self.assertEqual(result["outcome"], "denied")
+        self.assertIn("operation budget", result["blocks"][-1]["text"])
+
+    def test_read_byte_budget_counts_consumed_bytes(self):
+        (self.root / "a.txt").write_text("123456")
+        (self.root / "b.txt").write_text("12345678")
+        task_id = self.submit(tools=[READ_TOOL], policy={
+            "read_root": str(self.root),
+            "budget": {"max_read_bytes": 10}})
+        self.serve_turns(read_turn("a.txt"), read_turn("b.txt"), TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        operations = self.session(task_id)["metadata"]["operations"]
+        self.assertEqual([op["state"] for op in operations],
+                         ["succeeded", "failed"])
+        first = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operations[0]["result_ref"]))
+        self.assertEqual(first["bytes"], 6)  # consumption is recorded per result
+        second = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operations[1]["result_ref"]))
+        self.assertEqual(second["outcome"], "denied")
+        self.assertIn("read budget remainder", second["blocks"][-1]["text"])
+        # The budget record is pinned where the gate can reload it.
+        session = self.session(task_id)
+        self.assertEqual(session["metadata"]["budget_ref"],
+                         {"id": "resource-budget", "version": 1})
+        resource = next(r for r in session["metadata"]["resources"]
+                        if r["resource_id"] == "resource-budget")
+        descriptor = json.loads(self.runtime.store.database.get_artifact(
+            session["session_id"], resource["descriptor_ref"]))
+        self.assertEqual(descriptor, {"max_read_bytes": 10})
+
+    def test_granted_approval_still_faces_the_budget(self):
+        (self.root / "big.txt").write_text("x" * 16)
+        task_id = self.submit(tools=[READ_TOOL], policy={
+            "read_root": str(self.root), "requires_approval": ["read_file"],
+            "budget": {"max_read_bytes": 4}})
+        self.serve_turns(read_turn("big.txt"), TEXT_TURN)
+        self.claim_run(task_id, approval_wait=0.2, approval_poll=0.05)
+        self.runtime.store.decide_approval(task_id, None, "granted",
+                                           idempotency_key="bg-1")
+        self.runtime.store.resume(task_id, idempotency_key="bg-r")
+        self.claim_run(task_id, approval_wait=0.2, approval_poll=0.05)
+        self.assertEqual(self.runtime.store.get(task_id)["reason_code"],
+                         "inference_completed")
+        operation, = self.session(task_id)["metadata"]["operations"]
+        self.assertEqual(operation["state"], "failed")
+        self.assertIsNone(operation["dispatch_record_ref"])
+        result = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operation["result_ref"]))
+        self.assertEqual(result["outcome"], "denied")
+        self.assertIn("budget", result["blocks"][-1]["text"])
 
     def test_repeated_failures_stop_before_the_step_limit(self):
         task_id = self.submit(tools=[READ_TOOL], max_steps=16,

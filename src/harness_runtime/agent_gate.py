@@ -83,34 +83,72 @@ def _history(store, snapshot):
     return entries
 
 
-def _read_file(store, snapshot, operation, policy):
-    """Resolve the read_file proposal: ("ok", text), ("deny"|"error", reason).
+def _read_file(store, snapshot, operation, policy, byte_budget=None):
+    """Resolve the read_file proposal: (status, text, bytes_consumed).
 
     A deny is a policy refusal that never touches the filesystem; an error is
-    an executed read that failed — only errors count as failures.
+    an executed read that failed — only errors count as failures. Consumed
+    bytes count anything read from disk, including a failed decode.
     """
     root = policy.get("read_root")
     if root is None:
-        return "deny", "read_file requires a declared read_root"
+        return "deny", "read_file requires a declared read_root", 0
     arguments = json.loads(store.get_artifact(
         snapshot["session_id"], operation["arguments_ref"]))
     path = arguments.get("path")
     if type(path) is not str:
-        return "deny", "read_file needs a path string"
+        return "deny", "read_file needs a path string", 0
     base = Path(root).resolve()
     target = (base / path).resolve()
     if base != target and base not in target.parents:
-        return "deny", "path resolves outside the declared read_root"
+        return "deny", "path resolves outside the declared read_root", 0
+    try:
+        size = target.stat().st_size
+    except OSError as exc:
+        return "error", "read failed: %s" % (exc.strerror or exc), 0
+    if size > READ_CAP:
+        return "error", "file exceeds the %d byte read cap" % READ_CAP, 0
+    if byte_budget is not None and size > byte_budget:
+        return ("deny", "file of %d bytes exceeds the read budget remainder (%d)"
+                % (size, byte_budget), 0)
     try:
         data = target.read_bytes()
     except OSError as exc:
-        return "error", "read failed: %s" % (exc.strerror or exc)
-    if len(data) > READ_CAP:
-        return "error", "file exceeds the %d byte read cap" % READ_CAP
+        return "error", "read failed: %s" % (exc.strerror or exc), 0
     try:
-        return "ok", data.decode("utf-8")
+        return "ok", data.decode("utf-8"), len(data)
     except UnicodeDecodeError:
-        return "error", "file is not valid UTF-8"
+        return "error", "file is not valid UTF-8", len(data)
+
+
+def _read_remainder(store, snapshot, budget):
+    """Unconsumed read bytes, derived only from committed results — or None."""
+    if not budget or budget.get("max_read_bytes") is None:
+        return None
+    used = 0
+    for op in snapshot["metadata"]["operations"]:
+        if op["tool_name"] != "read_file" or op["result_ref"] is None:
+            continue
+        used += json.loads(store.get_artifact(
+            snapshot["session_id"], op["result_ref"])).get("bytes", 0)
+    return max(0, budget["max_read_bytes"] - used)
+
+
+def _budget_denial(store, snapshot, operation, budget):
+    """Durable budget check: only committed dispatches and results consume."""
+    if not budget:
+        return None
+    maximum = budget.get("max_operations")
+    if maximum is not None:
+        used = sum(1 for op in snapshot["metadata"]["operations"]
+                   if op["dispatch_record_ref"] is not None)
+        if used >= maximum:
+            return "operation budget exhausted (%d of %d used)" % (used, maximum)
+    if operation["tool_name"] == "read_file":
+        remainder = _read_remainder(store, snapshot, budget)
+        if remainder == 0:
+            return "read budget exhausted"
+    return None
 
 
 def _await_approval(store, snapshot, operation):
@@ -149,27 +187,32 @@ def _authorize(store, snapshot, operation):
 
 
 def _resolve(store, snapshot, operation, declared, requires_approval, policy,
-             *, approved=False):
+             budget, *, approved=False):
     """Decide one proposal before any commit.
 
     Returns ("awaiting",), ("denied", reason), or ("dispatched", succeeded,
-    text) — the read happens here so the repetition decision sees the true
-    outcome before the result is recorded. `approved` skips the approval
-    check: a granted decision was already the policy check.
+    text, bytes) — the read happens here so the repetition decision sees the
+    true outcome before the result is recorded. `approved` skips the approval
+    check: a granted decision was already the policy check. Every refusal
+    resolves before authorization, so a denied op is never left authorized.
     """
     name = operation["tool_name"]
     if name not in declared:
         return "denied", "undeclared tool"
-    if not approved and name in requires_approval:
-        return "awaiting",
     if name not in EXECUTABLE:
         return "denied", "no executor for this tool"
-    status, text = _read_file(store, snapshot, operation, policy)
+    denial = _budget_denial(store, snapshot, operation, budget)
+    if denial is not None:
+        return "denied", denial
+    if not approved and name in requires_approval:
+        return "awaiting",
+    remainder = (_read_remainder(store, snapshot, budget)
+                 if name == "read_file" else None)
+    status, text, nbytes = _read_file(store, snapshot, operation, policy,
+                                      byte_budget=remainder)
     if status == "deny":
         return "denied", text
-    if status == "error":
-        return "dispatched", False, text
-    return "dispatched", True, text
+    return "dispatched", status == "ok", text, nbytes
 
 
 def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
@@ -201,6 +244,7 @@ def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
                                      if op["state"] == "awaiting_approval"],
                 "stopped": None}
     policy = _descriptor(store, snapshot, "policy_ref") or {}
+    budget = _descriptor(store, snapshot, "budget_ref") or {}
     declared = _descriptor(store, snapshot, "tool_registry_ref") or []
     declared_names = {tool["name"] for tool in declared}
     requires_approval = set(policy.get("requires_approval") or ())
@@ -210,7 +254,7 @@ def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
         call_id = _call_id(store, snapshot, operation["operation_id"])
         if source is None:
             resolved = _resolve(store, snapshot, operation, declared_names,
-                                requires_approval, policy)
+                                requires_approval, policy, budget)
         elif source["decision"] in ("denied", "revoked"):
             label = "approval denied" if source["decision"] == "denied" else "approval revoked"
             reason = source.get("reason")
@@ -223,9 +267,12 @@ def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
                 reason = latest.get("reason")
                 resolved = ("denied", "approval revoked" + (": " + reason if reason else ""))
             else:
-                snapshot = _authorize(store, snapshot, operation)
+                # Resolve before authorizing so a refusal never orphans an
+                # authorized op; the grant decision already predates the read.
                 resolved = _resolve(store, snapshot, operation, declared_names,
-                                    requires_approval, policy, approved=True)
+                                    requires_approval, policy, budget, approved=True)
+                if resolved[0] == "dispatched":
+                    snapshot = _authorize(store, snapshot, operation)
         decision_kind, *detail = resolved
         if decision_kind == "denied":
             outcome = "denied"
@@ -253,7 +300,8 @@ def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
             session_inference.record_tool_result(
                 store, session_id, operation["operation_id"],
                 succeeded=detail[0], blocks=blocks, call_id=call_id,
-                dispatch_record_ref="dispatch-" + run_id)
+                dispatch_record_ref="dispatch-" + run_id,
+                extra={"bytes": detail[2]})
             if detail[0]:
                 executed.append(operation["operation_id"])
         if decision["action"] == "stop":

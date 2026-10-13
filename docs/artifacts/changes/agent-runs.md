@@ -68,6 +68,14 @@ fixture broker.
     bound. The session's `run_id` keeps the creating attempt (immutable
     there); the `run.resume` event maps from→to run ids and dispatch
     evidence carries the driving attempt's id.
+  - `policy.budget` pins a `resource-budget` record on the session
+    (`budget_ref` now points at it): `max_operations` caps dispatched
+    tool executions and `max_read_bytes` caps cumulative read bytes.
+    Consumption is derived only from committed operations (dispatch
+    refs and recorded result `bytes`), so it survives resume; a denied
+    proposal never consumes. Every refusal — undeclared, unexecutable,
+    over budget — resolves before any authorization commit, so a denied
+    operation is never left authorized.
   - `read_file` is the only executor: it reads UTF-8 inside the declared
     `read_root` (≤ 64 KiB); escapes, missing files, oversized files and
     non-UTF-8 are recorded outcomes. The op walks the full legal chain
@@ -91,7 +99,7 @@ fixture broker.
 
 ## Verified
 
-- 25 tests (`tests/test_agent_run.py`): config validation; submit binds
+- 28 tests (`tests/test_agent_run.py`): config validation; submit binds
   `session_inference` with no session row; a text turn ends
   `inference_completed` with the committed message, invocation ref and
   mirrored output and **no** diagnostic checkpoint rows; `read_file`
@@ -106,7 +114,10 @@ fixture broker.
   a consumed one conflicts; a parked run resumes against its committed
   session — a late grant dispatches under the new attempt, a missing
   decision re-parks with a fresh wait, and non-resumable settlements
-  conflict; eight identical read failures stop
+  conflict; durable budgets deny over-limit proposals — an operation cap
+  and a byte cap count committed dispatches and recorded result bytes,
+  and a granted approval still faces the budget before authorizing;
+  eight identical read failures stop
   `repeated_failing_proposal` before the step limit with the notice
   riding the fifth result; `usage_limit` pauses then fails with
   state_version untouched; durable cancel during a 30 s pause settles
@@ -125,8 +136,11 @@ fixture broker.
   lands inside the narrow read→commit window can still lose — contract
   S3 allows this (post-dispatch revocation cannot promise reversal).
   Approval expiry and scope binding are still ahead (A2).
-- Budgets are only the step limit and read cap; no token or effect
-  budget record exists yet (`budget_ref` stays a `none` placeholder).
+- Budgets cover executed operations and read bytes; token budgets still
+  ride the admission's counting gate only (context window), and a
+  granted approval's effect is decided before its authorize commit —
+  a revoke that lands inside the read→commit window still cannot undo
+  the read.
 - `read_file` is the only executor — no writes, commands, processes or
   network tools; the sandbox profiles from F5 are not attached to tool
   execution yet.
