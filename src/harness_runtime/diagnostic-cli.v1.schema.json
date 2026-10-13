@@ -815,7 +815,8 @@
                 "policy",
                 "contract",
                 "max_steps",
-                "output_limit"
+                "output_limit",
+                "guidance"
               ],
               "properties": {
                 "fixture": {
@@ -993,6 +994,52 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 1048576
+                },
+                "guidance": {
+                  "type": "array",
+                  "maxItems": 32,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "path",
+                      "resolved",
+                      "sha256",
+                      "bytes",
+                      "adopted_by",
+                      "adopted_at",
+                      "scope",
+                      "text"
+                    ],
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "resolved": {
+                        "type": "string"
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      },
+                      "bytes": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "adopted_by": {
+                        "type": "string"
+                      },
+                      "adopted_at": {
+                        "type": "string"
+                      },
+                      "scope": {
+                        "const": "project"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    }
+                  }
                 }
               }
             }

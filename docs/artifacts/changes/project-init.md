@@ -26,10 +26,20 @@ rather than being silently replaced.
   content (`sha256` + byte length) and the adoption timestamp.
   Re-adopting a changed file refreshes its digest — stale provenance
   never persists silently, matching AT-15's changed-file invalidation.
-- Adoption is provenance only. Recorded guidance is never loaded into
-  any run's privileged instructions automatically; binding adopted
-  content into a run's instruction layers is a later context-assembly
-  slice.
+- Adoption is provenance only until a run consumes it: `harness run
+  --fixture agent` loads the project config (the `--repository` root
+  when bound, otherwise the current directory), verifies each adopted
+  file's digest, and submits the exact verified bytes in the task
+  config — a queued run cannot pick up content changed between submit
+  and start. A changed or vanished adopted file fails the run submit
+  with an actionable conflict (AT-15 invalidation), never silently
+  trusting stale content.
+- Inside the session, each adopted item becomes a `user`-role,
+  `user_instruction`-trust message — user priority, never
+  system/developer authority — prefixed with a provenance header and
+  bound by `source_ref` to a `resource-guidance-N` opaque resource
+  whose descriptor artifact stores the full adoption record.
+  Unadopted project files are never loaded.
 - Refusals: a missing/unreadable/directory guidance path, a file over
   the 1 MiB adoption bound, and a foreign or malformed `maxcode.json`
   all refuse before any write — a refused adoption leaves no config.
@@ -46,14 +56,20 @@ rather than being silently replaced.
   the digest with one record per resolved path.
 - CLI responses validate against the diagnostic schema; an unreadable
   guidance path exits 2 and a conflicting config exits 11.
+- `load_guidance` returns verified content for an unchanged adoption
+  and conflicts on a changed or deleted file (`tests/test_init.py`).
+- A supervised agent run with adopted guidance commits it as a
+  `user`/`user_instruction` message with its provenance artifact and
+  `resource-guidance-1` record; malformed guidance entries refuse
+  config validation (`tests/test_agent_run.py`).
 
-## Honest limits
-
+- A run bound to a different `--repository` or run from another
+  directory does not pick up this project's config — project lookup
+  checks exactly one root, not parent directories.
+- Adopted guidance only reaches built-in agent runs; the Claude Code
+  adapter keeps its own context system.
 - The configuration filename (`maxcode.json`) and record shapes are API
   design decisions the spec leaves open; a later version can migrate.
-- Adoption provenance is not yet consumed by any run — the file that
-  turns `scope=project` records into user-priority instruction items is
-  the pending context-assembly work.
 - Init does not create the state directory or a git repository; a
   project's runtime store still initializes lazily on first use under
   `--state-dir`.

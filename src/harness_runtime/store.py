@@ -150,7 +150,7 @@ def claude_config(config):
 
 AGENT_KEYS = {"fixture", "model", "credential", "task", "instructions",
               "contract",
-              "tools", "policy", "max_steps", "output_limit"}
+              "tools", "policy", "max_steps", "output_limit", "guidance"}
 
 
 def agent_config(config, workspace=False):
@@ -245,6 +245,26 @@ def agent_config(config, workspace=False):
     if "approval_expiry_seconds" in policy:
         _integer(policy["approval_expiry_seconds"], 1, 86400,
                  "policy.approval_expiry_seconds")
+    guidance = config["guidance"]
+    if type(guidance) is not list or len(guidance) > 32:
+        raise InvalidSnapshot("guidance lists at most 32 adopted records")
+    for index, record in enumerate(guidance):
+        if (type(record) is not dict
+                or set(record) != {"path", "resolved", "sha256", "bytes",
+                                   "adopted_by", "adopted_at", "scope", "text"}
+                or type(record["path"]) is not str
+                or type(record["resolved"]) is not str
+                or (type(record["sha256"]) is not str
+                    or len(record["sha256"]) != 64
+                    or any(c not in "0123456789abcdef" for c in record["sha256"]))
+                or type(record["bytes"]) is not int or record["bytes"] < 0
+                or type(record["adopted_by"]) is not str
+                or type(record["adopted_at"]) is not str
+                or record["scope"] != "project"
+                or (type(record["text"]) is not str
+                    or len(record["text"].encode("utf-8")) > 1048576)):
+            raise InvalidSnapshot(
+                "guidance record %d is not a digest-bound adoption" % (index + 1))
     contract = _contract(config["contract"])
     _integer(config["max_steps"], 1, 64, "Maximum steps")
     _integer(config["output_limit"], 1, 1048576, "Output limit bytes")
@@ -252,7 +272,8 @@ def agent_config(config, workspace=False):
             "credential": config["credential"], "task": config["task"],
             "instructions": instructions, "tools": tools, "policy": policy,
             "contract": contract,
-            "max_steps": config["max_steps"], "output_limit": config["output_limit"]}
+            "max_steps": config["max_steps"], "output_limit": config["output_limit"],
+            "guidance": guidance}
 
 
 def validate_max_active(value):

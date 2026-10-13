@@ -103,6 +103,7 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
                           for item in config["instructions"]],
             model_id=config["model"], tools=config.get("tools"),
             policy=policy,
+            guidance=config.get("guidance"),
             idempotency_key="agent-session-" + record["run_id"])
     store.bind_agent_session(task_id, owner, session_id, expected_generation=generation)
     store.inference_started(task_id, owner, expected_generation=generation)

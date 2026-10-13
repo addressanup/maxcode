@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from harness_state import Conflict, InvalidSnapshot
-from harness_runtime.project_init import init
+from harness_runtime.project_init import init, load_guidance
 from test_providers import invoke, valid_cli
 
 
@@ -114,6 +114,47 @@ class InitTests(unittest.TestCase):
             init(str(self.root), guidance=[str(big)])
         # A refused adoption leaves no config behind.
         self.assertFalse((self.root / "maxcode.json").exists())
+
+    def test_load_guidance_verifies_digests_at_consumption(self):
+        self.assertEqual(load_guidance(str(self.root)), [])
+        guidance = self.root / "AGENTS.md"
+        guidance.write_text("use pytest\n")
+        init(str(self.root), guidance=["AGENTS.md"])
+        items = load_guidance(str(self.root))
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["text"], "use pytest\n")
+        self.assertEqual(items[0]["scope"], "project")
+        # AT-15: a changed or vanished file invalidates its adoption —
+        # loading refuses rather than trusting stale content.
+        guidance.write_text("edited\n")
+        with self.assertRaises(Conflict):
+            load_guidance(str(self.root))
+        init(str(self.root), guidance=["AGENTS.md"])
+        self.assertEqual(load_guidance(str(self.root))[0]["text"], "edited\n")
+        guidance.unlink()
+        with self.assertRaises(Conflict):
+            load_guidance(str(self.root))
+
+    def test_agent_config_binds_project_guidance(self):
+        from types import SimpleNamespace
+        from harness_runtime.cli import _agent_config
+        guidance = self.root / "AGENTS.md"
+        guidance.write_text("keep diffs small\n")
+        init(str(self.root), guidance=["AGENTS.md"])
+        args = SimpleNamespace(
+            model="gpt-6.1-sol",
+            credential="cred-" + "0" * 8 + "-0000-0000-0000-000000000000",
+            task="t", task_file=None, instructions=None, tools=None,
+            policy=None, contract=None, steps=10, interval_ms=100,
+            lifetime_seconds=30, max_steps=16, output_limit=4096,
+            repository=str(self.root))
+        config = _agent_config(args)
+        self.assertEqual(config["guidance"][0]["text"], "keep diffs small\n")
+        self.assertEqual(config["guidance"][0]["path"], "AGENTS.md")
+        # Stale adoption fails closed before any task is submitted.
+        guidance.write_text("changed\n")
+        with self.assertRaises(Conflict):
+            _agent_config(args)
 
     def test_cli_init_contract(self):
         code, response = invoke(["init", str(self.root)])

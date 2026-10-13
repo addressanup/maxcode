@@ -118,7 +118,7 @@ def agent_request(credential, **overrides):
               "instructions": [{"authority": "system",
                                 "text": "You are a coding agent."}],
               "tools": None, "policy": {}, "contract": None,
-              "max_steps": 8, "output_limit": 4096}
+              "max_steps": 8, "output_limit": 4096, "guidance": []}
     config.update(overrides)
     return config
 
@@ -225,6 +225,53 @@ class AgentRunTests(ProviderTestCase):
             self.assertEqual(db.execute(
                 "SELECT COUNT(*) FROM runtime_session_events WHERE task_id = ?",
                 (task_id,)).fetchone()[0], 0)
+
+    def test_adopted_guidance_commits_as_user_instruction(self):
+        text = "keep diffs small\n"
+        task_id = self.submit(guidance=[{
+            "path": "AGENTS.md", "resolved": "/project/AGENTS.md",
+            "sha256": hashlib.sha256(text.encode()).hexdigest(),
+            "bytes": len(text.encode()), "adopted_by": "tester",
+            "adopted_at": "2026-05-01T00:00:00Z", "scope": "project",
+            "text": text}])
+        self.serve(TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        session = self.session(task_id)
+        messages = session["conversation"]["messages"]
+        # task request, then the adopted guidance, then the model turn —
+        # guidance enters as user-priority input, never protected authority.
+        self.assertEqual([m["trust"] for m in messages],
+                         ["user_instruction"] * 2 + ["model_output"])
+        guidance = messages[1]
+        self.assertEqual(guidance["role"], "user")
+        self.assertEqual(guidance["source_ref"]["id"], "resource-guidance-1")
+        content = self.runtime.store.database.get_artifact(
+            session["session_id"], guidance["content_ref"]).decode()
+        self.assertIn("Adopted project guidance — AGENTS.md", content)
+        self.assertTrue(content.endswith(text))
+        # The full adoption record rides as a named artifact.
+        index = {a["id"]: a for a in
+                 self.runtime.store.database.artifact_index(session["session_id"])}
+        provenance = json.loads(self.runtime.store.database.get_artifact(
+            session["session_id"], index["artifact-guidance-1"]))
+        self.assertEqual(provenance["sha256"],
+                         hashlib.sha256(text.encode()).hexdigest())
+        self.assertEqual(provenance["adopted_by"], "tester")
+        self.assertNotIn("text", provenance)
+
+    def test_guidance_records_validate(self):
+        valid = {"path": "AGENTS.md", "resolved": "/p/AGENTS.md",
+                 "sha256": "a" * 64, "bytes": 5, "adopted_by": "u",
+                 "adopted_at": "2026-05-01T00:00:00Z", "scope": "project",
+                 "text": "notes"}
+        base = agent_request(self.openai_key, guidance=[valid])
+        preserved = agent_config(dict(base))
+        self.assertEqual(preserved["guidance"], [valid])
+        for bad in (dict(valid, sha256="deadbeef"), dict(valid, scope="system"),
+                    dict(valid, text=123), {"path": "AGENTS.md"}):
+            with self.assertRaises(InvalidSnapshot, msg=str(bad)[:50]):
+                agent_config(dict(base, guidance=[bad]))
 
     def test_unexecutable_tools_are_denied_until_the_step_limit(self):
         task_id = self.submit(tools=[{"name": "ls", "description": "list",

@@ -546,7 +546,8 @@ def _distill_range(store, snapshot, distill_turns, wire_map, *,
 
 
 def create(store, *, task_id, run_id, task_request, instructions, model_id,
-           tools=None, policy=None, session_id=None, idempotency_key=None, refs=None):
+           tools=None, policy=None, session_id=None, idempotency_key=None,
+           refs=None, guidance=None):
     """Open a schema-v1 session: the task request is message 1.
 
     `instructions` is a list of (authority, text) pairs recorded verbatim as
@@ -556,6 +557,12 @@ def create(store, *, task_id, run_id, task_request, instructions, model_id,
     requires_approval), pinned the same way. `refs` supplies the opaque
     record references (workspace, policy, contract, budget); missing ones
     get explicit `none` placeholders.
+
+    `guidance` is K1-adopted project text: each item is a digest-bound
+    adoption record plus `text`. It enters the conversation as user-role,
+    user_instruction-trust messages — user priority, never system or
+    developer authority — and its full provenance record rides as a
+    session artifact named by the message's source_ref.
     """
     profile_ = model_profile(model_id)  # sessions pin evaluated profiles only
     tools = list(tools or [])
@@ -608,18 +615,40 @@ def create(store, *, task_id, run_id, task_request, instructions, model_id,
                 "checkpoint_ref": None, "credential_ref": None})
     pinned_policy = next((r for r in resources if r["resource_id"] == POLICY_RESOURCE), None)
     refs = refs or {}
+    messages = [{
+        "message_id": "message-0001", "event_sequence": 1,
+        "role": "user", "trust": "user_instruction",
+        "source_ref": {"id": "task-request", "version": 1},
+        "content_ref": blob("artifact-message-0001", TEXT, task_request),
+        "operation_ids": []}]
+    for index, item in enumerate(guidance or (), start=1):
+        provenance = {key: value for key, value in item.items() if key != "text"}
+        resource_id = "resource-guidance-%d" % index
+        resources.append({
+            "resource_id": resource_id, "kind": "opaque",
+            "owner_ref": run_id, "owner_generation": 1, "state": "live",
+            "recovery_class": "retained_by_owner", "codec_version": 1,
+            "descriptor_ref": blob("artifact-guidance-%d" % index,
+                                   JSON_MEDIA, provenance),
+            "checkpoint_ref": None, "credential_ref": None})
+        header = ("Adopted project guidance — %s "
+                  "(sha256 %s, adopted by %s):\n\n"
+                  % (item["path"], item["sha256"], item["adopted_by"]))
+        messages.append({
+            "message_id": "message-%04d" % (index + 1),
+            "event_sequence": index + 1,
+            "role": "user", "trust": "user_instruction",
+            "source_ref": {"id": resource_id, "version": 1},
+            "content_ref": blob("artifact-message-%04d" % (index + 1),
+                                TEXT, header + item["text"]),
+            "operation_ids": []})
     snapshot = {
         "schema_version": 1, "session_id": session_id, "task_id": task_id,
         "run_id": run_id, "state_version": 1, "model_epoch": 0,
         "instructions": instruction_records,
         "conversation": {
-            "through_sequence": 1,
-            "messages": [{
-                "message_id": "message-0001", "event_sequence": 1,
-                "role": "user", "trust": "user_instruction",
-                "source_ref": {"id": "task-request", "version": 1},
-                "content_ref": blob("artifact-message-0001", TEXT, task_request),
-                "operation_ids": []}],
+            "through_sequence": len(messages),
+            "messages": messages,
             "summary": None},
         "metadata": {
             "workspace_ref": refs.get("workspace_ref", placeholder),

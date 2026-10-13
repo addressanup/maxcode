@@ -340,10 +340,18 @@ def _agent_config(args):
                 if args.contract else None)
     if args.steps != 10 or args.interval_ms != 100 or args.lifetime_seconds != 30:
         raise InvalidSnapshot("--steps, --interval-ms and --lifetime-seconds apply to process fixtures")
+    # K1: a workspace-bound run adopts guidance from the repository being
+    # worked on; otherwise the current project (cwd) supplies maxcode.json.
+    # Digest verification happens now — the submitted config carries the
+    # exact bytes the session later commits, so a queued run cannot pick up
+    # content changed between submit and start.
+    project = Path(args.repository).resolve() if args.repository else Path.cwd()
+    from .project_init import load_guidance
     return {"fixture": "agent", "model": args.model, "credential": args.credential,
             "task": task, "instructions": instructions, "tools": tools,
             "policy": policy, "contract": contract,
-            "max_steps": args.max_steps, "output_limit": args.output_limit}
+            "max_steps": args.max_steps, "output_limit": args.output_limit,
+            "guidance": load_guidance(project)}
 
 
 def _claude_config(args):

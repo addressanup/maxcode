@@ -61,6 +61,69 @@ def _guidance_record(path, root):
     }
 
 
+def _read_config(target):
+    """Return a parsed maxcode configuration, or None when absent.
+
+    Anything present but not a readable version-1 maxcode config is an
+    actionable conflict — init must never overwrite foreign content, and
+    consumers must never silently trust a malformed adoption list.
+    """
+    if not (target.exists() or target.is_symlink()):
+        return None
+    try:
+        existing = json.loads(target.read_text())
+    except (ValueError, OSError, UnicodeDecodeError):
+        raise Conflict(
+            "%s exists but is not a maxcode configuration — remove it or "
+            "choose another project root" % target) from None
+    if (type(existing) is not dict
+            or existing.get("tool") != "maxcode"
+            or existing.get("schema_version") != 1):
+        raise Conflict(
+            "%s exists but is not a maxcode configuration — remove it or "
+            "choose another project root" % target) from None
+    if type(existing.get("guidance")) is not list:
+        raise Conflict(
+            "%s holds a malformed guidance list — repair or remove it"
+            % target)
+    records = {}
+    for record in existing["guidance"]:
+        if type(record) is not dict or type(record.get("resolved")) is not str:
+            raise Conflict(
+                "%s holds a malformed guidance record — repair or remove it"
+                % target)
+        records[record["resolved"]] = record
+    return existing
+
+
+def load_guidance(root):
+    """Return adopted guidance records plus their verified text.
+
+    Each adopted file must still match its recorded digest at load time:
+    K1/AT-15 make a changed file invalidate its adoption, so stale or
+    vanished content refuses with an actionable conflict naming the
+    re-adoption command instead of riding into context silently.
+    """
+    config = _read_config(Path(root) / CONFIG_NAME)
+    if config is None:
+        return []
+    items = []
+    for record in config["guidance"]:
+        resolved = record["resolved"]
+        try:
+            data = Path(resolved).read_bytes()
+        except OSError:
+            raise Conflict(
+                "Adopted guidance is gone: %s — re-adopt or remove it with "
+                "`harness init --guidance`" % resolved) from None
+        if hashlib.sha256(data).hexdigest() != record["sha256"]:
+            raise Conflict(
+                "Adopted guidance changed since adoption: %s — re-adopt it "
+                "with `harness init --guidance`" % resolved)
+        items.append(dict(record, text=data.decode("utf-8", "replace")))
+    return items
+
+
 def init(root, guidance=()):
     """Create or update the project configuration; return the init report."""
     root = Path(root)
@@ -71,32 +134,9 @@ def init(root, guidance=()):
     # through to the resolved file rather than replacing the symlink itself.
     write_target = (Path(os.path.realpath(target))
                     if target.is_symlink() else target)
-    existing = None
-    if target.exists() or target.is_symlink():
-        try:
-            existing = json.loads(target.read_text())
-        except (ValueError, OSError, UnicodeDecodeError):
-            raise Conflict(
-                "%s exists but is not a maxcode configuration — remove it or "
-                "choose another project root" % target) from None
-        if (type(existing) is not dict
-                or existing.get("tool") != "maxcode"
-                or existing.get("schema_version") != 1):
-            raise Conflict(
-                "%s exists but is not a maxcode configuration — remove it or "
-                "choose another project root" % target) from None
-        if type(existing.get("guidance")) is not list:
-            raise Conflict(
-                "%s holds a malformed guidance list — repair or remove it"
-                % target)
-    records = {}
-    if existing is not None:
-        for record in existing["guidance"]:
-            if type(record) is not dict or type(record.get("resolved")) is not str:
-                raise Conflict(
-                    "%s holds a malformed guidance record — repair or remove it"
-                    % target)
-            records[record["resolved"]] = record
+    existing = _read_config(target)
+    records = {} if existing is None else {
+        r["resolved"]: r for r in existing["guidance"]}
     adopted = []
     for path in guidance:
         record = _guidance_record(path, root)
