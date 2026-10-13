@@ -371,7 +371,9 @@ class ResourceLimitCliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(response["result"]["resource_limits"], capability())
         self.assertEqual(response["result"]["resource_limits"]["schema_version"], 2)
-        self.assertFalse(response["result"]["capabilities"]["resource_limits"])
+        self.assertEqual(response["result"]["capabilities"]["resource_limits"],
+                         any(control["supported"] for control in
+                             capability()["controls"].values()))
         self.assertTrue(response["result"]["capabilities"]["run_concurrency_limit"])
         self.assertFalse((self.directory / "state.sqlite3").exists())
         historical = copy.deepcopy(response)

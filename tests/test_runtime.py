@@ -637,6 +637,29 @@ os._exit(72)
             with self.assertRaises(StorageError):
                 Runtime(public)
 
+    def test_doctor_reports_permissions_and_landed_capabilities(self):
+        code, response = self.cli("doctor")
+        self.assertEqual(code, 0)
+        result = response["result"]
+        permissions = result["permissions"]["state_directory"]
+        self.assertEqual(permissions,
+                         {"path": str(self.runtime.directory), "exists": True,
+                          "owner_current": True, "private_mode": True,
+                          "writable": True})
+        capabilities = result["capabilities"]
+        for name in ("coding_agents", "approval_enforcement", "verification",
+                     "model_switching", "context_management", "pause_resume",
+                     "retention_purge"):
+            self.assertTrue(capabilities[name], name)
+        self.assertEqual(capabilities["command_sandbox"],
+                         result["sandbox"]["available"])
+        self.assertEqual(capabilities["resource_limits"],
+                         any(control["supported"] for control in
+                             result["resource_limits"]["controls"].values()))
+        self.assertFalse(capabilities["security_isolation"])
+        self.assertFalse(result["remote_listener"])
+        self.assertFalse(capabilities["resource_broker"])
+
 
 if __name__ == "__main__":
     unittest.main()

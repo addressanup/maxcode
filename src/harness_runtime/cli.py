@@ -404,6 +404,20 @@ def _replay(runtime, task_id, cursor=None, output_cursor=None, *, display=True):
     return replay
 
 
+def _permission_report(directory):
+    """The enforced state-directory permissions, observed after ensure."""
+    try:
+        info = directory.lstat()
+    except OSError:
+        return {"state_directory": {"path": str(directory), "exists": False,
+                                    "owner_current": False, "private_mode": False,
+                                    "writable": False}}
+    return {"state_directory": {"path": str(directory), "exists": True,
+                                "owner_current": info.st_uid == os.getuid(),
+                                "private_mode": not info.st_mode & 0o077,
+                                "writable": os.access(directory, os.W_OK)}}
+
+
 def dispatch(args):
     seconds = getattr(args, "wait_seconds", 0)
     if not 0 <= seconds <= 120:
@@ -462,37 +476,46 @@ def dispatch(args):
             git = {"available": False, "version": None, "error_code": getattr(exc, "code", "git_unavailable")}
         credentials = credential_status()
         probe_report = providers_probe(args.probe) if args.probe else None
+        limits_report = resource_limit_capability()
+        sandbox_report = sandbox_capability()
+        state_dir = state_directory(args.state_dir)
         from .claude_adapter import CAPABILITIES as CLAUDE_CAP, discover
         adapter = dict(CLAUDE_CAP, discovery=discover())
         return None, {
             "version": VERSION, "platform": platform.system(), "python": platform.python_version(),
             "sqlite": sqlite3.sqlite_version, "database_format": DATABASE_VERSION, "diagnostic_runtime_format": RUNTIME_FORMAT,
-            "state_directory": str(state_directory(args.state_dir)), "remote_listener": False,
+            "state_directory": str(state_dir), "remote_listener": False,
             "git": git, "linux_subreaper": linux_scope, "terminal": terminal,
-            "resource_limits": resource_limit_capability(),
+            "resource_limits": limits_report,
             "service_preflight": preflight_report,
-            "sandbox": sandbox_capability(),
+            "sandbox": sandbox_report,
             "credentials": credentials,
             "probe": probe_report,
             "external_adapters": {"claude-code": adapter},
+            "permissions": _permission_report(state_dir),
             "capabilities": {"counter_fixture": True, "durable_submission": True,
                              "task_control_replay": True, "bounded_output_replay": True,
                              "owned_fixture_cancellation": True, "supervisor_loss_detection": True,
-                             "coding_agents": False, "model_calls": True, "agent_runs": True,
+                             "coding_agents": True, "model_calls": True, "agent_runs": True,
                              "external_agent_adapter": adapter["discovery"]["available"],
                              "pty": terminal["available"],
                              "terminal_fixture": terminal["available"], "bounded_terminal_input": terminal["available"],
                              "security_isolation": False,
                              "credential_store": any(store["available"] for store in credentials["stores"].values()),
-                             "approval_enforcement": False, "git_workspaces": git["available"],
+                             "approval_enforcement": True, "git_workspaces": git["available"],
                              "workspace_diff": git["available"], "workspace_cleanup": git["available"],
                              "workspace_cleanup_preview": git["available"],
                              "owned_process_records": True, "workspace_preparation_cancellation": git["available"],
                              "linux_descendant_cleanup": linux_scope["available"],
+                             "command_sandbox": sandbox_report["available"],
+                             "model_switching": True, "context_management": True,
+                             "pause_resume": True, "retention_purge": True,
                              "resource_broker": False, "automatic_queue_scheduling": True,
                              "foreground_queue_service": True, "run_concurrency_limit": True,
                              "installed_user_service": preflight_report["installation_supported"],
-                             "resource_limits": False, "verification": False},
+                             "resource_limits": any(control["supported"] for control in
+                                                  limits_report["controls"].values()),
+                             "verification": True},
         }, 0
     # Capability rejection must precede opening (and migrating) durable state.
     if command == "run":

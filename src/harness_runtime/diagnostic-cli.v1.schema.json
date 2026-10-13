@@ -2058,6 +2058,43 @@
                   }
                 }
               }
+            },
+            "permissions": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state_directory"
+              ],
+              "properties": {
+                "state_directory": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "path",
+                    "exists",
+                    "owner_current",
+                    "private_mode",
+                    "writable"
+                  ],
+                  "properties": {
+                    "path": {
+                      "type": "string"
+                    },
+                    "exists": {
+                      "type": "boolean"
+                    },
+                    "owner_current": {
+                      "type": "boolean"
+                    },
+                    "private_mode": {
+                      "type": "boolean"
+                    },
+                    "writable": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
             }
           },
           "required": [
@@ -2073,7 +2110,8 @@
             "git",
             "linux_subreaper",
             "terminal",
-            "external_adapters"
+            "external_adapters",
+            "permissions"
           ],
           "additionalProperties": false
         },
