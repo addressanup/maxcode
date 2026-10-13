@@ -55,9 +55,10 @@ fixture broker.
   - `harness approve|deny|revoke TASK [--approval ID] [--reason …]`
     records the decision as a durable `approval.decision` task event —
     the session stays single-writer. Each decision binds the deciding
-    OS user (`decided_by`) and the approved arguments' canonical digest
-    (`arguments_sha256`), so a changed proposal is visibly not the
-    approved action. Granted proposals authorize and
+    OS user (`decided_by`), the approved arguments' canonical digest
+    (`arguments_sha256`) and the pinned `policy_ref` the decision was
+    taken under, so a changed proposal is visibly not the approved
+    action. Granted proposals authorize and
     dispatch; denied and revoked ones fail as recorded denials
     (`approval denied|revoked[: reason]`) the model observes. A revoke
     is legal only on a granted, unconsumed approval — the gate re-reads

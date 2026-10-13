@@ -1277,6 +1277,15 @@
                   "type": "string",
                   "pattern": "^[0-9a-f]{64}$"
                 },
+                "policy_ref": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["id", "version"],
+                  "properties": {
+                    "id": {"type": "string"},
+                    "version": {"type": "integer", "minimum": 0}
+                  }
+                },
                 "operation_id": {
                   "type": "string"
                 }

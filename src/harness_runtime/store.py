@@ -956,11 +956,14 @@ class TaskStore:
                 decided_by = "unknown"
             arguments_digest = hashlib.sha256(self.database.get_artifact(
                 row["session_id"], operation["arguments_ref"])).hexdigest()
+            # The policy is pinned at session create, so the ref records
+            # which policy version the decision was taken under.
             self._event(db, task_id, "approval.decision",
                         extra={"approval": {"id": approval_id, "decision": decision,
                                             "reason": reason, "decided_by": decided_by,
                                             "operation_id": operation["operation_id"],
-                                            "arguments_sha256": arguments_digest}})
+                                            "arguments_sha256": arguments_digest,
+                                            "policy_ref": session["metadata"]["policy_ref"]}})
             snapshot = self._snapshot(self._row(db, task_id))
             return self._receipt(db, idempotency_key, digest, snapshot)
 

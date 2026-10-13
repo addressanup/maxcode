@@ -431,6 +431,8 @@ class AgentRunTests(ProviderTestCase):
         digest = hashlib.sha256(self.runtime.store.database.get_artifact(
             session["session_id"], operation["arguments_ref"])).hexdigest()
         self.assertEqual(approval["arguments_sha256"], digest)
+        self.assertEqual(approval["policy_ref"],
+                         session["metadata"]["policy_ref"])
 
     def test_approval_decisions_are_validated_and_single_shot(self):
         task_id = self.submit(**self.approval_config())
