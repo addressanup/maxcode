@@ -18,6 +18,7 @@
         "approve",
         "deny",
         "revoke",
+        "resume",
         "doctor",
         null,
         "diff",
@@ -1210,6 +1211,28 @@
                   "maxLength": 2048
                 },
                 "operation_id": {
+                  "type": "string"
+                }
+              }
+            },
+            "resume": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "from_run_id",
+                "to_run_id",
+                "from_reason"
+              ],
+              "properties": {
+                "from_run_id": {
+                  "type": "string",
+                  "pattern": "^run-"
+                },
+                "to_run_id": {
+                  "type": "string",
+                  "pattern": "^run-"
+                },
+                "from_reason": {
                   "type": "string"
                 }
               }

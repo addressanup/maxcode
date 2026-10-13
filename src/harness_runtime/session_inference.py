@@ -260,8 +260,10 @@ _PAUSE_REASONS = {"usage_limit", "authentication"}
 
 
 def _pending(snapshot):
+    # An awaiting_approval operation also owes the model a result — stepping
+    # past it would spend a billed call re-asking for what is parked.
     return [op["operation_id"] for op in snapshot["metadata"]["operations"]
-            if op["state"] == "proposed"]
+            if op["state"] in ("proposed", "awaiting_approval")]
 
 
 def drive(store, session_id, credential_id, *, max_steps=16, base_url=None, root=None):

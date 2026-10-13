@@ -75,17 +75,21 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
     task_id = record["task_id"]
     config = record["config"]
     session_store = store.database
-    # The session identity derives from the run so a retried create binds the
-    # same session; the tasks column only references committed session rows.
-    session_id = "session-" + record["run_id"][4:]
-    session_inference.create(
-        session_store, session_id=session_id, task_id=task_id,
-        run_id=record["run_id"], task_request=config["task"],
-        instructions=[(item["authority"], item["text"])
-                      for item in config["instructions"]],
-        model_id=config["model"], tools=config.get("tools"),
-        policy=config.get("policy") or None,
-        idempotency_key="agent-session-" + record["run_id"])
+    # A resumed run reuses the session bound by its first attempt; the
+    # session identity derives from the run so a retried create binds the
+    # same session, and the tasks column only references committed rows.
+    if record["session"] is not None:
+        session_id = record["session"]["session_id"]
+    else:
+        session_id = "session-" + record["run_id"][4:]
+        session_inference.create(
+            session_store, session_id=session_id, task_id=task_id,
+            run_id=record["run_id"], task_request=config["task"],
+            instructions=[(item["authority"], item["text"])
+                          for item in config["instructions"]],
+            model_id=config["model"], tools=config.get("tools"),
+            policy=config.get("policy") or None,
+            idempotency_key="agent-session-" + record["run_id"])
     store.bind_agent_session(task_id, owner, session_id, expected_generation=generation)
     store.inference_started(task_id, owner, expected_generation=generation)
     paused = 0

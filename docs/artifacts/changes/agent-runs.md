@@ -58,6 +58,16 @@ fixture broker.
     decisions immediately before authorizing so a revocation that lands
     first wins; a consumed grant conflicts and cannot undo its effect.
     Each approval's decision chain is otherwise single-shot.
+  - `harness resume TASK --idempotency-key …` requeues a settled agent
+    run whose reason is resumable (`awaiting_approval`, `usage_limit`,
+    `authentication_required`): a new run attempt claims the task and
+    reloads the session bound by the first attempt — parked proposals
+    are gated first (awaiting operations owe the model a result, so
+    `drive` never steps past them into a billed call), recorded
+    decisions are consumed, and otherwise the wait restarts with a fresh
+    bound. The session's `run_id` keeps the creating attempt (immutable
+    there); the `run.resume` event maps from→to run ids and dispatch
+    evidence carries the driving attempt's id.
   - `read_file` is the only executor: it reads UTF-8 inside the declared
     `read_root` (≤ 64 KiB); escapes, missing files, oversized files and
     non-UTF-8 are recorded outcomes. The op walks the full legal chain
@@ -81,7 +91,7 @@ fixture broker.
 
 ## Verified
 
-- 22 tests (`tests/test_agent_run.py`): config validation; submit binds
+- 25 tests (`tests/test_agent_run.py`): config validation; submit binds
   `session_inference` with no session row; a text turn ends
   `inference_completed` with the committed message, invocation ref and
   mirrored output and **no** diagnostic checkpoint rows; `read_file`
@@ -93,7 +103,10 @@ fixture broker.
   approval returns as an observation; the wait times out honestly at
   `awaiting_approval`; decisions are validated, idempotent and
   single-shot; an unconsumed grant revokes into a recorded denial while
-  a consumed one conflicts; eight identical read failures stop
+  a consumed one conflicts; a parked run resumes against its committed
+  session — a late grant dispatches under the new attempt, a missing
+  decision re-parks with a fresh wait, and non-resumable settlements
+  conflict; eight identical read failures stop
   `repeated_failing_proposal` before the step limit with the notice
   riding the fifth result; `usage_limit` pauses then fails with
   state_version untouched; durable cancel during a 30 s pause settles
@@ -103,10 +116,11 @@ fixture broker.
 
 ## Honest limits
 
-- An interrupted agent run cannot be relaunched (one run per task); its
-  session is committed and resumable by a future resume path, but none
-  exists yet. A timed-out approval leaves the op parked with its
-  recorded decision usable only by that future resume path.
+- `interrupted` runs are not resumable yet — resume requires a settled
+  terminal state. A run that dies mid-gate can leave an operation stuck
+  between authorized and terminal; resume will not silently replay that
+  uncertain effect, so such an op stays mid-chain and is documented
+  rather than recovered.
 - Revocation serializes event-vs-authorize honestly but a revoke that
   lands inside the narrow read→commit window can still lose — contract
   S3 allows this (post-dispatch revocation cannot promise reversal).

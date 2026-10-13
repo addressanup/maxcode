@@ -97,7 +97,12 @@ class FileStore:
     kind = "file"
 
     def __init__(self, root=None):
-        self.root = Path(root) / "credentials" if root else config_directory() / "credentials"
+        try:
+            base = Path(root) if root else config_directory()
+        except RuntimeError as exc:
+            raise CredentialUnavailable(
+                "No per-user config directory exists here") from exc
+        self.root = base / "credentials"
 
     def _path(self, profile_id):
         return self.root / (profile_id + ".json")
@@ -335,7 +340,12 @@ class KeychainStore:
 
 
 def _index_path(root=None):
-    return (Path(root) / INDEX_NAME) if root else config_directory() / INDEX_NAME
+    try:
+        return (Path(root) / INDEX_NAME) if root else config_directory() / INDEX_NAME
+    except RuntimeError as exc:
+        # A host without a resolvable home reports unavailable stores,
+        # never a crash — callers that need the index get a clear error.
+        raise CredentialUnavailable("No per-user config directory exists here") from exc
 
 
 def _load_index(root=None):
@@ -431,7 +441,12 @@ def _public(profile, available):
 
 def status(*, root=None, run=subprocess.run):
     """Every profile, store availability and environment sources; no values."""
-    document = _load_index(root)
+    try:
+        document = _load_index(root)
+    except CredentialUnavailable:
+        # No config directory at all — honest empty index, stores report
+        # themselves unavailable in the loop below.
+        document = {"schema_version": 1, "profiles": {}}
     profiles = []
     for profile_id in sorted(document["profiles"]):
         profile = document["profiles"][profile_id]

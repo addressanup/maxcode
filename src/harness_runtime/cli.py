@@ -113,6 +113,10 @@ def parser():
                                     help="approval-… id; required when several are pending")
         command_parser.add_argument("--reason", help="Note the model observes with the decision")
         command_parser.add_argument("--idempotency-key", required=True)
+    resume = sub.add_parser("resume", help="Requeue a settled agent run against its committed session",
+                            epilog="Example: harness resume TASK_ID --idempotency-key resume-1")
+    resume.add_argument("task_id")
+    resume.add_argument("--idempotency-key", required=True)
     terminal_input = sub.add_parser("input", help="Queue explicit bounded user bytes for a diagnostic terminal",
                                     epilog="Read run, terminal and owner generation from status; input never reads stdin.")
     terminal_input.add_argument("task_id")
@@ -455,6 +459,9 @@ def dispatch(args):
     if command == "cancel":
         runtime.status(task_id)
         receipt = runtime.store.cancel(task_id, idempotency_key=args.idempotency_key)
+    if command == "resume":
+        runtime.status(task_id)
+        receipt = runtime.store.resume(task_id, idempotency_key=args.idempotency_key)
     if command in ("approve", "deny", "revoke"):
         runtime.status(task_id)
         decision = {"approve": "granted", "deny": "denied", "revoke": "revoked"}[command]

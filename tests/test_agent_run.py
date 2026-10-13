@@ -424,6 +424,90 @@ class AgentRunTests(ProviderTestCase):
             self.runtime.store.decide_approval(task_id, "approval-never", "revoked",
                                                idempotency_key="r-3")
 
+    def test_resume_consumes_a_late_approval_decision(self):
+        (self.root / "notes.txt").write_text("late grant content")
+        task_id = self.submit(**self.approval_config())
+        self.serve_turns(read_turn("notes.txt"), TEXT_TURN)
+        self.claim_run(task_id, approval_wait=0.2, approval_poll=0.05)
+        first = self.runtime.store.get(task_id)
+        self.assertEqual(first["reason_code"], "awaiting_approval")
+        session_id = first["session"]["session_id"]
+        # The decision lands after the run already settled — durable evidence.
+        self.runtime.store.decide_approval(task_id, None, "granted",
+                                           idempotency_key="late-grant")
+        receipt = self.runtime.store.resume(task_id, idempotency_key="resume-1")
+        snapshot = receipt["snapshot"]
+        self.assertEqual(snapshot["run_state"], "queued")
+        self.assertNotEqual(snapshot["run_id"], first["run_id"])
+        self.assertEqual(snapshot["session"]["session_id"], session_id)
+        self.assertEqual(self.runtime.store.resume(task_id, idempotency_key="resume-1"),
+                         receipt)  # identical replay
+        self.claim_run(task_id, approval_wait=0.2, approval_poll=0.05)
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual((snapshot["run_state"], snapshot["reason_code"]),
+                         ("finished", "inference_completed"))
+        session = self.session(task_id)
+        self.assertEqual(session["session_id"], session_id)
+        self.assertEqual(session["run_id"], first["run_id"])  # immutable binding
+        operation, = session["metadata"]["operations"]
+        self.assertEqual(operation["state"], "succeeded")
+        self.assertEqual(operation["dispatch_record_ref"],
+                         "dispatch-" + snapshot["run_id"])  # second attempt's evidence
+        result = json.loads(self.runtime.store.database.get_artifact(
+            session_id, operation["result_ref"]))
+        self.assertEqual(result["blocks"][0]["text"], "late grant content")
+        events = self.runtime.store.events_after(
+            task_id, {"stream": "task_control", "task_id": task_id, "sequence": 0})
+        resume_event, = [e for e in events["events"] if e["type"] == "run.resume"]
+        self.assertEqual(resume_event["payload"]["resume"],
+                         {"from_run_id": first["run_id"], "to_run_id": snapshot["run_id"],
+                          "from_reason": "awaiting_approval"})
+
+    def test_resumed_run_waits_for_a_fresh_decision(self):
+        (self.root / "notes.txt").write_text("decided on resume")
+        task_id = self.submit(**self.approval_config())
+        self.serve_turns(read_turn("notes.txt"), TEXT_TURN)
+        self.claim_run(task_id, approval_wait=0.2, approval_poll=0.05)
+        self.runtime.store.resume(task_id, idempotency_key="resume-2")
+        record = self.runtime.store.claim(task_id, "owner-test", os.getpid())
+        thread = threading.Thread(target=lambda: (
+            time.sleep(0.3),
+            self.runtime.store.decide_approval(
+                task_id, None, "granted", idempotency_key="r-grant")), daemon=True)
+        thread.start()
+        run_agent(self.runtime, record, "owner-test", record["owner_generation"],
+                  lambda: False, base_url=self.base, credential_root=self.root,
+                  approval_wait=5, approval_poll=0.05)
+        thread.join()
+        self.assertEqual(self.runtime.store.get(task_id)["reason_code"],
+                         "inference_completed")
+
+    def test_resume_only_requeues_resumable_settlements(self):
+        # A completed run has nothing to resume.
+        task_id = self.submit()
+        self.serve(TEXT_TURN)
+        self.claim_run(task_id)
+        with self.assertRaises(Conflict):
+            self.runtime.store.resume(task_id, idempotency_key="done")
+        # A queued or live run is not settled.
+        live = self.submit(key="submit-live")
+        with self.assertRaises(Conflict):
+            self.runtime.store.resume(live, idempotency_key="live")
+        # A non-agent task never has a resumable session.
+        fixture = self.runtime.store.submit(
+            {"fixture": "counter", "steps": 1, "interval_ms": 1,
+             "output_limit": 1024}, idempotency_key="fix-1")
+        with self.assertRaises(Conflict):
+            self.runtime.store.resume(fixture["snapshot"]["task_id"],
+                                      idempotency_key="fix")
+        # Re-resuming a queued resume is refused — one attempt at a time.
+        parked = self.submit(key="submit-parked", **self.approval_config())
+        self.serve(READ_TURN)
+        self.claim_run(parked, approval_wait=0.1, approval_poll=0.02)
+        self.runtime.store.resume(parked, idempotency_key="p-1")
+        with self.assertRaises(Conflict):
+            self.runtime.store.resume(parked, idempotency_key="p-2")
+
     def test_repeated_failures_stop_before_the_step_limit(self):
         task_id = self.submit(tools=[READ_TOOL], max_steps=16,
                               policy={"read_root": str(self.root)})

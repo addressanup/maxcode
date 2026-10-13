@@ -940,6 +940,42 @@ class TaskStore:
                                              "reason": approval.get("reason")}
         return decisions
 
+    # Reasons a settled agent run can resume from: each is an external
+    # condition that may now be resolved. Everything else is final.
+    RESUMABLE_REASONS = ("awaiting_approval", "usage_limit", "authentication_required")
+
+    def resume(self, task_id, *, idempotency_key):
+        """Requeue a settled agent run against its committed session.
+
+        The session keeps its original run binding (run_id is immutable
+        there); resume starts a new run attempt on the same task, and the
+        run.resume event records the from→to mapping. The new run reloads
+        the bound session — parked proposals and recorded decisions are
+        consumed by the gate, never replayed blindly.
+        """
+        request = {"operation": "resume", "task_id": task_id}
+        with self.database._transaction(write=True) as db:
+            digest, receipt = self._request(db, idempotency_key, request)
+            if receipt is not None:
+                return receipt
+            row = self._row(db, task_id)
+            if json.loads(row["config"]).get("fixture") != "agent":
+                raise Conflict("Only agent runs resume against their session")
+            if row["state"] not in ("finished", "failed"):
+                raise Conflict("Only a settled agent run can be resumed")
+            if row["session_id"] is None or row["reason"] not in self.RESUMABLE_REASONS:
+                raise Conflict("This settled run has no resumable session state")
+            run_id = _id("run")
+            db.execute("""UPDATE runtime_tasks SET version = version + 1,
+                state = 'queued', reason = 'resume_queued', run_id = ?, launch_id = ?,
+                owner = NULL, supervisor_pid = NULL, owner_generation = 0,
+                process_pid = NULL, exit_code = NULL WHERE task_id = ?""",
+                       (run_id, _id("launch"), task_id))
+            self._event(db, task_id, "run.resume", extra={"resume": {
+                "from_run_id": row["run_id"], "to_run_id": run_id,
+                "from_reason": row["reason"]}})
+            return self._receipt(db, idempotency_key, digest, self._snapshot(self._row(db, task_id)))
+
     def cancel(self, task_id, *, idempotency_key):
         with self.database._transaction(write=True) as db:
             digest, receipt = self._request(db, idempotency_key, {"operation": "cancel", "task_id": task_id})
