@@ -14,6 +14,8 @@ under a task-version compare-and-set, so a run resumed mid-verify
 conflicts and the stale evidence is dropped rather than rebound.
 """
 
+import base64
+import hashlib
 import os
 import shutil
 import tarfile
@@ -22,7 +24,10 @@ import time
 from pathlib import Path
 
 from harness_state import Conflict, InvalidSnapshot
+from harness_state.validation import canonical_json
 
+from . import credentials
+from .credentials import CredentialUnavailable
 from .git_workspace import Workspaces
 from .processes import ProcessLaunchFailed, ProcessStopped, run_process
 from .store import _id, _now
@@ -149,4 +154,179 @@ def accept(runtime, task_id, candidate_id):
               "invalidated_at": None, "invalidation_reason": None}
     store.record_acceptance(task_id, record,
                             expected_version=snapshot["state_version"])
+    return record
+
+
+MIN_SECRET_BYTES = 8
+REDACTION_MARKER = b"[redacted-secret]"
+
+
+def _configured_secrets(credential_root):
+    """Every configured secret value worth filtering from an export.
+
+    Stored profile items contribute all their string fields (API keys,
+    OAuth access/refresh/id tokens); environment-sourced provider keys
+    count as configured values too. Values shorter than MIN_SECRET_BYTES
+    are skipped — redacting them would corrupt unrelated content, and
+    the manifest's redaction contract says so.
+    """
+    values = set()
+    for name in credentials.ENVIRONMENT_KEYS.values():
+        value = os.environ.get(name)
+        if value and len(value.encode("utf-8")) >= MIN_SECRET_BYTES:
+            values.add(value)
+    try:
+        document = credentials._load_index(credential_root)
+    except CredentialUnavailable:
+        return values, []
+    unreadable = []
+    for profile_id in sorted(document["profiles"]):
+        try:
+            item = credentials.read_secret(profile_id, root=credential_root)
+        except CredentialUnavailable:
+            unreadable.append(profile_id)
+            continue
+        values.update(value for value in item.values()
+                      if type(value) is str
+                      and len(value.encode("utf-8")) >= MIN_SECRET_BYTES)
+    return values, unreadable
+
+
+def _redact(data, secrets):
+    """Replace each known secret value, literal and base64-encoded.
+
+    Whole-file replacement covers matches that were split across
+    streaming output chunks — the export sees complete payloads, so a
+    chunked leak is still one contiguous match here.
+    """
+    hits = 0
+    for value in sorted(secrets, key=len, reverse=True):
+        raw = value.encode("utf-8")
+        for needle in (raw, base64.b64encode(raw)):
+            found = data.count(needle)
+            if found:
+                hits += found
+                data = data.replace(needle, REDACTION_MARKER)
+    return data, hits
+
+
+def _changed_files(manager, worktree, base, tree):
+    raw = manager.git.run(worktree, "diff", "--name-status", "-z",
+                          base, tree)
+    parts = raw.decode("utf-8", "replace").split("\0")
+    entries = []
+    index = 0
+    while index < len(parts):
+        status = parts[index]
+        index += 1
+        if not status:
+            continue
+        if status[0] in ("R", "C"):
+            old, new = parts[index], parts[index + 1]
+            index += 2
+            entries.append({"status": status, "path": new, "old_path": old})
+        else:
+            entries.append({"status": status, "path": parts[index]})
+            index += 1
+    return entries
+
+
+def export(runtime, task_id, destination, *, credential_root=None):
+    """Write the accepted task's structured result and patch locally.
+
+    The export binds the accepted candidate: the task must still hold
+    the same candidate with passing evidence and the worktree must hash
+    to the same tree. result.json carries the O1 record (changed files,
+    candidate revision, checks, unresolved issues, execution and
+    acceptance status); candidate.patch is the proposed, never-applied
+    diff from base revision to candidate tree; manifest.json is written
+    last so a partial export is visibly incomplete. Known configured
+    secret values are filtered from every exported file. An existing
+    non-empty destination is refused — exports never overwrite.
+    """
+    store = runtime.store
+    snapshot = runtime.status(task_id)
+    candidate = snapshot.get("candidate")
+    acceptance = snapshot.get("acceptance")
+    if (candidate is None or acceptance is None
+            or acceptance["state"] != "accepted"
+            or acceptance["candidate_id"] != candidate["candidate_id"]):
+        raise Conflict("Export requires an accepted candidate")
+    manager = Workspaces(runtime)
+    captured = manager.capture(task_id)
+    if captured["tree"] != candidate["tree"]:
+        raise Conflict("The workspace changed since the candidate was accepted")
+    secrets, unreadable = _configured_secrets(credential_root)
+    if unreadable:
+        raise CredentialUnavailable(
+            "%d configured credential(s) are unreadable; export cannot prove redaction"
+            % len(unreadable))
+    destination = Path(destination)
+    if destination.exists() and (not destination.is_dir()
+                                 or any(destination.iterdir())):
+        raise Conflict("The export destination is not empty")
+    worktree = Path(captured["worktree"])
+    base, tree = candidate["base_revision"], candidate["tree"]
+    config = snapshot["config"]
+    result = {
+        "schema_version": 1, "kind": "task_result",
+        "task_id": task_id, "run_id": snapshot["run_id"],
+        "task": config.get("task"), "model": config.get("model"),
+        "execution": {"run_state": snapshot["run_state"],
+                      "reason_code": snapshot["reason_code"],
+                      "exit_code": snapshot["exit_code"]},
+        "candidate": {"candidate_id": candidate["candidate_id"],
+                      "tree": tree, "base_revision": base,
+                      "captured_at": candidate["captured_at"],
+                      "verified_at": candidate["verified_at"]},
+        "verification_state": candidate["verification_state"],
+        "checks": candidate["checks"],
+        "unresolved_issues": [check for check in candidate["checks"]
+                              if check["outcome"] != "passed"],
+        "changed_files": _changed_files(manager, worktree, base, tree),
+        "patch": {"file": "candidate.patch", "state": "proposed",
+                  "base_revision": base, "tree": tree},
+        "acceptance": acceptance,
+        "exported_at": _now()}
+    patch, patch_hits = _redact(
+        manager.git.run(worktree, "diff", "--binary", "--full-index",
+                        base, tree), secrets)
+    body, result_hits = _redact(canonical_json(result).encode("utf-8"),
+                                secrets)
+    entries = []
+    files = {"result.json": (body, "application/json"),
+             "candidate.patch": (patch, "text/x-diff")}
+    destination.mkdir(parents=True, exist_ok=True)
+    for name in ("result.json", "candidate.patch"):
+        data, media_type = files[name]
+        (destination / name).write_bytes(data)
+        entries.append({"path": name, "media_type": media_type,
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                        "byte_length": len(data)})
+    session = snapshot.get("session")
+    manifest = {
+        "schema_version": 1, "kind": "export_manifest",
+        "export_id": _id("export"), "task_id": task_id,
+        "run_id": snapshot["run_id"], "created_at": _now(),
+        "entries": entries,
+        "artifact_refs": (store.database.artifact_index(session["session_id"])
+                          if session else []),
+        "redaction": {"contract": "known configured secret values, literal "
+                                  "and base64 encodings, minimum %d bytes"
+                                  % MIN_SECRET_BYTES,
+                      "configured_values": len(secrets),
+                      "filtered_occurrences": patch_hits + result_hits}}
+    manifest_data = canonical_json(manifest).encode("utf-8")
+    (destination / "manifest.json").write_bytes(manifest_data)
+    record = {"export_id": manifest["export_id"],
+              "destination": str(destination),
+              "files": entries + [{"path": "manifest.json",
+                                   "media_type": "application/json",
+                                   "sha256": hashlib.sha256(manifest_data).hexdigest(),
+                                   "byte_length": len(manifest_data)}],
+              "redaction": manifest["redaction"]}
+    store.record_export(task_id,
+                        {"id": record["export_id"],
+                         "files": [entry["path"] for entry in record["files"]]},
+                        expected_version=snapshot["state_version"])
     return record

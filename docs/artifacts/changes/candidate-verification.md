@@ -63,6 +63,26 @@ candidate — all under a task-version compare-and-set.
   passing evidence and an accepted decision.
 - A resumed run clears the candidate column in the same commit that
   requeues the task: stale evidence can never project as current.
+- `harness export TASK_ID --to DIR` writes a local bundle for the
+  accepted candidate only: `result.json` is the O1 record (task/run
+  identity, execution status, candidate revision, check evidence,
+  unresolved issues, changed files, the acceptance record, and the
+  patch marked `proposed` — exports never apply changes);
+  `candidate.patch` is `git diff --binary --full-index` of base→tree;
+  `manifest.json` writes last and lists each file's digest, the
+  session's artifact references, and the redaction summary, so a
+  partial export is visibly incomplete. Export refuses a non-empty
+  destination, re-verifies the worktree still hashes to the accepted
+  tree (drift conflicts), and records `export.written` under the
+  version fence.
+- Redaction (L2): every configured secret value — all string fields of
+  each stored credential profile plus provider API keys in the
+  environment — is filtered from every exported file, literal and
+  base64 forms, minimum 8 bytes (shorter values are documented out of
+  the contract rather than corrupting content). A configured
+  credential that cannot be read refuses the export: unfiltered output
+  is worse than no export. Whole-file matching covers secrets that
+  were split across streaming output chunks.
 
 ## Verified
 
@@ -85,6 +105,14 @@ candidate — all under a task-version compare-and-set.
   flips the decision to `invalidated` (`acceptance.invalidated`,
   `candidate_replaced`) in one commit; a new accept on the new
   candidate restores `accepted` with a fresh decision id.
+- Export after accept writes all three files, records the
+  `export.written` event, and lists session artifact references in the
+  manifest; a configured secret placed in the workspace by the agent
+  is filtered from the patch and the result, literal and base64.
+- Export refusals: unaccepted tasks, drifted worktrees, unreadable
+  configured credentials, and non-empty destinations all conflict or
+  refuse before a byte is written; an existing destination file
+  survives untouched.
 
 ## Honest limits
 
@@ -97,7 +125,12 @@ candidate — all under a task-version compare-and-set.
 - One candidate is kept — a later `verify` replaces the record (the
   event stream preserves history) and invalidates any acceptance, even
   when the tree is unchanged, because the bound evidence set moved.
-  Baseline-vs-candidate classification (Q3) and export remain open.
+  Baseline-vs-candidate classification (Q3) remains open.
+- Export is a file bundle, not a stream: the whole patch and record
+  pass through memory before redaction, bounded by the 2 MB Git output
+  cap (a larger candidate fails honestly instead of leaking
+  unfiltered). Session artifact bytes are referenced by digest in the
+  manifest, not copied — raw artifact export is a separate decision.
 - Checks are limited to argv programs resolvable in the minimal PATH;
   there is no evaluator identity beyond the exact command line.
 - The `accept` decision carries no actor identity beyond "the CLI

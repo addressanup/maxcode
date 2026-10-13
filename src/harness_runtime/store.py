@@ -1152,6 +1152,22 @@ class TaskStore:
                                               "candidate_id": acceptance["candidate_id"],
                                               "state": "accepted"}})
 
+    def record_export(self, task_id, export, *, expected_version):
+        """Record that an export bundle was written, version-fenced.
+
+        Export does not change task content, but the bump keeps an export
+        racing a resume or re-verification honest: only one commits, and
+        the loser sees a moved task instead of an ambiguous record.
+        """
+        with self.database._transaction(write=True) as db:
+            row = self._row(db, task_id)
+            if row["version"] != expected_version:
+                raise Conflict("The task changed while the export was written")
+            db.execute("UPDATE runtime_tasks SET version = version + 1 "
+                       "WHERE task_id = ?", (task_id,))
+            self._event(db, task_id, "export.written",
+                        extra={"export": export})
+
     def swap_request(self, task_id, swap_id):
         """The recorded model.swap request for one swap id, or None."""
         with self.database._transaction() as db:

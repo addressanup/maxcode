@@ -25,6 +25,7 @@
         "diff",
         "verify",
         "accept",
+        "export",
         "workspace",
         "service",
         "input",
@@ -2103,6 +2104,22 @@
               "$ref": "#/$defs/snapshot"
             }
           }
+        },
+        {
+          "type": "object",
+          "required": [
+            "export",
+            "snapshot"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "export": {
+              "$ref": "#/$defs/exportRecord"
+            },
+            "snapshot": {
+              "$ref": "#/$defs/snapshot"
+            }
+          }
         }
       ]
     },
@@ -2158,6 +2175,80 @@
             "new_run",
             null
           ]
+        }
+      }
+    },
+    "exportRecord": {
+      "type": "object",
+      "required": [
+        "export_id",
+        "destination",
+        "files",
+        "redaction"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "export_id": {
+          "type": "string",
+          "pattern": "^export-[0-9a-f]{32}$"
+        },
+        "destination": {
+          "type": "string",
+          "minLength": 1
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "media_type",
+              "sha256",
+              "byte_length"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "media_type": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "byte_length": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "redaction": {
+          "type": "object",
+          "required": [
+            "contract",
+            "configured_values",
+            "filtered_occurrences"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "contract": {
+              "type": "string",
+              "minLength": 1
+            },
+            "configured_values": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "filtered_occurrences": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
         }
       }
     },

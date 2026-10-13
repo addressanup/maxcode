@@ -509,6 +509,17 @@ class SessionStore:
                 " ORDER BY rowid", (session_id, media_type)).fetchall()
         return [row[0] for row in rows]
 
+    def artifact_index(self, session_id):
+        """Every stored blob's identity without its bytes: id, media type,
+        digest and length, in insertion order — enough for manifests and
+        retention accounting that must not copy content."""
+        with self._transaction() as connection:
+            rows = connection.execute(
+                "SELECT artifact_id, media_type, sha256, byte_length FROM artifacts"
+                " WHERE session_id = ? ORDER BY rowid", (session_id,)).fetchall()
+        return [{"id": row[0], "media_type": row[1], "sha256": row[2],
+                 "byte_length": row[3]} for row in rows]
+
     def events_after(self, session_id, *, after=0, limit=100):
         """Read a bounded page using this store's per-session event cursor.
 

@@ -155,6 +155,12 @@ def parser():
     accept.add_argument("task_id")
     accept.add_argument("--candidate", required=True,
                         help="The candidate_id this acceptance binds; a moved task or drifted worktree conflicts")
+    export = sub.add_parser(
+        "export", help="Write the accepted task's redacted result record and patch locally",
+        epilog="Example: harness export TASK_ID --to ./out — refuses a non-empty destination")
+    export.add_argument("task_id")
+    export.add_argument("--to", required=True,
+                        help="Destination directory; must be absent or empty")
     workspace = sub.add_parser("workspace", help="Inspect a retained Git workspace",
                                epilog="Example: harness workspace inspect TASK_ID")
     workspace_sub = workspace.add_subparsers(dest="workspace_command", required=True, parser_class=Parser)
@@ -490,6 +496,11 @@ def dispatch(args):
         from .verification import accept as record_acceptance
         record = record_acceptance(runtime, args.task_id, args.candidate)
         return None, {"acceptance": record,
+                      "snapshot": runtime.status(args.task_id)}, 0
+    if command == "export":
+        from .verification import export as write_export
+        record = write_export(runtime, args.task_id, args.to)
+        return None, {"export": record,
                       "snapshot": runtime.status(args.task_id)}, 0
     receipt = None
     if command == "run":

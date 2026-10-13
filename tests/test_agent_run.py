@@ -1431,13 +1431,14 @@ class AgentRunTests(ProviderTestCase):
         return {"checks": [dict(id="check-%d" % index, argv=list(argv), **extra)
                            for index, (argv, extra) in enumerate(checks)]}
 
-    def workspace_run(self, checks, key="submit-verify", name="source"):
+    def workspace_run(self, checks, key="submit-verify", name="source",
+                      content="delta beta\n"):
         from harness_runtime.verification import verify
         repo, request = self.repository(name)
         task_id = self.submit(key=key, workspace=request,
                               tools=[WRITE_TOOL], policy={},
                               contract=self.contract(*checks))
-        self.serve_turns(write_turn("notes.txt", "delta beta\n"), TEXT_TURN)
+        self.serve_turns(write_turn("notes.txt", content), TEXT_TURN)
         supervise(self.runtime, task_id, base_url=self.base,
                   credential_root=self.root)
         self.assertEqual(self.runtime.store.get(task_id)["run_state"], "finished")
@@ -1657,6 +1658,113 @@ class AgentRunTests(ProviderTestCase):
             ["--state-dir", str(self.runtime.directory), "accept", task_id,
              "--candidate", "candidate-" + "1" * 32])
         self.assertEqual(code, 11)
+        valid_cli(response)
+
+    # --- export (A4) ---------------------------------------------------------
+
+    def test_export_writes_a_bound_redacted_bundle(self):
+        from harness_runtime.verification import export
+        repo, task_id, candidate, accept, verify = self.accepted_run(
+            key="submit-export")
+        accept(self.runtime, task_id, candidate["candidate_id"])
+        out = self.root / "export-out"
+        record = export(self.runtime, task_id, out, credential_root=self.root)
+        result = json.loads((out / "result.json").read_text())
+        manifest = json.loads((out / "manifest.json").read_text())
+        patch = (out / "candidate.patch").read_bytes()
+        self.assertIn(b"+delta beta", patch)
+        self.assertEqual(result["candidate"]["candidate_id"],
+                         candidate["candidate_id"])
+        self.assertEqual(result["patch"]["state"], "proposed")
+        self.assertEqual([f["path"] for f in result["changed_files"]],
+                         ["notes.txt"])
+        self.assertEqual(result["unresolved_issues"], [])
+        self.assertEqual(result["acceptance"]["state"], "accepted")
+        self.assertEqual(manifest["task_id"], task_id)
+        self.assertEqual(len(manifest["entries"]), 2)
+        self.assertTrue(manifest["artifact_refs"])
+        self.assertEqual(record["export_id"], manifest["export_id"])
+        events = self.runtime.store.events_after(
+            task_id, {"stream": "task_control", "task_id": task_id,
+                      "sequence": 0})
+        written, = [e for e in events["events"]
+                    if e["type"] == "export.written"]
+        self.assertEqual(written["payload"]["export"]["id"],
+                         record["export_id"])
+
+    def test_export_filters_configured_secret_values(self):
+        from harness_runtime import credentials
+        from harness_runtime.verification import accept, export, verify
+        secret = "sk-live-TESTSECRET98765432"
+        credentials.add_key("openai", secret, store="file", root=self.root)
+        repo, task_id, _ = self.workspace_run(
+            [(["grep", "-q", "delta", "notes.txt"], {})],
+            key="submit-export-secret",
+            content="delta beta\nkey=" + secret + "\n")
+        candidate = verify(self.runtime, task_id)
+        accept(self.runtime, task_id, candidate["candidate_id"])
+        out = self.root / "export-secret"
+        record = export(self.runtime, task_id, out,
+                        credential_root=self.root)
+        patch = (out / "candidate.patch").read_bytes()
+        self.assertNotIn(secret.encode(), patch)
+        self.assertNotIn(base64.b64encode(secret.encode()), patch)
+        self.assertIn(b"[redacted-secret]", patch)
+        self.assertNotIn(secret.encode(),
+                         (out / "result.json").read_bytes())
+        self.assertGreaterEqual(
+            record["redaction"]["filtered_occurrences"], 1)
+        self.assertGreaterEqual(
+            record["redaction"]["configured_values"], 1)
+
+    def test_export_refuses_without_acceptance_or_on_dirty_destination(self):
+        from harness_runtime.verification import export, verify
+        repo, task_id, _ = self.workspace_run(
+            [(["/bin/sh", "-c", "true"], {})], key="submit-export-refuse")
+        verify(self.runtime, task_id)
+        with self.assertRaises(Conflict):  # verified but never accepted
+            export(self.runtime, task_id, self.root / "out",
+                   credential_root=self.root)
+        out = self.root / "not-empty"
+        out.mkdir()
+        (out / "existing.txt").write_text("keep me")
+        with self.assertRaises(Conflict):
+            export(self.runtime, task_id, out, credential_root=self.root)
+        self.assertEqual((out / "existing.txt").read_text(), "keep me")
+
+    def test_export_conflicts_when_the_workspace_drifted(self):
+        from harness_runtime.verification import export
+        repo, task_id, candidate, accept_fn, verify = self.accepted_run(
+            key="submit-export-drift")
+        accept_fn(self.runtime, task_id, candidate["candidate_id"])
+        worktree = Path(
+            self.runtime.store.get(task_id)["workspace"]["plan"]["path"])
+        (worktree / "extra.txt").write_text("new after acceptance\n")
+        with self.assertRaises(Conflict):
+            export(self.runtime, task_id, self.root / "drifted",
+                   credential_root=self.root)
+        self.assertFalse((self.root / "drifted").exists())
+
+    def test_cli_export_writes_the_bundle(self):
+        repo, task_id, candidate, accept, verify = self.accepted_run(
+            key="submit-cli-export")
+        accept(self.runtime, task_id, candidate["candidate_id"])
+        out = self.root / "cli-export"
+        code, response = invoke(
+            ["--state-dir", str(self.runtime.directory), "export", task_id,
+             "--to", str(out)])
+        self.assertEqual(code, 0)
+        valid_cli(response)
+        self.assertEqual(sorted(p.name for p in out.iterdir()),
+                         ["candidate.patch", "manifest.json",
+                          "result.json"])
+        self.assertEqual(response["result"]["export"]["export_id"],
+                         json.loads((out / "manifest.json").read_text())
+                         ["export_id"])
+        code, response = invoke(
+            ["--state-dir", str(self.runtime.directory), "export", task_id,
+             "--to", str(out)])
+        self.assertEqual(code, 11)  # non-empty destination is protected
         valid_cli(response)
 
 
