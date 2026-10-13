@@ -173,12 +173,19 @@ fixture broker.
   the owning run consumes the newest unconsumed request at the top of
   each turn boundary and runs the session swap coordinator
   (`session-inference.md`), then records the terminal outcome as a
-  `model.swap.settled` event. A completed switch rebinds profile and
-  epoch in one commit and the attempt bills the request's credential
-  for later turns (the run's own `config.credential` otherwise). A
-  stale `--expect-epoch`, the already-bound profile, an unbound task
-  or a second pending request all conflict before anything is
-  recorded; identical replays return the original receipt.
+  `model.swap.settled` event. When the session record still holds a
+  non-completed swap after that — a refused terminal outcome or a
+  coordinator that died mid-phase — the same boundary calls
+  `session_inference.swap_resolve`, which settles the record without
+  rolling back a committed rebind (`committed`/`failed_after_commit`
+  complete, `preparing` aborts `coordinator_lost`, `blocked`/`aborted`
+  release), and the task records it as `model.swap.resolved`. A
+  resolved rebound adopts the target credential from the original
+  `model.swap` request for later turns (the run's own
+  `config.credential` otherwise). A stale `--expect-epoch`, the
+  already-bound profile, an unbound task or a second pending request
+  all conflict before anything is recorded; identical replays return
+  the original receipt.
 - CLI: `harness run --fixture agent --model … --credential … --task …`
   with `--task-file`, `--instructions`, `--tools`, `--policy` (files or
   `-` for stdin) and `--max-steps`; `harness approve|deny` decides
@@ -242,7 +249,8 @@ fixture broker.
   the run's configured credential and fails admission honestly if it
   cannot serve the rebound profile. A coordinator interrupted inside
   a holding phase leaves the session fenced (`session-inference.md`)
-  — fail-closed, but no recovery action exists yet.
+  until the next boundary's `swap_resolve` settles it — recorded as
+  `model.swap.resolved`, never replayed blindly.
 - `interrupted` runs resume only when every operation sits at a safe
   boundary (proposed, awaiting_approval or terminal). A run that died
   mid-gate leaves an operation stuck between authorized and terminal;

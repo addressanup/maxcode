@@ -1046,6 +1046,28 @@ class TaskStore:
         with self.database._transaction() as db:
             return self._pending_swap(db, task_id)
 
+    def swap_request(self, task_id, swap_id):
+        """The recorded model.swap request for one swap id, or None."""
+        with self.database._transaction() as db:
+            for (body,) in db.execute(
+                    "SELECT body FROM runtime_events WHERE task_id = ? ORDER BY sequence",
+                    (task_id,)):
+                event = json.loads(body)
+                swap = event["payload"].get("swap")
+                if (event["type"] == "model.swap" and type(swap) is dict
+                        and swap.get("id") == swap_id):
+                    return swap
+            return None
+
+    def record_swap_resolve(self, task_id, owner, swap_id, from_status, action, *,
+                            expected_generation=None):
+        """The owning run records a swap recovery decision as task evidence."""
+        with self.database._transaction(write=True) as db:
+            self._owned(db, task_id, owner, expected_generation=expected_generation)
+            self._event(db, task_id, "model.swap.resolved",
+                        extra={"swap": {"of": swap_id, "from_status": from_status,
+                                        "action": action}})
+
     @staticmethod
     def _pending_swap(db, task_id):
         request = None

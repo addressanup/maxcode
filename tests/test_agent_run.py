@@ -344,6 +344,48 @@ class AgentRunTests(ProviderTestCase):
         self.assertEqual(settled["payload"]["swap"]["of"], pending["id"])
         self.assertEqual(settled["payload"]["swap"]["status"], "completed")
 
+    def test_blocked_swap_resolves_and_the_run_continues(self):
+        (self.root / "notes.txt").write_text("approved content")
+        task_id = self.submit(**self.approval_config())
+        self.serve(READ_TURN)
+        self.claim_run(task_id, approval_wait=0.2, approval_poll=0.05)
+        self.assertEqual(self.runtime.store.get(task_id)["reason_code"],
+                         "awaiting_approval")
+        self.runtime.store.swap_model(task_id, "claude-haiku-5-5",
+                                      credential=self.anthropic_key,
+                                      idempotency_key="swap-blocked")
+        self.runtime.store.resume(task_id, idempotency_key="resume-1")
+        # The target's counting endpoint reports the request unadmittable;
+        # the coordinator settles blocked and the boundary resolve releases
+        # the fence — the source binding never moved.
+        self.route("/v1/messages/count_tokens", 200,
+                   b'{"input_tokens": 999999999}')
+        self.claim_run(task_id, approval_wait=0.2, approval_poll=0.05)
+        session = self.session(task_id)
+        self.assertIsNone(session["metadata"]["swap"])
+        self.assertEqual(session["model_epoch"], 0)
+        self.assertEqual(self.runtime.store.get(task_id)["reason_code"],
+                         "awaiting_approval")
+        events = self.runtime.store.events_after(
+            task_id, {"stream": "task_control", "task_id": task_id,
+                      "sequence": 0})
+        settled, = [e for e in events["events"]
+                    if e["type"] == "model.swap.settled"]
+        self.assertEqual(settled["payload"]["swap"]["status"], "blocked")
+        resolved, = [e for e in events["events"]
+                     if e["type"] == "model.swap.resolved"]
+        self.assertEqual((resolved["payload"]["swap"]["from_status"],
+                          resolved["payload"]["swap"]["action"]),
+                         ("blocked", "released"))
+        # And the session really does continue on the source profile.
+        self.runtime.store.decide_approval(
+            task_id, None, "granted", idempotency_key="grant-1")
+        self.runtime.store.resume(task_id, idempotency_key="resume-2")
+        self.serve(TEXT_TURN)
+        self.claim_run(task_id, approval_wait=0.2, approval_poll=0.05)
+        self.assertEqual(self.runtime.store.get(task_id)["reason_code"],
+                         "inference_completed")
+
     def test_swap_request_validates_the_callers_view(self):
         task_id = self.submit(**self.approval_config())
         self.serve(READ_TURN)

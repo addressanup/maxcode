@@ -66,8 +66,18 @@ under the state-version and model-epoch compare-and-set.
   and epoch in one compare-and-set, with the validated request preserved
   as the swap's `projection_ref` artifact; `completed` releases the slot.
   `blocked`/`aborted` keep the source binding, `failed_after_commit`
-  keeps the target — every terminal outcome releases the slot and keeps
-  its fence until a recorded recovery action exists.
+  keeps the target — terminal outcomes release the slot but hold their
+  fence until the recorded recovery action settles them.
+- `swap_resolve(store, session_id)` is that recovery action. It never
+  rolls a binding back: `committed`/`failed_after_commit` records
+  complete (the rebound model stands), `preparing` aborts with reason
+  `coordinator_lost` then clears the slot, `blocked`/`aborted` clear
+  directly. Each settle uses the coordinator-fenced compare-and-set, so
+  a racing live writer conflicts rather than being overwritten. The run
+  loop calls it at a turn boundary whenever the session still carries a
+  non-completed swap, records `model.swap.resolved` on the task, and
+  adopts the target credential from the original `model.swap` request
+  when the rebind had already landed.
 - Switch projection is provider-aware: a cross-provider target receives
   the request without `source_profile_only` continuations (the canonical
   records keep them — only the wire shape drops them), and `step` applies
@@ -112,6 +122,15 @@ under the state-version and model-epoch compare-and-set.
   the projection ends `blocked` with the source binding intact and the
   fence holding; a switch-back is a new swap advancing one more epoch;
   same-profile and unknown targets conflict before any network call.
+- `swap_resolve` verified: a `blocked` fence refuses `step` until the
+  resolve clears it and the source binding drives a clean turn; an
+  orphaned `preparing` aborts `coordinator_lost` and releases; an
+  orphaned `committed` completes with the target binding already
+  durable; `failed_after_commit` completes the same way; resolve is a
+  no-op once a swap is `completed` or absent. Run-level: a refused
+  switch settles `blocked`, records `model.swap.resolved`
+  (`from_status=blocked`, `action=released`), frees the slot, and the
+  run continues on the source profile to `inference_completed`.
 - Working plan verified: a declared `update_plan` call succeeds through
   the gate and lands `metadata.plan` version 1 bound to its operation and
   epoch; the next request's protected prefix renders the plan with its
@@ -199,11 +218,11 @@ under the state-version and model-epoch compare-and-set.
   (two billed calls produce at most one committed turn).
 - Model switching now runs the coordinator above — `requested` and
   `draining` phases are elided (the run consumes requests only at a turn
-  boundary where nothing is in flight). The interrupted-coordinator and
-  fenced-terminal recovery paths are fail-closed but not yet replayable:
-  a swap stuck in a holding phase, or a terminal fence, needs a recorded
-  recovery action that does not exist yet. `agent-runs.md` covers the
-  task-facing request path.
+  boundary where nothing is in flight). Interrupted coordinators and
+  terminal fences settle through `swap_resolve`, which the run loop
+  applies automatically at each boundary; a resolve only ever completes
+  or releases, so a committed rebind is never rolled back.
+  `agent-runs.md` covers the task-facing request path.
 - Distillation is one bounded pass per step: if the fresh projection
   still lands at the hard band after a summary commits, the step fails
   `context_not_representable` rather than chaining summaries. Reduction

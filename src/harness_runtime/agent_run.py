@@ -156,6 +156,21 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
                 if outcome["status"] == "completed":
                     # Later turns bill the target profile's credential.
                     config = dict(config, credential=target_credential)
+            session_swap = session_store.get(session_id)["metadata"]["swap"]
+            if session_swap is not None and session_swap["status"] != "completed":
+                # An interrupted or terminal swap still fences inference;
+                # resolving it is the recorded recovery action — the
+                # binding stays wherever the commits left it.
+                action = session_inference.swap_resolve(session_store, session_id)
+                store.record_swap_resolve(task_id, owner, session_swap["swap_id"],
+                                          session_swap["status"], action,
+                                          expected_generation=generation)
+                if action == "completed":
+                    # The session already binds the target; its original
+                    # request names the credential later turns must bill.
+                    request = store.swap_request(task_id, session_swap["swap_id"])
+                    billed = (request or {}).get("credential") or config["credential"]
+                    config = dict(config, credential=billed)
             outcome = session_inference.drive(
                 session_store, session_id, config["credential"],
                 max_steps=config["max_steps"], base_url=base_url,

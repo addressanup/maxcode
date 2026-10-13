@@ -673,7 +673,9 @@ def _commit_swap(store, snapshot, swap, *, rebind=False, artifacts=()):
     receipt = store.commit_swap(
         document, expected_version=snapshot["state_version"],
         expected_epoch=snapshot["model_epoch"],
-        idempotency_key="swap-%s-%s" % (swap["swap_id"], swap["status"]),
+        idempotency_key=("swap-%s-%s" % (swap["swap_id"], swap["status"])
+                         if swap is not None
+                         else "swap-release-%d" % snapshot["state_version"]),
         artifacts=artifacts)
     return receipt.snapshot
 
@@ -803,6 +805,40 @@ def swap_model(store, session_id, to_model_id, credential_id, *,
             store, snapshot, dict(settled, status="failed_after_commit",
                                   reason_code="reentry_commit_failed"))
     return snapshot["metadata"]["swap"]
+
+
+def swap_resolve(store, session_id):
+    """Settle a non-completed swap record whose coordinator is gone.
+
+    The action is deterministic — the binding stays wherever truth left
+    it, never rolled back:
+
+    - `preparing`: the fence was installed but nothing rebound — the
+      record aborts, then the slot releases.
+    - `committed` / `failed_after_commit`: the epoch and profile already
+      rebinded durably; completing the record is the honest settlement.
+    - `blocked` / `aborted`: the source binding never moved — the slot
+      releases so the session continues on the source model.
+
+    Every settle is a coordinator commit, so a live writer racing it
+    conflicts rather than being silently overridden. Returns the action
+    taken: `released`, `completed` or `none`.
+    """
+    snapshot = store.get(session_id)
+    swap = snapshot["metadata"]["swap"]
+    if swap is None or swap["status"] == "completed":
+        return "none"
+    if swap["status"] in ("committed", "failed_after_commit"):
+        _commit_swap(store, snapshot, dict(swap, status="completed"))
+        return "completed"
+    if swap["status"] == "preparing":
+        snapshot = _commit_swap(
+            store, snapshot,
+            dict(swap, status="aborted", reason_code="coordinator_lost"))
+    # blocked/aborted (and a just-aborted prepare): the source binding
+    # still holds — release the slot.
+    _commit_swap(store, snapshot, None)
+    return "released"
 
 
 def step(store, session_id, credential_id, *, base_url=None, root=None):

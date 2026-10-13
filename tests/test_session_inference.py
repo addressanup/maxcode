@@ -832,6 +832,95 @@ class DriveTests(SessionTests):
         self.assertIn("earlier-work summary", rendered)
         self.assertIn("A stable summary.", rendered)
 
+    # --- swap recovery --------------------------------------------------------
+
+    def test_resolve_releases_a_terminal_fence_on_the_source_binding(self):
+        snapshot = self.open_session()
+        # The target's window refuses the projection — a terminal block
+        # keeps the fence recorded until the recovery action releases it.
+        self.route("/v1/messages/count_tokens", 200,
+                   b'{"input_tokens": 999999999}')
+        session_inference.swap_model(
+            self.store, snapshot["session_id"], "claude-haiku-5-5",
+            self.anthropic_key, base_url=self.base, root=self.root)
+        committed = self.store.get(snapshot["session_id"])
+        self.assertEqual(committed["metadata"]["swap"]["status"], "blocked")
+        self.assertEqual(committed["metadata"]["model_profile_ref"]["id"],
+                         "gpt-6.1-sol")
+        self.serve()
+        with self.assertRaises(InvalidSnapshot):
+            step(self.store, snapshot["session_id"], self.openai_key,
+                 base_url=self.base, root=self.root)
+        self.assertEqual(session_inference.swap_resolve(
+            self.store, snapshot["session_id"]), "released")
+        committed = self.store.get(snapshot["session_id"])
+        self.assertIsNone(committed["metadata"]["swap"])
+        self.assertEqual(committed["model_epoch"], 0)
+        outcome = step(self.store, snapshot["session_id"], self.openai_key,
+                       base_url=self.base, root=self.root)
+        self.assertEqual(outcome["state_version"],
+                         committed["state_version"] + 1)
+
+    def test_resolve_settles_orphaned_coordinator_phases(self):
+        real = session_inference._commit_swap
+
+        def orphan(*statuses):
+            def crash(store, snap, swap, **kwargs):
+                if swap["status"] in statuses:
+                    raise Conflict("coordinator died")
+                return real(store, snap, swap, **kwargs)
+            return mock.patch.object(session_inference, "_commit_swap", crash)
+
+        # `preparing` orphan: died before the rebind — abort then release.
+        snapshot = self.open_session()
+        self.route("/v1/messages/count_tokens", 200, b'{"input_tokens": 9}')
+        with orphan("committed"):
+            with self.assertRaises(Conflict):
+                session_inference.swap_model(
+                    self.store, snapshot["session_id"], "claude-haiku-5-5",
+                    self.anthropic_key, base_url=self.base, root=self.root)
+        stuck = self.store.get(snapshot["session_id"])
+        self.assertEqual(stuck["metadata"]["swap"]["status"], "preparing")
+        self.assertEqual(session_inference.swap_resolve(
+            self.store, snapshot["session_id"]), "released")
+        committed = self.store.get(snapshot["session_id"])
+        self.assertIsNone(committed["metadata"]["swap"])
+        self.assertEqual(committed["model_epoch"], 0)
+
+        # `committed` orphan: the rebind is durable — completing is truth.
+        snapshot = self.open_session(task_id="task-2", run_id="run-2")
+        with orphan("completed", "failed_after_commit"):
+            with self.assertRaises(Conflict):
+                session_inference.swap_model(
+                    self.store, snapshot["session_id"], "claude-haiku-5-5",
+                    self.anthropic_key, base_url=self.base, root=self.root)
+        stuck = self.store.get(snapshot["session_id"])
+        self.assertEqual(stuck["metadata"]["swap"]["status"], "committed")
+        self.assertEqual(stuck["model_epoch"], 1)
+        self.assertEqual(session_inference.swap_resolve(
+            self.store, snapshot["session_id"]), "completed")
+        committed = self.store.get(snapshot["session_id"])
+        self.assertEqual(committed["metadata"]["swap"]["status"], "completed")
+        self.assertEqual(committed["metadata"]["model_profile_ref"]["id"],
+                         "claude-haiku-5-5")
+
+        # `failed_after_commit`: the rebind stands; the record completes.
+        snapshot = self.open_session(task_id="task-3", run_id="run-3")
+        with orphan("completed"):
+            outcome = session_inference.swap_model(
+                self.store, snapshot["session_id"], "claude-haiku-5-5",
+                self.anthropic_key, base_url=self.base, root=self.root)
+        self.assertEqual(outcome["status"], "failed_after_commit")
+        self.assertEqual(session_inference.swap_resolve(
+            self.store, snapshot["session_id"]), "completed")
+        committed = self.store.get(snapshot["session_id"])
+        self.assertEqual(committed["metadata"]["swap"]["status"], "completed")
+        self.assertEqual(committed["model_epoch"], 1)
+        # Idempotent: a resolved or absent record resolves to nothing.
+        self.assertEqual(session_inference.swap_resolve(
+            self.store, snapshot["session_id"]), "none")
+        validate_snapshot(committed)
+
 
 if __name__ == "__main__":
     unittest.main()
