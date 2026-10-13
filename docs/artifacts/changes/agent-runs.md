@@ -15,7 +15,8 @@ fixture broker.
   `instructions` (system/developer authority), optional `tools`,
   gate `policy` (`read_root`, `write_root`, `command_root`,
   `allowed_commands`, `command_timeout_seconds`, `network`,
-  `requires_approval`, `budget`), `max_steps` and `output_limit`. Agent
+  `requires_approval`, `approval_expiry_seconds`, `budget`), `max_steps`
+  and `output_limit`. Agent
   runs spawn no processes, so `required_limits`, `--sandbox` and
   workspaces are refused at submit.
 - `submit` leaves `session_id` NULL for agent tasks: the column
@@ -60,6 +61,10 @@ fixture broker.
     decisions immediately before authorizing so a revocation that lands
     first wins; a consumed grant conflicts and cannot undo its effect.
     Each approval's decision chain is otherwise single-shot.
+    `approval_expiry_seconds` bounds grant freshness: a grant older
+    than the bound at the authorization re-read — or one whose
+    `decided_at` timestamp cannot be verified — fails closed as an
+    "approval expired" denial the model observes.
   - `harness resume TASK --idempotency-key …` requeues a settled agent
     run whose reason is resumable (`awaiting_approval`, `usage_limit`,
     `authentication_required`): a new run attempt claims the task and
@@ -115,7 +120,7 @@ fixture broker.
 
 ## Verified
 
-- 37 tests (`tests/test_agent_run.py`): config validation; submit binds
+- 38 tests (`tests/test_agent_run.py`): config validation; submit binds
   `session_inference` with no session row; a text turn ends
   `inference_completed` with the committed message, invocation ref and
   mirrored output and **no** diagnostic checkpoint rows; `read_file`
@@ -127,7 +132,9 @@ fixture broker.
   approval returns as an observation; the wait times out honestly at
   `awaiting_approval`; decisions are validated, idempotent and
   single-shot; an unconsumed grant revokes into a recorded denial while
-  a consumed one conflicts; a parked run resumes against its committed
+  a consumed one conflicts; a grant older than `approval_expiry_seconds`
+  at the authorization re-read denies as "approval expired"; a parked
+  run resumes against its committed
   session — a late grant dispatches under the new attempt, a missing
   decision re-parks with a fresh wait, and non-resumable settlements
   conflict; durable budgets deny over-limit proposals — an operation cap
@@ -156,7 +163,8 @@ fixture broker.
 - Revocation serializes event-vs-authorize honestly but a revoke that
   lands inside the narrow read→commit window can still lose — contract
   S3 allows this (post-dispatch revocation cannot promise reversal).
-  Approval expiry and scope binding are still ahead (A2).
+  Approval expiry bounds grant freshness; scope and identity binding
+  are still ahead (A2).
 - Budgets cover executed operations and read bytes; token budgets still
   ride the admission's counting gate only (context window), and a
   granted approval's effect is decided before its authorize commit —

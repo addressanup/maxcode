@@ -861,6 +861,11 @@
                     "network": {
                       "type": "boolean"
                     },
+                    "approval_expiry_seconds": {
+                      "type": "integer",
+                      "minimum": 1,
+                      "maximum": 86400
+                    },
                     "requires_approval": {
                       "type": "array",
                       "maxItems": 64,

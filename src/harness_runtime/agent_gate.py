@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from harness_agent.repetition import repetition_decision, repetition_notice
@@ -330,15 +331,38 @@ def _resolve(store, snapshot, operation, declared, requires_approval, policy,
     return "dispatched", status == "ok", text, nbytes
 
 
+def _expired(policy, source, now):
+    """True when a granted decision is older than approval_expiry_seconds.
+
+    Fail closed: with an expiry configured, a decision whose timestamp is
+    missing or unparseable cannot prove freshness and counts as expired.
+    """
+    expiry = policy.get("approval_expiry_seconds")
+    if expiry is None:
+        return False
+    decided_at = source.get("decided_at")
+    if type(decided_at) is not str:
+        return True
+    try:
+        decided = datetime.strptime(decided_at, "%Y-%m-%dT%H:%M:%S.%fZ")
+        decided = decided.replace(tzinfo=timezone.utc)
+    except ValueError:
+        return True
+    return now - decided > timedelta(seconds=expiry)
+
+
 def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
                       notice_after=NOTICE_AFTER,
-                      stop_after_failures=STOP_AFTER_FAILURES):
+                      stop_after_failures=STOP_AFTER_FAILURES, now=None):
     """Decide every proposed operation and execute the authorized ones.
 
     `decisions` maps approval_id → {"decision", "reason"} or is a callable
     returning that map — a granted proposal re-reads it right before
     authorizing so a revoke that lands first wins. Granted proposals
     authorize and dispatch; denied/revoked ones fail as recorded denials.
+    A grant is only fresh authority: with `approval_expiry_seconds` in
+    policy, a decision older than the bound (or whose timestamp cannot
+    be verified) fails closed as an "approval expired" denial.
     Returns {"executed": [ids], "pending_approval": [ids], "stopped": reason|None}.
     """
 
@@ -381,6 +405,8 @@ def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
             if latest["decision"] == "revoked":
                 reason = latest.get("reason")
                 resolved = ("denied", "approval revoked" + (": " + reason if reason else ""))
+            elif _expired(policy, latest, now or datetime.now(timezone.utc)):
+                resolved = ("denied", "approval expired")
             else:
                 # Resolve before authorizing so a refusal never orphans an
                 # authorized op; the grant decision already predates the read.

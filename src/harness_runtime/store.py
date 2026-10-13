@@ -137,7 +137,8 @@ def agent_config(config):
     policy = config["policy"]
     if type(policy) is not dict or set(policy) - {
             "read_root", "write_root", "command_root", "requires_approval",
-            "budget", "allowed_commands", "command_timeout_seconds", "network"}:
+            "budget", "allowed_commands", "command_timeout_seconds", "network",
+            "approval_expiry_seconds"}:
         raise InvalidSnapshot(
             "Agent policy may set roots, requires_approval, budget and command rules")
     for key in ("read_root", "write_root", "command_root"):
@@ -173,6 +174,9 @@ def agent_config(config):
                  "policy.command_timeout_seconds")
     if "network" in policy and type(policy["network"]) is not bool:
         raise InvalidSnapshot("policy.network is a boolean")
+    if "approval_expiry_seconds" in policy:
+        _integer(policy["approval_expiry_seconds"], 1, 86400,
+                 "policy.approval_expiry_seconds")
     _integer(config["max_steps"], 1, 64, "Maximum steps")
     _integer(config["output_limit"], 1, 1048576, "Output limit bytes")
     return {"fixture": "agent", "model": config["model"],
@@ -964,7 +968,8 @@ class TaskStore:
             approval = event["payload"].get("approval")
             if event["type"] == "approval.decision" and type(approval) is dict:
                 decisions[approval["id"]] = {"decision": approval["decision"],
-                                             "reason": approval.get("reason")}
+                                             "reason": approval.get("reason"),
+                                             "decided_at": event["timestamp"]}
         return decisions
 
     # Reasons a settled agent run can resume from: each is an external

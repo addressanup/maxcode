@@ -6,10 +6,12 @@ import threading
 import time
 import unittest
 import unittest.mock
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from harness_runtime import agent_gate
 from harness_runtime.agent_run import run_agent
 from harness_runtime.control import Runtime
 from harness_runtime.store import agent_config
@@ -329,6 +331,32 @@ class AgentRunTests(ProviderTestCase):
         # The denial is a normal observation the next request carries.
         self.assertEqual(len(session["metadata"]["invocation_refs"]), 2)
 
+    def test_approval_expiry_denies_a_stale_grant(self):
+        (self.root / "notes.txt").write_text("late content")
+        config = self.approval_config()
+        config["policy"]["approval_expiry_seconds"] = 60
+        task_id = self.submit(**config)
+        self.serve(read_turn("notes.txt"))
+        self.claim_run(task_id, approval_wait=0.1, approval_poll=0.05)
+        self.assertEqual(self.runtime.store.get(task_id)["reason_code"],
+                         "awaiting_approval")
+        self.runtime.store.decide_approval(task_id, None, "granted",
+                                           idempotency_key="late-1")
+        session = self.session(task_id)
+        future = datetime.now(timezone.utc) + timedelta(seconds=120)
+        gated = agent_gate.gate_and_dispatch(
+            self.runtime.store.database, session["session_id"],
+            run_id=self.runtime.store.get(task_id)["run_id"],
+            decisions=self.runtime.store.approval_decisions(task_id),
+            now=future)
+        self.assertIsNone(gated["stopped"])
+        operation, = self.session(task_id)["metadata"]["operations"]
+        self.assertEqual(operation["state"], "failed")
+        result = json.loads(self.runtime.store.database.get_artifact(
+            session["session_id"], operation["result_ref"]))
+        self.assertEqual(result["outcome"], "denied")
+        self.assertIn("expired", result["blocks"][-1]["text"])
+
     def test_approval_decisions_are_validated_and_single_shot(self):
         task_id = self.submit(**self.approval_config())
         self.serve(READ_TURN)
@@ -394,8 +422,10 @@ class AgentRunTests(ProviderTestCase):
         self.assertEqual(code, 0)
         valid_cli(response)
         decisions = self.runtime.store.approval_decisions(task_two)
-        self.assertEqual(list(decisions.values())[0],
+        recorded = list(decisions.values())[0]
+        self.assertEqual({k: recorded[k] for k in ("decision", "reason")},
                          {"decision": "denied", "reason": "not allowed"})
+        self.assertTrue(recorded["decided_at"].endswith("Z"))
         code, response = invoke(
             ["--state-dir", str(self.runtime.directory), "approve", task_two,
              "--idempotency-key", "cli-approve-2"])
