@@ -71,7 +71,10 @@ fixture broker.
     "approval expired" denial the model observes.
   - `harness resume TASK --idempotency-key …` requeues a settled agent
     run whose reason is resumable (`awaiting_approval`, `usage_limit`,
-    `authentication_required`): a new run attempt claims the task and
+    `authentication_required`) — and an `interrupted` run whose
+    operations all sit at safe boundaries; a mid-chain operation
+    (authorized, dispatched or running) is an uncertain effect and
+    refuses the resume honestly. A new run attempt claims the task and
     reloads the session bound by the first attempt — parked proposals
     are gated first (awaiting operations owe the model a result, so
     `drive` never steps past them into a billed call), recorded
@@ -154,7 +157,9 @@ fixture broker.
   run resumes against its committed
   session — a late grant dispatches under the new attempt, a missing
   decision re-parks with a fresh wait, and non-resumable settlements
-  conflict; durable budgets deny over-limit proposals — an operation cap
+  conflict; an interrupted run with clean operations resumes while one
+  with a mid-chain operation refuses to replay it; durable budgets
+  deny over-limit proposals — an operation cap
   and a byte cap count committed dispatches and recorded result bytes,
   a granted approval still faces the budget before authorizing, and a
   token cap stops the drive loop before the next billed call;
@@ -174,11 +179,11 @@ fixture broker.
 
 ## Honest limits
 
-- `interrupted` runs are not resumable yet — resume requires a settled
-  terminal state. A run that dies mid-gate can leave an operation stuck
-  between authorized and terminal; resume will not silently replay that
-  uncertain effect, so such an op stays mid-chain and is documented
-  rather than recovered.
+- `interrupted` runs resume only when every operation sits at a safe
+  boundary (proposed, awaiting_approval or terminal). A run that died
+  mid-gate leaves an operation stuck between authorized and terminal;
+  resume refuses it honestly rather than replay an uncertain effect —
+  such an op stays mid-chain, documented not recovered.
 - Revocation serializes event-vs-authorize honestly but a revoke that
   lands inside the narrow read→commit window can still lose — contract
   S3 allows this (post-dispatch revocation cannot promise reversal).

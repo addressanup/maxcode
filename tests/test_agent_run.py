@@ -359,6 +359,40 @@ class AgentRunTests(ProviderTestCase):
         self.assertEqual(
             len(self.session(task_id)["metadata"]["invocation_refs"]), 3)
 
+    def interrupted(self, task_id):
+        """Simulate the crash path: an active run whose owner vanished."""
+        with self.runtime.store.database._transaction(write=True) as db:
+            db.execute("UPDATE runtime_tasks SET state = 'running' "
+                       "WHERE task_id = ?", (task_id,))
+        self.runtime.store.interrupt(task_id)
+        self.assertEqual(self.runtime.store.get(task_id)["run_state"],
+                         "interrupted")
+
+    def test_resume_interrupted_run_with_clean_operations(self):
+        task_id = self.submit(**self.approval_config())
+        self.serve(READ_TURN)
+        self.claim_run(task_id, approval_wait=0.1, approval_poll=0.05)
+        old_run_id = self.runtime.store.get(task_id)["run_id"]
+        self.interrupted(task_id)
+        receipt = self.runtime.store.resume(task_id, idempotency_key="r-int")
+        self.assertEqual(receipt["snapshot"]["run_state"], "queued")
+        self.assertNotEqual(receipt["snapshot"]["run_id"], old_run_id)
+
+    def test_resume_refuses_a_mid_chain_operation(self):
+        task_id = self.submit(**self.approval_config())
+        self.serve(READ_TURN)
+        self.claim_run(task_id, approval_wait=0.1, approval_poll=0.05)
+        # Push the parked op one commit into its dispatch chain, as a
+        # crash between authorize and dispatch would leave it.
+        session = self.session(task_id)
+        operation, = session["metadata"]["operations"]
+        agent_gate._authorize(self.runtime.store.database, session, operation)
+        self.interrupted(task_id)
+        with self.assertRaises(Conflict):
+            self.runtime.store.resume(task_id, idempotency_key="r-mid")
+        operation, = self.session(task_id)["metadata"]["operations"]
+        self.assertEqual(operation["state"], "authorized")
+
     def test_cancel_lands_between_gate_commits(self):
         # The gate consults cancelled() between commits: marking the task
         # stopping at the third check (top-of-loop, then op 1, then op 2)

@@ -1007,10 +1007,23 @@ class TaskStore:
             row = self._row(db, task_id)
             if json.loads(row["config"]).get("fixture") != "agent":
                 raise Conflict("Only agent runs resume against their session")
-            if row["state"] not in ("finished", "failed"):
+            if row["state"] not in ("finished", "failed", "interrupted"):
                 raise Conflict("Only a settled agent run can be resumed")
-            if row["session_id"] is None or row["reason"] not in self.RESUMABLE_REASONS:
+            if row["session_id"] is None:
                 raise Conflict("This settled run has no resumable session state")
+            if row["reason"] not in self.RESUMABLE_REASONS:
+                if row["state"] != "interrupted":
+                    raise Conflict("This settled run has no resumable session state")
+                # An interrupted run resumes only when every operation sits
+                # at a safe boundary. Anything between authorized and
+                # terminal is an uncertain effect never silently replayed.
+                session = self.database.get(row["session_id"])
+                mid = [op["operation_id"]
+                       for op in session["metadata"]["operations"]
+                       if op["state"] in ("authorized", "dispatched", "running")]
+                if mid:
+                    raise Conflict(
+                        "Resume refuses to replay %d uncertain effect(s)" % len(mid))
             run_id = _id("run")
             db.execute("""UPDATE runtime_tasks SET version = version + 1,
                 state = 'queued', reason = 'resume_queued', run_id = ?, launch_id = ?,
