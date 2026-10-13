@@ -67,6 +67,15 @@ def command_turn(*argv):
     return tool_turn("run_command", "call_c", argv=list(argv))
 
 
+def two_read_turn(path_one, path_two):
+    event = read_turn(path_one)
+    second = dict(event["response"]["output"][0])
+    second["call_id"] = "call_r2"
+    second["arguments"] = json.dumps({"path": path_two})
+    event["response"]["output"].append(second)
+    return event
+
+
 READ_TOOL = {"name": "read_file", "description": "Read a file inside the root",
              "parameters": {"type": "object",
                             "properties": {"path": {"type": "string"}},
@@ -349,6 +358,33 @@ class AgentRunTests(ProviderTestCase):
                          ("finished", "token_limit"))
         self.assertEqual(
             len(self.session(task_id)["metadata"]["invocation_refs"]), 3)
+
+    def test_cancel_lands_between_gate_commits(self):
+        # The gate consults cancelled() between commits: marking the task
+        # stopping at the third check (top-of-loop, then op 1, then op 2)
+        # leaves the second proposal untouched.
+        (self.root / "a.txt").write_text("a")
+        (self.root / "b.txt").write_text("b")
+        task_id = self.submit(key="submit-gate-cancel", tools=[READ_TOOL],
+                              policy={"read_root": str(self.root)})
+        self.serve(two_read_turn("a.txt", "b.txt"))
+        record = self.runtime.store.claim(task_id, "owner-test", os.getpid())
+        checks = [0]
+
+        def stopping():
+            checks[0] += 1
+            if checks[0] == 3:
+                self.runtime.store.cancel(task_id, idempotency_key="cancel-1")
+            return False
+
+        run_agent(self.runtime, record, "owner-test", record["owner_generation"],
+                  stopping, base_url=self.base, credential_root=self.root,
+                  approval_wait=0.1, approval_poll=0.05)
+        self.assertEqual(self.runtime.store.get(task_id)["run_state"],
+                         "cancelled")
+        operations = self.session(task_id)["metadata"]["operations"]
+        self.assertEqual([op["state"] for op in operations],
+                         ["succeeded", "proposed"])
 
     def test_approval_expiry_denies_a_stale_grant(self):
         (self.root / "notes.txt").write_text("late content")

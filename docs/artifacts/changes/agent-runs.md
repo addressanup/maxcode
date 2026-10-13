@@ -115,8 +115,9 @@ fixture broker.
     `failed` `repeated_failing_proposal` — before the step limit.
     Denials count as `denied`, never as failures.
 - Cancellation is the durable store decision polled before every billed
-  call, during pause sleeps and during approval waits — a `stopping`
-  run settles `cancelled` even mid-wait.
+  call, during pause sleeps, during approval waits and between gate
+  queue commits — a `stopping` run settles `cancelled` even mid-batch,
+  leaving untouched proposals `proposed` rather than consuming them.
 - CLI: `harness run --fixture agent --model … --credential … --task …`
   with `--task-file`, `--instructions`, `--tools`, `--policy` (files or
   `-` for stdin) and `--max-steps`; `harness approve|deny` decides
@@ -126,7 +127,7 @@ fixture broker.
 
 ## Verified
 
-- 40 tests (`tests/test_agent_run.py`): config validation; submit binds
+- 41 tests (`tests/test_agent_run.py`): config validation; submit binds
   `session_inference` with no session row; a text turn ends
   `inference_completed` with the committed message, invocation ref and
   mirrored output and **no** diagnostic checkpoint rows; `read_file`
@@ -157,7 +158,8 @@ fixture broker.
   `repeated_failing_proposal` before the step limit with the notice
   riding the fifth result; `usage_limit` pauses then fails with
   state_version untouched; durable cancel during a 30 s pause settles
-  `cancelled`; `session_projection` refuses; CLI approve/deny record
+  `cancelled`, and a cancel inside a proposal batch leaves the
+  undispatched operations `proposed`; `session_projection` refuses; CLI approve/deny record
   schema-valid decisions; CLI submit + schema-valid response +
   supervised completion; CLI rejection of missing fields.
 
@@ -183,8 +185,10 @@ fixture broker.
   processes, interactive shells or PTY tools; killing a timed-out
   wrapper is best-effort against grandchildren, and `write_root` is a
   declared path, not yet bound to a runtime workspace resource.
-- Cancellation is checked between billed calls, not between gate
-  commits, so a long proposal batch finishes before the stop lands.
+- Cancellation is checked between billed calls and between gate queue
+  commits, but not inside a single operation's commit chain — an
+  in-flight executor (a running command) finishes before the stop
+  lands.
 - Pause tuning (30 s × 4) is a placeholder policy, not a studied one.
 - Assistant text mirrors into output only at committed-turn boundaries;
   no streaming deltas.

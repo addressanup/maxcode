@@ -352,7 +352,7 @@ def _expired(policy, source, now):
 
 
 def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
-                      notice_after=NOTICE_AFTER,
+                      cancelled=None, notice_after=NOTICE_AFTER,
                       stop_after_failures=STOP_AFTER_FAILURES, now=None):
     """Decide every proposed operation and execute the authorized ones.
 
@@ -363,7 +363,11 @@ def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
     A grant is only fresh authority: with `approval_expiry_seconds` in
     policy, a decision older than the bound (or whose timestamp cannot
     be verified) fails closed as an "approval expired" denial.
-    Returns {"executed": [ids], "pending_approval": [ids], "stopped": reason|None}.
+    `cancelled` is re-read between queue commits: a stop that lands
+    mid-batch leaves untouched proposals proposed and reports
+    `cancelled`, so no work continues after the durable stop.
+    Returns {"executed": [ids], "pending_approval": [ids],
+             "stopped": reason|None, "cancelled": bool}.
     """
 
     def fetch():
@@ -381,15 +385,18 @@ def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
                 "pending_approval": [op["operation_id"]
                                      for op in snapshot["metadata"]["operations"]
                                      if op["state"] == "awaiting_approval"],
-                "stopped": None}
+                "stopped": None, "cancelled": False}
     policy = _descriptor(store, snapshot, "policy_ref") or {}
     budget = _descriptor(store, snapshot, "budget_ref") or {}
     declared = _descriptor(store, snapshot, "tool_registry_ref") or []
     declared_names = {tool["name"] for tool in declared}
     requires_approval = set(policy.get("requires_approval") or ())
     history = _history(store, snapshot)
-    executed, stopped = [], None
+    executed, stopped, cancel_hit = [], None, False
     for operation, source in queue:
+        if cancelled is not None and cancelled():
+            cancel_hit = True
+            break
         call_id = _call_id(store, snapshot, operation["operation_id"])
         if source is None:
             resolved = _resolve(store, snapshot, operation, declared_names,
@@ -454,4 +461,4 @@ def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
             "pending_approval": [op["operation_id"]
                                  for op in snapshot["metadata"]["operations"]
                                  if op["state"] == "awaiting_approval"],
-            "stopped": stopped}
+            "stopped": stopped, "cancelled": cancel_hit}
