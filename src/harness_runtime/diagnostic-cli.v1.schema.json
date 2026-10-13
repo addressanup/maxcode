@@ -1269,6 +1269,14 @@
                   ],
                   "maxLength": 2048
                 },
+                "decided_by": {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                "arguments_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
                 "operation_id": {
                   "type": "string"
                 }

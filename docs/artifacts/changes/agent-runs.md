@@ -54,7 +54,10 @@ fixture broker.
     parked proposal survives for a future resume path.
   - `harness approve|deny|revoke TASK [--approval ID] [--reason …]`
     records the decision as a durable `approval.decision` task event —
-    the session stays single-writer. Granted proposals authorize and
+    the session stays single-writer. Each decision binds the deciding
+    OS user (`decided_by`) and the approved arguments' canonical digest
+    (`arguments_sha256`), so a changed proposal is visibly not the
+    approved action. Granted proposals authorize and
     dispatch; denied and revoked ones fail as recorded denials
     (`approval denied|revoked[: reason]`) the model observes. A revoke
     is legal only on a granted, unconsumed approval — the gate re-reads
@@ -123,7 +126,7 @@ fixture broker.
 
 ## Verified
 
-- 39 tests (`tests/test_agent_run.py`): config validation; submit binds
+- 40 tests (`tests/test_agent_run.py`): config validation; submit binds
   `session_inference` with no session row; a text turn ends
   `inference_completed` with the committed message, invocation ref and
   mirrored output and **no** diagnostic checkpoint rows; `read_file`
@@ -134,7 +137,8 @@ fixture broker.
   a granted approval authorizes, dispatches and completes; a denied
   approval returns as an observation; the wait times out honestly at
   `awaiting_approval`; decisions are validated, idempotent and
-  single-shot; an unconsumed grant revokes into a recorded denial while
+  single-shot and bind `decided_by` plus the approved arguments'
+  digest; an unconsumed grant revokes into a recorded denial while
   a consumed one conflicts; a grant older than `approval_expiry_seconds`
   at the authorization re-read denies as "approval expired"; a parked
   run resumes against its committed

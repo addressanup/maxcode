@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import os
 import sys
@@ -374,6 +375,26 @@ class AgentRunTests(ProviderTestCase):
             session["session_id"], operation["result_ref"]))
         self.assertEqual(result["outcome"], "denied")
         self.assertIn("expired", result["blocks"][-1]["text"])
+
+    def test_approval_decision_binds_identity_and_digest(self):
+        task_id = self.submit(**self.approval_config())
+        self.serve(READ_TURN)
+        self.claim_run(task_id, approval_wait=0.1, approval_poll=0.05)
+        session = self.session(task_id)
+        operation, = session["metadata"]["operations"]
+        self.runtime.store.decide_approval(task_id, None, "denied",
+                                           reason="evidence",
+                                           idempotency_key="evidence-1")
+        events = self.runtime.store.events_after(
+            task_id, {"stream": "task_control", "task_id": task_id, "sequence": 0})
+        decision, = [e for e in events["events"]
+                     if e["type"] == "approval.decision"]
+        approval = decision["payload"]["approval"]
+        self.assertEqual(approval["operation_id"], operation["operation_id"])
+        self.assertTrue(approval["decided_by"])  # the local deciding user
+        digest = hashlib.sha256(self.runtime.store.database.get_artifact(
+            session["session_id"], operation["arguments_ref"])).hexdigest()
+        self.assertEqual(approval["arguments_sha256"], digest)
 
     def test_approval_decisions_are_validated_and_single_shot(self):
         task_id = self.submit(**self.approval_config())

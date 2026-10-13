@@ -6,6 +6,7 @@ Only the supervisor holding the corresponding OS lock may use owner methods.
 """
 
 import base64
+import getpass
 import hashlib
 import json
 import re
@@ -946,10 +947,20 @@ class TaskStore:
                 if approval_id not in waiting:
                     raise NotFound("No pending approval %s" % approval_id)
             operation = waiting[approval_id]
+            # Bind the decision to who decided and the exact arguments the
+            # grant covers — the digest makes a changed proposal visibly not
+            # the approved action.
+            try:
+                decided_by = getpass.getuser() or "unknown"
+            except Exception:
+                decided_by = "unknown"
+            arguments_digest = hashlib.sha256(self.database.get_artifact(
+                row["session_id"], operation["arguments_ref"])).hexdigest()
             self._event(db, task_id, "approval.decision",
                         extra={"approval": {"id": approval_id, "decision": decision,
-                                            "reason": reason,
-                                            "operation_id": operation["operation_id"]}})
+                                            "reason": reason, "decided_by": decided_by,
+                                            "operation_id": operation["operation_id"],
+                                            "arguments_sha256": arguments_digest}})
             snapshot = self._snapshot(self._row(db, task_id))
             return self._receipt(db, idempotency_key, digest, snapshot)
 
