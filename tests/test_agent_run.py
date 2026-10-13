@@ -359,6 +359,18 @@ class AgentRunTests(ProviderTestCase):
         self.assertEqual(
             len(self.session(task_id)["metadata"]["invocation_refs"]), 3)
 
+    def test_time_budget_bounds_the_approval_wait(self):
+        config = self.approval_config()
+        config["policy"]["budget"] = {"max_seconds": 1}
+        task_id = self.submit(**config)
+        self.serve(READ_TURN)
+        started = time.monotonic()
+        self.claim_run(task_id, approval_wait=30, approval_poll=0.05)
+        self.assertLess(time.monotonic() - started, 20)
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual((snapshot["run_state"], snapshot["reason_code"]),
+                         ("finished", "time_limit"))
+
     def interrupted(self, task_id):
         """Simulate the crash path: an active run whose owner vanished."""
         with self.runtime.store.database._transaction(write=True) as db:

@@ -894,6 +894,11 @@
                         "max_tokens": {
                           "type": "integer",
                           "minimum": 1
+                        },
+                        "max_seconds": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 86400
                         }
                       }
                     }

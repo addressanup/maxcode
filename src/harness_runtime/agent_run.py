@@ -92,6 +92,14 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
             idempotency_key="agent-session-" + record["run_id"])
     store.bind_agent_session(task_id, owner, session_id, expected_generation=generation)
     store.inference_started(task_id, owner, expected_generation=generation)
+    # budget.max_seconds bounds this attempt's wall clock: a resume or a
+    # crashed attempt gets a fresh bound (documented per-attempt), checked
+    # between turns and inside approval waits.
+    budget = session_inference.budget_descriptor(
+        session_store, session_store.get(session_id))
+    max_seconds = budget.get("max_seconds")
+    time_deadline = (time.monotonic() + max_seconds
+                     if max_seconds is not None else None)
     paused = 0
     mirrored: set = set()
 
@@ -101,6 +109,10 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
     while True:
         if cancelled():
             return store.finish(task_id, owner, None, expected_generation=generation)
+        if time_deadline is not None and time.monotonic() >= time_deadline:
+            return store.finish_inference(task_id, owner, "finished",
+                                          "time_limit",
+                                          expected_generation=generation)
         outcome = session_inference.drive(
             session_store, session_id, config["credential"],
             max_steps=config["max_steps"], base_url=base_url,
@@ -141,12 +153,20 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
                 if not gated["pending_approval"]:
                     break
                 wanted = ["approval-" + op_id for op_id in gated["pending_approval"]]
+                wait_left = deadline - time.monotonic()
+                if time_deadline is not None:
+                    wait_left = min(wait_left, time_deadline - time.monotonic())
                 decisions = _await_decisions(
-                    store, task_id, wanted, max(0.0, deadline - time.monotonic()),
+                    store, task_id, wanted, max(0.0, wait_left),
                     cancelled, poll=approval_poll)
                 if decisions is None:
                     if cancelled():
                         break  # the top-of-loop check settles it cancelled
+                    if (time_deadline is not None
+                            and time.monotonic() >= time_deadline):
+                        return store.finish_inference(
+                            task_id, owner, "finished", "time_limit",
+                            expected_generation=generation)
                     return store.finish_inference(
                         task_id, owner, "finished", "awaiting_approval",
                         expected_generation=generation)

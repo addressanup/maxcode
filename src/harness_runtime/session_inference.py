@@ -294,17 +294,21 @@ def _tokens_spent(store, snapshot):
     return spent
 
 
-def _budget_cap(store, snapshot, key):
+def budget_descriptor(store, snapshot):
+    """The session's pinned budget record, or {} when none was declared."""
     ref = snapshot["metadata"]["budget_ref"]
     if ref["id"] == "none":
-        return None
+        return {}
     resource = next((r for r in snapshot["metadata"]["resources"]
                      if r["resource_id"] == ref["id"]), None)
     if resource is None:
         raise InvalidSnapshot("The budget_ref record is missing")
-    budget = json.loads(store.get_artifact(snapshot["session_id"],
-                                           resource["descriptor_ref"]))
-    return budget.get(key)
+    return json.loads(store.get_artifact(snapshot["session_id"],
+                                         resource["descriptor_ref"]))
+
+
+def _budget_cap(store, snapshot, key):
+    return budget_descriptor(store, snapshot).get(key)
 
 
 def drive(store, session_id, credential_id, *, max_steps=16, base_url=None, root=None):
