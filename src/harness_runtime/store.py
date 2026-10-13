@@ -228,17 +228,22 @@ def agent_config(config, workspace=False):
         budget = policy["budget"]
         if type(budget) is not dict or set(budget) - {"max_operations", "max_read_bytes",
                                                      "max_write_bytes", "max_tokens",
-                                                     "max_seconds"}:
+                                                     "max_seconds", "max_disk_bytes"}:
             raise InvalidSnapshot("policy.budget may set max_operations, "
-                                  "max_read_bytes, max_write_bytes, max_tokens "
-                                  "and max_seconds")
+                                  "max_read_bytes, max_write_bytes, max_tokens, "
+                                  "max_seconds and max_disk_bytes")
         if "max_operations" in budget:
             _integer(budget["max_operations"], 1, 2**15, "policy.budget.max_operations")
         if "max_seconds" in budget:
             _integer(budget["max_seconds"], 1, 86400, "policy.budget.max_seconds")
-        for key in ("max_read_bytes", "max_write_bytes", "max_tokens"):
+        for key in ("max_read_bytes", "max_write_bytes", "max_tokens", "max_disk_bytes"):
             if key in budget:
                 _integer(budget[key], 1, 2**53, "policy.budget." + key)
+        if "max_disk_bytes" in budget and not workspace and "write_root" not in policy:
+            # A measured disk bound needs a writable surface to bound; a bound
+            # workspace supplies one even without a declared write_root.
+            raise InvalidSnapshot(
+                "policy.budget.max_disk_bytes needs a declared write_root")
     if "allowed_commands" in policy:
         commands = policy["allowed_commands"]
         if (type(commands) is not list or len(commands) > 64 or

@@ -114,9 +114,15 @@ fixture broker.
   - `policy.budget` pins a `resource-budget` record on the session
     (`budget_ref` now points at it): `max_operations` caps dispatched
     tool executions, `max_read_bytes`/`max_write_bytes` cap cumulative
-    tool bytes, `max_tokens` caps billed model tokens, and
-    `max_seconds` bounds the attempt's wall clock — checked between
-    turns and inside approval waits, ending the run `time_limit`.
+    tool bytes, `max_tokens` caps billed model tokens,
+    `max_disk_bytes` bounds measured usage of the declared write_root
+    (allocation blocks, du-style — a breach settles the run
+    `disk_limit_exceeded`, checked before each dispatch and at each
+    turn boundary, so it covers subprocess writes the byte counters
+    cannot see), and `max_seconds` bounds the attempt's wall clock —
+    checked between turns and inside approval waits, ending the run
+    `time_limit`. A disk bound with no writable root (no `write_root`
+    and no bound workspace) is refused at submission.
     Consumption is derived only from committed records — operation
     dispatch refs and result `bytes` for tools, and each committed
     turn's `counted_input_tokens` + reported `usage.output_tokens` for

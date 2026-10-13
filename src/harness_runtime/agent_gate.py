@@ -715,6 +715,46 @@ _BYTE_BUDGETS = {"read_file": "max_read_bytes", "list_files": "max_read_bytes",
                  "edit_file": "max_write_bytes"}
 
 
+def _tree_bytes(root):
+    """Allocated bytes under `root`, du-style: st_blocks for every entry."""
+    total = 0
+    for directory, dirnames, filenames in os.walk(root):
+        for name in filenames:
+            try:
+                total += os.lstat(Path(directory) / name).st_blocks * 512
+            except OSError:
+                continue
+        for name in dirnames:
+            try:
+                total += os.lstat(Path(directory) / name).st_blocks * 512
+            except OSError:
+                continue
+    return total
+
+
+def _disk_roots(policy):
+    """The persistent writable roots a max_disk_bytes budget measures."""
+    root = policy.get("write_root")
+    return [Path(root).resolve()] if type(root) is str else []
+
+
+def disk_exceeded(store, session_id):
+    """Whether the session's max_disk_bytes bound is breached right now.
+
+    The bound measures real usage of the declared write_root — command and
+    process writes are covered, not just file-tool accounting. It is a
+    reactive bound checked between dispatches and at turn boundaries: a
+    write can overshoot until the next check.
+    """
+    snapshot = store.get(session_id)
+    budget = _descriptor(store, snapshot, "budget_ref") or {}
+    cap = budget.get("max_disk_bytes")
+    if cap is None:
+        return False
+    policy = _descriptor(store, snapshot, "policy_ref") or {}
+    return sum(_tree_bytes(root) for root in _disk_roots(policy)) > cap
+
+
 def _remainder(store, snapshot, budget, tool_name):
     """Unconsumed bytes for a tool's budget, derived from committed results."""
     ceiling = budget.get(_BYTE_BUDGETS[tool_name])
@@ -879,11 +919,18 @@ def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
     declared = _descriptor(store, snapshot, "tool_registry_ref") or []
     declared_names = {tool["name"] for tool in declared}
     requires_approval = set(policy.get("requires_approval") or ())
+    disk_cap = budget.get("max_disk_bytes")
+    disk_roots = _disk_roots(policy) if disk_cap is not None else []
     history = _history(store, snapshot)
     executed, stopped, cancel_hit = [], None, False
     for operation, source in queue:
         if cancelled is not None and cancelled():
             cancel_hit = True
+            break
+        if disk_roots and sum(_tree_bytes(root) for root in disk_roots) > disk_cap:
+            # A measured capacity bound: any earlier dispatch (a command's
+            # subprocess writes included) can have crossed it.
+            stopped = "disk_limit_exceeded"
             break
         call_id = _call_id(store, snapshot, operation["operation_id"])
         if source is None:

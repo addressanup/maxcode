@@ -1008,6 +1008,63 @@ class AgentRunTests(ProviderTestCase):
         self.assertEqual(code, 6)
         valid_cli(response)
 
+    def test_disk_budget_needs_a_writable_root(self):
+        base = agent_request("cred-" + "0" * 8 + "-0000-0000-0000-000000000000")
+        with self.assertRaises(InvalidSnapshot):
+            agent_config(dict(base, policy={"budget": {"max_disk_bytes": 4096}}))
+        with self.assertRaises(InvalidSnapshot):
+            agent_config(dict(base, policy={"write_root": "/tmp",
+                                            "budget": {"max_disk_bytes": 0}}))
+        ok = agent_config(dict(base, policy={"write_root": "/tmp",
+                                             "budget": {"max_disk_bytes": 4096}}))
+        self.assertEqual(ok["policy"]["budget"]["max_disk_bytes"], 4096)
+        # A bound workspace supplies the writable surface on its own.
+        ok = agent_config(dict(base, policy={"budget": {"max_disk_bytes": 4096}}),
+                          workspace=True)
+        self.assertEqual(ok["policy"]["budget"]["max_disk_bytes"], 4096)
+
+    def test_disk_budget_stops_mid_queue_when_usage_crosses(self):
+        root = self.root / "write-root"
+        root.mkdir()
+        task_id = self.submit(tools=[WRITE_TOOL],
+                              policy={"write_root": str(root),
+                                      "budget": {"max_disk_bytes": 8192}})
+        # First write lands (~9 KiB, over the cap); the check before the
+        # second dispatch sees the breach and stops the run mid-queue.
+        turn = read_turn("x")
+        turn["response"]["output"] = [
+            dict(turn["response"]["output"][0], call_id="call_w1",
+                 name="write_file",
+                 arguments=json.dumps({"path": "big.txt", "content": "x" * 9000})),
+            dict(turn["response"]["output"][0], call_id="call_w2",
+                 name="write_file",
+                 arguments=json.dumps({"path": "small.txt", "content": "y"}))]
+        self.serve_turns(turn)
+        self.claim_run(task_id)
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual((snapshot["run_state"], snapshot["reason_code"]),
+                         ("failed", "disk_limit_exceeded"))
+        operations = self.session(task_id)["metadata"]["operations"]
+        self.assertEqual(operations[0]["state"], "succeeded")
+        self.assertEqual(operations[1]["state"], "proposed")  # never dispatched
+        self.assertTrue((root / "big.txt").exists())
+        self.assertFalse((root / "small.txt").exists())
+
+    def test_disk_budget_settles_at_the_turn_boundary(self):
+        root = self.root / "write-root"
+        root.mkdir()
+        (root / "already.bin").write_bytes(b"\0" * 100)
+        task_id = self.submit(tools=[WRITE_TOOL],
+                              policy={"write_root": str(root),
+                                      "budget": {"max_disk_bytes": 1}})
+        # No turns served: the breach is caught before the first billed call.
+        self.claim_run(task_id)
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual((snapshot["run_state"], snapshot["reason_code"]),
+                         ("failed", "disk_limit_exceeded"))
+        session = self.session(task_id)
+        self.assertEqual(len(session["metadata"]["invocation_refs"]), 0)
+
     def test_attach_display_filters_configured_secrets(self):
         secret = "sk-test-REDACTABLE9999999"
         turn = json.loads(json.dumps(TEXT_TURN))

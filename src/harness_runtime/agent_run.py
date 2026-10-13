@@ -178,6 +178,14 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
                 return store.finish_inference(task_id, owner, "finished",
                                               "paused",
                                               expected_generation=generation)
+            if (budget.get("max_disk_bytes") is not None
+                    and agent_gate.disk_exceeded(session_store, session_id)):
+                # Measured usage of the write root passed the pinned bound
+                # (a wait, a resumed attempt, or a command's writes) — the
+                # run settles rather than dispatching more work.
+                return store.finish_inference(task_id, owner, "failed",
+                                              "disk_limit_exceeded",
+                                              expected_generation=generation)
             outcome = session_inference.drive(
                 session_store, session_id, config["credential"],
                 max_steps=config["max_steps"], base_url=base_url,
