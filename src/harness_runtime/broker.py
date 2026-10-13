@@ -20,6 +20,7 @@ from .processes import ProcessStopped, run_process, signal_child
 from .sandbox import SandboxUnavailable, policy_for, wrap
 from .store import ACTIVE
 from .systemd_units import SupervisorUnitsUnavailable
+from .xcode import capability as xcode_capability
 
 
 @dataclass(frozen=True)
@@ -189,6 +190,16 @@ class _ProcessBroker:
             raise Conflict("No retained process handle authorizes this signal")
         signal_child(self._process, sig)
 
+    def _started(self, pid):
+        self._require_owner()
+        self._owner.store.started(self._owner.task_id, self._token, pid,
+                                  expected_generation=self._generation)
+
+    def _output(self, data):
+        self._require_owner()
+        self._owner.store.append_output(self._owner.task_id, self._token, data,
+                                        expected_generation=self._generation)
+
     def describe(self):
         snapshot = self._require_owner()
         resource = self._recorded_resource(snapshot)
@@ -242,15 +253,31 @@ class CounterBroker(_ProcessBroker):
             if self._run_tmp:
                 shutil.rmtree(self._run_tmp, ignore_errors=True)
 
-    def _started(self, pid):
-        self._require_owner()
-        self._owner.store.started(self._owner.task_id, self._token, pid,
-                                  expected_generation=self._generation)
+class XcodeBroker(_ProcessBroker):
+    """Owned child running the native Xcode toolchain check (AT-13).
 
-    def _output(self, data):
-        self._require_owner()
-        self._owner.store.append_output(self._owner.task_id, self._token, data,
-                                        expected_generation=self._generation)
+    The check needs real toolchain access — compiler caches, developer
+    services — that the minimal command sandbox cannot express, so the
+    fixture never runs sandboxed; its enforcement evidence is the owned
+    process record, bounded output and the toolchain versions it prints.
+    """
+
+    _purpose = "fixture"
+
+    def run_xcode(self, cwd):
+        if self._sandbox:
+            raise ProcessStopped("xcode_sandbox_unsupported")
+        report = xcode_capability()
+        if not report["available"]:
+            raise ProcessStopped("xcode_unavailable")
+        argv = (sys.executable, "-I",
+                str(Path(__file__).with_name("xcode_fixture.py")),
+                "--xcodebuild", report["xcodebuild"],
+                "--xcode-select", report["xcode_select"],
+                "--swiftc", report["swiftc"])
+        return self._run(argv, cwd=cwd, env=child_environment(), timeout=360,
+                         merge_stderr=True, on_start=self._started,
+                         on_output=self._output)
 
 
 class WorkspaceGitBroker(_ProcessBroker):

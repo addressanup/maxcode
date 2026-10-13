@@ -649,6 +649,7 @@
           "enum": [
             "trusted_counter_fixture",
             "trusted_terminal_fixture",
+            "trusted_xcode_fixture",
             "session_inference",
             "external_agent"
           ]
@@ -746,6 +747,24 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 60
+                },
+                "output_limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1048576
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "fixture",
+                "output_limit"
+              ],
+              "properties": {
+                "fixture": {
+                  "const": "xcode"
                 },
                 "output_limit": {
                   "type": "integer",
@@ -1363,6 +1382,26 @@
             "properties": {
               "execution_profile": {
                 "const": "external_agent"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "config": {
+                "properties": {
+                  "fixture": {
+                    "const": "xcode"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "execution_profile": {
+                "const": "trusted_xcode_fixture"
               }
             }
           }
@@ -2059,6 +2098,68 @@
                 }
               }
             },
+            "xcode": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "schema_version",
+                "available",
+                "platform",
+                "xcodebuild",
+                "xcode_version",
+                "xcode_select",
+                "swiftc",
+                "swift_version",
+                "reason_code"
+              ],
+              "properties": {
+                "schema_version": {
+                  "const": 1
+                },
+                "available": {
+                  "type": "boolean"
+                },
+                "platform": {
+                  "type": "string"
+                },
+                "xcodebuild": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "xcode_select": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "xcode_version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "swiftc": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "swift_version": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "reason_code": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            },
             "permissions": {
               "type": "object",
               "additionalProperties": false,
@@ -2111,6 +2212,7 @@
             "linux_subreaper",
             "terminal",
             "external_adapters",
+            "xcode",
             "permissions"
           ],
           "additionalProperties": false

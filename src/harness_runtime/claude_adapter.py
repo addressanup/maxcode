@@ -203,11 +203,6 @@ class ClaudeBroker(_ProcessBroker):
             expected_generation=self._generation)
         return result, verdict
 
-    def _started(self, pid):
-        self._require_owner()
-        self._owner.store.started(self._owner.task_id, self._token, pid,
-                                  expected_generation=self._generation)
-
     def _output(self, data):
         self._require_owner()
         self._owner.store.append_output(self._owner.task_id, self._token, data,

@@ -34,6 +34,7 @@ from .systemd_units import (SupervisorUnitStateUnknown, SupervisorUnitsUnavailab
                             require_available as require_supervisor_units)
 from .terminal_state import (TerminalUnavailable, capability as terminal_capability, decode_input,
                              require_available as require_terminal, terminal_config)
+from .xcode import XcodeUnavailable, capability as xcode_capability, require_available as require_xcode
 from .workspace_cleanup import CleanupPreview
 from .workspace_apply import CleanupApply, CleanupUnconfirmed, validate_plan_id
 
@@ -66,7 +67,7 @@ def parser():
                       help="Adopt a guidance file with digest-bound provenance (repeatable)")
     run = sub.add_parser("run", help="Submit a diagnostic process or a session-driven agent run",
                          epilog="Example: harness run --fixture counter --steps 50 --idempotency-key demo-2")
-    run.add_argument("--fixture", choices=["counter", "terminal", "agent", "claude"], required=True)
+    run.add_argument("--fixture", choices=["counter", "terminal", "agent", "claude", "xcode"], required=True)
     run.add_argument("--steps", type=int, default=10)
     run.add_argument("--interval-ms", type=int, default=100)
     run.add_argument("--model", help="Agent fixture: a pinned model profile such as gpt-6.1-sol")
@@ -377,6 +378,21 @@ def _claude_config(args):
             "output_limit": args.output_limit, "contract": contract}
 
 
+def _xcode_config(args):
+    for flag in ("model", "credential", "instructions", "tools", "policy",
+                 "claude_binary", "contract", "context"):
+        if getattr(args, flag):
+            raise InvalidSnapshot("--%s does not apply to the xcode fixture"
+                                  % flag.replace("_", "-"))
+    if args.max_steps != 16:
+        raise InvalidSnapshot("--max-steps applies to the agent fixture")
+    if args.timeout_seconds != 600:
+        raise InvalidSnapshot("--timeout-seconds applies to the claude fixture")
+    if args.steps != 10 or args.interval_ms != 100 or args.lifetime_seconds != 30:
+        raise InvalidSnapshot("--steps, --interval-ms and --lifetime-seconds apply to process fixtures")
+    return {"fixture": "xcode", "output_limit": args.output_limit}
+
+
 def _arg_json(text, label):
     try:
         return json.loads(text)
@@ -478,6 +494,7 @@ def dispatch(args):
         probe_report = providers_probe(args.probe) if args.probe else None
         limits_report = resource_limit_capability()
         sandbox_report = sandbox_capability()
+        xcode_report = xcode_capability()
         state_dir = state_directory(args.state_dir)
         from .claude_adapter import CAPABILITIES as CLAUDE_CAP, discover
         adapter = dict(CLAUDE_CAP, discovery=discover())
@@ -492,6 +509,7 @@ def dispatch(args):
             "credentials": credentials,
             "probe": probe_report,
             "external_adapters": {"claude-code": adapter},
+            "xcode": xcode_report,
             "permissions": _permission_report(state_dir),
             "capabilities": {"counter_fixture": True, "durable_submission": True,
                              "task_control_replay": True, "bounded_output_replay": True,
@@ -508,6 +526,7 @@ def dispatch(args):
                              "owned_process_records": True, "workspace_preparation_cancellation": git["available"],
                              "linux_descendant_cleanup": linux_scope["available"],
                              "command_sandbox": sandbox_report["available"],
+                             "xcode_fixture": xcode_report["available"],
                              "model_switching": True, "context_management": True,
                              "pause_resume": True, "retention_purge": True,
                              "resource_broker": False, "automatic_queue_scheduling": True,
@@ -542,6 +561,8 @@ def dispatch(args):
         require_supervisor_units()
     if command == "run" and args.fixture == "terminal":
         require_terminal()
+    if command == "run" and args.fixture == "xcode":
+        require_xcode()
     if command == "input":
         decode_input(args.data_base64)
     if command == "workspace" and args.workspace_command == "cleanup":
@@ -613,6 +634,7 @@ def dispatch(args):
         config = (_agent_config(args) if args.fixture == "agent" else
                   _claude_config(args) if args.fixture == "claude" else
                   terminal_config(args.lifetime_seconds, args.output_limit) if args.fixture == "terminal" else
+                  _xcode_config(args) if args.fixture == "xcode" else
                   fixture_config(args.steps, args.interval_ms, args.output_limit))
         if args.base_revision and not args.repository:
             raise InvalidSnapshot("--base-revision requires --repository")
@@ -688,7 +710,7 @@ def main(argv=None):
                     "result": result, "error": None}
     except (StateError, OSError, KeyboardInterrupt) as exc:
         if isinstance(exc, (IncompatibleStore, WorkspaceUnsupported, ScopeUnavailable, TerminalUnavailable,
-                            SandboxUnavailable, CredentialUnavailable,
+                            SandboxUnavailable, CredentialUnavailable, XcodeUnavailable,
                             ResourceLimitUnavailable, SupervisorUnitsUnavailable)):
             code = 8
         elif isinstance(exc, (GitInterrupted, CleanupUnconfirmed, SupervisorUnitStateUnknown)):

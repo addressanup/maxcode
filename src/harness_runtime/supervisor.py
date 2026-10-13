@@ -7,7 +7,7 @@ import uuid
 from pathlib import Path
 
 from harness_state import StateError
-from .broker import CounterBroker
+from .broker import CounterBroker, XcodeBroker
 from .control import Runtime, owner_lock
 from .git_workspace import GitInterrupted, Workspaces
 from .linux_scope import LinuxScope, ScopeUnavailable
@@ -92,6 +92,8 @@ def supervise(runtime, task_id, *, dedicated_worker=False, base_url=None,
                                      success_reason="external_agent_completed",
                                      expected_generation=record["owner_generation"])
                 return
+            elif record["config"]["fixture"] == "xcode":
+                result = XcodeBroker(process_owner, acquired).run_xcode(working_directory)
             else:
                 result = CounterBroker(process_owner, acquired).run_counter(working_directory)
             runtime.store.finish(task_id, owner, result.returncode, expected_generation=record["owner_generation"])

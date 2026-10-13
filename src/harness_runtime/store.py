@@ -99,6 +99,12 @@ def fixture_config(steps=10, interval_ms=100, output_limit=65536):
             "output_limit": output_limit}
 
 
+def xcode_config(output_limit=65536):
+    """The Xcode toolchain check has no tunables beyond bounded output."""
+    _integer(output_limit, 1, 1048576, "Output limit bytes")
+    return {"fixture": "xcode", "output_limit": output_limit}
+
+
 CLAUDE_KEYS = {"fixture", "task", "binary", "timeout_seconds",
                "output_limit", "contract"}
 
@@ -418,6 +424,8 @@ class TaskStore:
                 "trusted_terminal_fixture" if row["terminal"] else
                 "session_inference" if json.loads(row["config"]).get("fixture") == "agent"
                 else "external_agent" if json.loads(row["config"]).get("fixture") == "claude"
+                else "trusted_xcode_fixture"
+                if json.loads(row["config"]).get("fixture") == "xcode"
                 else "trusted_counter_fixture"),
             "task_state": task_state, "run_state": state,
             "verification_state": verification, "acceptance_state": acceptance_state,
@@ -529,6 +537,12 @@ class TaskStore:
             # The cap covers only sandbox-bound scratch; workspace storage
             # enforcement arrives with agent execution.
             raise ResourceLimitUnavailable("disk_bytes cannot bound a requested workspace")
+        if type(config) is dict and config.get("fixture") == "xcode" and sandbox_required:
+            # The toolchain check needs access (developer services, compiler
+            # caches) the command sandbox cannot express — refuse rather than
+            # admit a run that cannot work inside it. The refusal precedes the
+            # sandbox probe so it reports the real reason on any host.
+            raise InvalidSnapshot("The xcode fixture cannot run inside the command sandbox")
         sandbox_request = require_sandbox(sandbox_required or bool(limits and "disk_bytes" in limits))
         if type(config) is not dict:
             raise InvalidSnapshot("Expected a diagnostic fixture configuration")
@@ -543,6 +557,8 @@ class TaskStore:
             validated = terminal_config(config["lifetime_seconds"], config["output_limit"])
         elif config.get("fixture") == "claude":
             validated = claude_config(config)
+        elif config.get("fixture") == "xcode" and set(config) == {"fixture", "output_limit"}:
+            validated = xcode_config(config["output_limit"])
         elif set(config) == {"fixture", "steps", "interval_ms", "output_limit"}:
             validated = fixture_config(config["steps"], config["interval_ms"], config["output_limit"])
         else:
