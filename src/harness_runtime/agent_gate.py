@@ -7,13 +7,18 @@ operation's legal chain. The repetition control replays recorded proposal
 history after each outcome, so a restarted loop reaches the same stop.
 """
 
+import errno
+import fcntl
 import hashlib
 import json
 import os
 import shutil
+import struct
 import subprocess
 import tempfile
+import termios
 import time
+import tty
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -28,10 +33,11 @@ from . import sandbox, session_inference
 # proposals for them are denied honestly.
 EXECUTABLE = {"read_file", "write_file", "edit_file", "run_command",
               "list_files", "start_process", "poll_process", "stop_process",
-              "update_plan"}
+              "write_process", "update_plan"}
 READ_CAP = 65536
 WRITE_CAP = 65536
 COMMAND_CAP = 65536
+INPUT_CAP = 4096
 LIST_CAP = 1024
 NOTICE_AFTER = 5
 STOP_AFTER_FAILURES = 8
@@ -396,20 +402,59 @@ def _run_command(store, snapshot, operation, policy, byte_budget=None):
         shutil.rmtree(run_tmp, ignore_errors=True)
 
 
+def _close_input(entry):
+    """Close the child's input side once; safe on an already-dead child."""
+    if entry.get("input_closed"):
+        return
+    entry["input_closed"] = True
+    try:
+        if entry.get("master") is not None:
+            os.close(entry["master"])
+            entry["master"] = None
+        else:
+            stdin = entry.get("stdin")
+            if stdin is not None:
+                stdin.close()
+    except OSError:
+        pass
+
+
+def _drain_master(entry):
+    """Pull pending PTY bytes into the append-only log; EIO means the
+    slave side is gone (child exited or hung up) — a clean EOF."""
+    master = entry.get("master")
+    if master is None:
+        return
+    while True:
+        try:
+            data = os.read(master, COMMAND_CAP)
+        except BlockingIOError:
+            return
+        except OSError as exc:
+            if exc.errno == errno.EIO:
+                return
+            raise
+        if not data:
+            return
+        with entry["file"].open("ab") as stream:
+            stream.write(data)
+
+
 def _kill_entry(entry):
     """SIGTERM, then SIGKILL after a short grace, then reap."""
     proc = entry["popen"]
-    if proc.poll() is not None:
-        return
-    proc.terminate()
-    try:
-        proc.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        proc.kill()
+    if proc.poll() is None:
+        proc.terminate()
         try:
             proc.wait(timeout=2)
         except subprocess.TimeoutExpired:
-            pass
+            proc.kill()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+    _drain_master(entry)
+    _close_input(entry)
 
 
 def reap_processes(processes):
@@ -451,18 +496,42 @@ def _read_output(entry):
     return text
 
 
+def _open_slave():
+    """A raw-mode PTY slave with interrupt enabled — the same termios
+    profile the diagnostic terminal broker pins: ISIG on (VINTR=^C),
+    VQUIT/VSUSP disabled, 24x80, inherited by all three standard fds."""
+    master, slave = os.openpty()
+    tty.setraw(slave, termios.TCSANOW)
+    attributes = termios.tcgetattr(slave)
+    attributes[3] |= termios.ISIG
+    attributes[6][termios.VINTR] = b"\x03"
+    disabled = bytes([os.fpathconf(slave, "PC_VDISABLE")])
+    attributes[6][termios.VQUIT] = disabled
+    attributes[6][termios.VSUSP] = disabled
+    termios.tcsetattr(slave, termios.TCSANOW, attributes)
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+    os.set_blocking(master, False)
+    return master, slave
+
+
 def _start_process(store, snapshot, operation, policy, processes):
     """Spawn a sandboxed child that outlives its own operation.
 
     The registry belongs to the run attempt: the driver kills whatever
     remains on any exit, a lost attempt takes its children honestly,
     and command_timeout_seconds caps each child's lifetime so nothing
-    runs forever.
+    runs forever. stdin is a writable pipe — or, with `"pty": true`,
+    a raw-mode pseudo-terminal — so write_process can feed input.
     """
     setup = _command_setup(store, snapshot, operation, policy, "start_process")
     if setup[0] != "ok":
         return setup[0], setup[1], 0
     _, argv, cwd = setup
+    arguments = json.loads(store.get_artifact(
+        snapshot["session_id"], operation["arguments_ref"]))
+    use_pty = arguments.get("pty", False)
+    if type(use_pty) is not bool:
+        return "deny", "start_process pty must be a boolean", 0
     handle = "proc-" + operation["operation_id"]
     lifetime = policy.get("command_timeout_seconds", 300)
     output_path = processes["dir"] / (handle + ".log")
@@ -471,19 +540,37 @@ def _start_process(store, snapshot, operation, policy, processes):
             store, policy, processes["dir"], argv)
     except (sandbox.SandboxUnavailable, RuntimeError) as exc:
         return "deny", "no working sandbox for this process: %s" % exc, 0
+    master = None
+    popen = None
     try:
-        stream = output_path.open("wb")
-        popen = subprocess.Popen(command, cwd=str(cwd), env=environment,
-                                 stdin=subprocess.DEVNULL, stdout=stream,
-                                 stderr=subprocess.STDOUT)
-        stream.close()
+        if use_pty:
+            master, slave = _open_slave()
+            popen = subprocess.Popen(
+                command, cwd=str(cwd), env=environment,
+                stdin=slave, stdout=slave, stderr=slave,
+                start_new_session=True, close_fds=True)
+            os.close(slave)
+            output_path.touch()
+        else:
+            stream = output_path.open("wb")
+            popen = subprocess.Popen(command, cwd=str(cwd), env=environment,
+                                     stdin=subprocess.PIPE, stdout=stream,
+                                     stderr=subprocess.STDOUT)
+            stream.close()
+            if popen.stdin is not None:
+                os.set_blocking(popen.stdin.fileno(), False)
     except OSError as exc:
+        if master is not None:
+            os.close(master)
+        if popen is not None:
+            popen.kill()
         return "error", "process launch failed: %s" % exc, 0
     processes["by_handle"][handle] = {
         "popen": popen, "file": output_path, "offset": 0, "handle": handle,
-        "argv": list(argv), "deadline": time.monotonic() + lifetime}
-    return ("ok", "started %s (pid %d, lifetime %ds)"
-            % (handle, popen.pid, lifetime), 0)
+        "argv": list(argv), "deadline": time.monotonic() + lifetime,
+        "master": master, "stdin": popen.stdin, "input_closed": False}
+    return ("ok", "started %s (pid %d, %slifetime %ds)"
+            % (handle, popen.pid, "pty, " if use_pty else "", lifetime), 0)
 
 
 def _poll_process(store, snapshot, operation, policy, processes):
@@ -498,10 +585,12 @@ def _poll_process(store, snapshot, operation, policy, processes):
         _kill_entry(entry)
         code = entry["popen"].poll()
         stopped = "lifetime exceeded; killed\n"
+    _drain_master(entry)
     output = _read_output(entry)
     if code is None:
         return "ok", "running (pid %d)\n%s" % (
             entry["popen"].pid, output or "(no new output)"), 0
+    _close_input(entry)
     return ("ok" if code == 0 else "error",
             "%sexit %d\n%s" % (stopped, code, output or "(no output)"), 0)
 
@@ -514,15 +603,71 @@ def _stop_process(store, snapshot, operation, policy, processes):
         return kind, reason, 0
     if entry["popen"].poll() is None:
         _kill_entry(entry)
+    else:
+        _drain_master(entry)
+        _close_input(entry)
     code = entry["popen"].poll()
     output = _read_output(entry)
     return "ok", "stopped %s (exit %s)\n%s" % (
         entry["handle"], code, output or "(no output)"), 0
 
 
+def _write_process(store, snapshot, operation, policy, processes):
+    """Feed bounded input to a live child.
+
+    `data` is UTF-8 text, capped at INPUT_CAP bytes per call; `eof`
+    closes a pipe child's stdin (a pty has no half-close, so eof on a
+    pty child is denied — the program's own end-of-input bytes apply).
+    Writes are nonblocking: a full buffer is a recorded error, never a
+    hung gate. Input to a dead child is a recorded error, not a retry.
+    """
+    arguments = json.loads(store.get_artifact(
+        snapshot["session_id"], operation["arguments_ref"]))
+    data = arguments.get("data", "")
+    if type(data) is not str:
+        return "deny", "write_process data must be a string", 0
+    payload = data.encode("utf-8")
+    if len(payload) > INPUT_CAP:
+        return "deny", ("input exceeds the %d byte call cap"
+                        % INPUT_CAP), 0
+    eof = arguments.get("eof", False)
+    if type(eof) is not bool:
+        return "deny", "write_process eof must be a boolean", 0
+    entry, kind, reason = _process_entry(processes, arguments)
+    if entry is None:
+        return kind, reason, 0
+    if entry["input_closed"]:
+        return "error", "input is already closed", 0
+    if entry["popen"].poll() is not None:
+        return "error", "process exited", 0
+    if entry.get("master") is not None and eof:
+        return "deny", ("a pty has no half-close; send the program's "
+                        "own end-of-input bytes"), 0
+    fd = entry.get("master")
+    if fd is None:
+        stdin = entry.get("stdin")
+        if stdin is None:
+            return "error", "process input was never piped", 0
+        fd = stdin.fileno()
+    written = 0
+    if payload:
+        try:
+            written = os.write(fd, payload)
+        except BlockingIOError:
+            return "error", "input buffer is full; try again later", 0
+        except OSError as exc:
+            return "error", "input write failed: %s" % exc, 0
+    if eof:
+        _close_input(entry)
+    _drain_master(entry)
+    return "ok", "wrote %d bytes%s" % (
+        written, "; input closed" if eof else ""), len(payload)
+
+
 _PROCESS_TOOLS = {"start_process": _start_process,
                   "poll_process": _poll_process,
-                  "stop_process": _stop_process}
+                  "stop_process": _stop_process,
+                  "write_process": _write_process}
 
 
 # Names and suffixes file tools never touch, wherever a root points: common

@@ -1248,6 +1248,147 @@ class AgentRunTests(ProviderTestCase):
         self.assertIn("stopped proc-", results[2]["blocks"][0]["text"])
         self.assertIn("exit -", results[2]["blocks"][0]["text"])
 
+    def test_write_process_feeds_a_childs_stdin(self):
+        from harness_runtime import sandbox
+        if not sandbox.capability()["available"]:
+            self.skipTest("no sandbox backend on this host")
+        tools = [
+            {"name": "start_process", "description": "Start",
+             "parameters": {"type": "object",
+                            "properties": {"argv": {"type": "array"}},
+                            "required": ["argv"]}},
+            {"name": "write_process", "description": "Write input",
+             "parameters": {"type": "object",
+                            "properties": {"data": {"type": "string"},
+                                           "eof": {"type": "boolean"}},
+                            "required": ["data"]}},
+            {"name": "poll_process", "description": "Poll",
+             "parameters": {"type": "object", "properties": {},
+                            "required": []}}]
+        task_id = self.submit(
+            tools=tools,
+            policy={"command_root": str(self.root),
+                    "allowed_commands": [["/bin/cat"]],
+                    "command_timeout_seconds": 60})
+        self.serve_turns(
+            tool_turn("start_process", "call_s", argv=["/bin/cat"]),
+            tool_turn("write_process", "call_w",
+                      data="hello stdin\n", eof=True),
+            tool_turn("poll_process", "call_p"),
+            tool_turn("poll_process", "call_q"),
+            TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        operations = self.session(task_id)["metadata"]["operations"]
+        results = [json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], op["result_ref"]))
+            for op in operations]
+        self.assertIn("wrote 12 bytes; input closed",
+                      results[1]["blocks"][0]["text"])
+        polls = results[2]["blocks"][0]["text"] + \
+            results[3]["blocks"][0]["text"]
+        self.assertIn("hello stdin", polls)
+        self.assertIn("exit 0", results[3]["blocks"][0]["text"])
+
+    def test_start_process_with_pty_runs_interactive_input(self):
+        from harness_runtime import sandbox
+        if not sandbox.capability()["available"]:
+            self.skipTest("no sandbox backend on this host")
+        tools = [
+            {"name": "start_process", "description": "Start",
+             "parameters": {"type": "object",
+                            "properties": {"argv": {"type": "array"},
+                                           "pty": {"type": "boolean"}},
+                            "required": ["argv"]}},
+            {"name": "write_process", "description": "Write input",
+             "parameters": {"type": "object",
+                            "properties": {"data": {"type": "string"}},
+                            "required": ["data"]}},
+            {"name": "poll_process", "description": "Poll",
+             "parameters": {"type": "object", "properties": {},
+                            "required": []}},
+            {"name": "stop_process", "description": "Stop",
+             "parameters": {"type": "object", "properties": {},
+                            "required": []}}]
+        task_id = self.submit(
+            tools=tools,
+            policy={"command_root": str(self.root),
+                    "allowed_commands": [["/bin/sh", "-c"]],
+                    "command_timeout_seconds": 60})
+        self.serve_turns(
+            tool_turn("start_process", "call_s",
+                      argv=["/bin/sh", "-c",
+                            "test -t 0 && echo stdin-is-a-tty;"
+                            "test -t 1 && echo stdout-is-a-tty;"
+                            "read x; echo got:$x; sleep 30"],
+                      pty=True),
+            tool_turn("write_process", "call_w", data="via-pty\n"),
+            tool_turn("write_process", "call_e", data="", eof=True),
+            tool_turn("poll_process", "call_p"),
+            tool_turn("stop_process", "call_t"),
+            TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        operations = self.session(task_id)["metadata"]["operations"]
+        results = [json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], op["result_ref"]))
+            for op in operations]
+        self.assertIn("pty", results[0]["blocks"][0]["text"])
+        self.assertIn("wrote 8 bytes", results[1]["blocks"][0]["text"])
+        self.assertIn("no half-close", results[2]["blocks"][-1]["text"])
+        polled = (results[3]["blocks"][0]["text"]
+                  + results[4]["blocks"][0]["text"])
+        self.assertIn("stdin-is-a-tty", polled)
+        self.assertIn("stdout-is-a-tty", polled)
+        self.assertIn("got:via-pty", polled)
+        self.assertIn("stopped proc-", results[4]["blocks"][0]["text"])
+
+    def test_write_process_denials(self):
+        from harness_runtime import sandbox
+        if not sandbox.capability()["available"]:
+            self.skipTest("no sandbox backend on this host")
+        tools = [
+            {"name": "start_process", "description": "Start",
+             "parameters": {"type": "object",
+                            "properties": {"argv": {"type": "array"}},
+                            "required": ["argv"]}},
+            {"name": "write_process", "description": "Write input",
+             "parameters": {"type": "object",
+                            "properties": {"data": {"type": "string"}},
+                            "required": ["data"]}},
+            {"name": "stop_process", "description": "Stop",
+             "parameters": {"type": "object", "properties": {},
+                            "required": []}},
+            {"name": "poll_process", "description": "Poll",
+             "parameters": {"type": "object", "properties": {},
+                            "required": []}}]
+        task_id = self.submit(
+            tools=tools,
+            policy={"command_root": str(self.root),
+                    "allowed_commands": [["/bin/sh", "-c"]],
+                    "command_timeout_seconds": 60})
+        self.serve_turns(
+            tool_turn("write_process", "call_w", data="x" * 5000),
+            tool_turn("write_process", "call_n", data="hi\n"),
+            tool_turn("start_process", "call_s",
+                      argv=["/bin/sh", "-c", "sleep 60"]),
+            tool_turn("stop_process", "call_t"),
+            tool_turn("write_process", "call_d", data="late\n"),
+            TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        operations = self.session(task_id)["metadata"]["operations"]
+        results = [json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], op["result_ref"]))
+            for op in operations]
+        self.assertIn("4096 byte call cap",
+                      results[0]["blocks"][-1]["text"])
+        self.assertIn("no live processes",
+                      results[1]["blocks"][-1]["text"])
+        self.assertEqual(operations[4]["state"], "failed")
+        self.assertIn("input is already closed",
+                      results[4]["blocks"][-1]["text"])
+
     def test_poll_process_without_a_live_process_errors(self):
         poll = {"name": "poll_process", "description": "Poll",
                 "parameters": {"type": "object", "properties": {},

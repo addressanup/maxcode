@@ -115,18 +115,25 @@ fixture broker.
     resolves before any authorization commit, so a denied operation is
     never left authorized. A spent token budget stops the drive loop
     before the next billed call as `finished` `token_limit`.
-  - Five file tools and three process tools exist. `start_process`
+  - Five file tools and four process tools exist. `start_process`
     spawns a sandboxed child under the same `allowed_commands`/
     `command_root` rules as `run_command` and returns a `proc-…`
-    handle; `poll_process` reports running/exit plus new output
-    (64 KiB-capped, offset-tracked); `stop_process` sends SIGTERM then
-    SIGKILL. The registry is attempt-owned: the driver kills every live
-    child on any exit path, `command_timeout_seconds` caps each
-    child's lifetime, and a poll or stop on a dead handle is a recorded
-    error — children never outlive their attempt, and an interrupted
-    attempt's children die with it (a resumed run must restart its
-    processes; the record says so). `handle` is optional when exactly
-    one process is live. `read_file` reads UTF-8 inside the declared
+    handle — with `"pty": true` the child runs on a raw-mode
+    pseudo-terminal (the diagnostic terminal's termios profile: ISIG
+    with VINTR=^C, VQUIT/VSUSP disabled, 24x80, no controlling tty) and
+    its master output drains into the same offset-tracked log on every
+    interaction; `write_process` feeds bounded input (4 KiB per call,
+    nonblocking — a full buffer is a recorded error, never a hung gate)
+    and `eof` closes a pipe child's stdin (denied on pty children,
+    which have no half-close); `poll_process` reports running/exit plus
+    new output (64 KiB-capped, offset-tracked); `stop_process` sends
+    SIGTERM then SIGKILL. The registry is attempt-owned: the driver
+    kills every live child on any exit path, `command_timeout_seconds`
+    caps each child's lifetime, and a poll, write or stop on a dead
+    handle is a recorded error — children never outlive their attempt,
+    and an interrupted attempt's children die with it (a resumed run
+    must restart its processes; the record says so). `handle` is
+    optional when exactly one process is live. `read_file` reads UTF-8 inside the declared
     `read_root` (≤ 64 KiB); `list_files` returns a sorted recursive
     listing inside the same root (directories marked with a trailing
     slash, capped at 1024 entries, sensitive entries filtered out
@@ -267,10 +274,14 @@ fixture broker.
   next admission refuses. A granted approval's effect is decided
   before its authorize commit — a revoke that lands inside the
   read→commit window still cannot undo the read.
-- `run_command` exists but is argv-allowlist only — no persistent
-  processes, interactive shells or PTY tools; killing a timed-out
-  wrapper is best-effort against grandchildren, and `write_root` is a
-  declared path, not yet bound to a runtime workspace resource.
+- `run_command` exists but is argv-allowlist only; process tools are
+  attempt-owned (no cross-attempt persistence or attach), pty children
+  get no controlling terminal (so ^C bytes are input, not guaranteed
+  signals) and pty output drains only on poll/write/stop — a child
+  that floods its pty between polls stalls on a full kernel buffer.
+  Killing a timed-out wrapper is best-effort against grandchildren,
+  and `write_root` is a declared path, not yet bound to a runtime
+  workspace resource.
 - Cancellation is checked between billed calls and between gate queue
   commits, but not inside a single operation's commit chain — an
   in-flight executor (a running command) finishes before the stop
