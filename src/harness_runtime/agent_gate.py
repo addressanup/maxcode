@@ -24,10 +24,12 @@ from . import sandbox, session_inference
 
 # The tools this gate can execute today. Declaring other tools is legal;
 # proposals for them are denied honestly.
-EXECUTABLE = {"read_file", "write_file", "edit_file", "run_command"}
+EXECUTABLE = {"read_file", "write_file", "edit_file", "run_command",
+              "list_files"}
 READ_CAP = 65536
 WRITE_CAP = 65536
 COMMAND_CAP = 65536
+LIST_CAP = 1024
 NOTICE_AFTER = 5
 STOP_AFTER_FAILURES = 8
 
@@ -175,6 +177,64 @@ def _write_file(store, snapshot, operation, policy, byte_budget=None):
         return "error", "write failed: %s" % (exc.strerror or exc), len(data)
     note = "overwrote" if existed else "wrote"
     return "ok", "%s %d bytes at %s" % (note, len(data), path), len(data)
+
+
+def _list_files(store, snapshot, operation, policy, byte_budget=None):
+    """Resolve the list_files proposal: a sorted listing inside read_root.
+
+    Entries are relative paths, directories marked with a trailing slash,
+    capped at LIST_CAP entries and LIST_CAP bytes of text. Sensitive
+    entries are filtered out rather than named.
+    """
+    root = policy.get("read_root")
+    if root is None:
+        return "deny", "list_files requires a declared read_root", 0
+    arguments = json.loads(store.get_artifact(
+        snapshot["session_id"], operation["arguments_ref"]))
+    path = arguments.get("path", ".")
+    if type(path) is not str:
+        return "deny", "list_files needs a path string", 0
+    base = Path(root).resolve()
+    target = (base / path).resolve()
+    if base != target and base not in target.parents:
+        return "deny", "path resolves outside the declared read_root", 0
+    if _sensitive(target, store.path.parent):
+        return "deny", "path matches a sensitive-file rule", 0
+    if not target.is_dir():
+        return "error", "the target is not a directory", 0
+    state = store.path.parent
+    entries = []
+    truncated = False
+    for directory, dirnames, filenames in os.walk(target):
+        dirnames.sort()
+        kept = []
+        for name in dirnames:
+            full = Path(directory) / name
+            if _sensitive(full, state):
+                continue
+            kept.append(name)
+            entries.append(str(full.relative_to(base)) + "/")
+        dirnames[:] = kept
+        for name in sorted(filenames):
+            full = Path(directory) / name
+            if _sensitive(full, state):
+                continue
+            entries.append(str(full.relative_to(base)))
+        if len(entries) >= LIST_CAP:
+            entries = entries[:LIST_CAP]
+            truncated = True
+            break
+    entries.sort()
+    text = "\n".join(entries)
+    if truncated:
+        text += "\n[truncated at %d entries]" % LIST_CAP
+    if not text:
+        text = "(empty)"
+    data = text.encode("utf-8")
+    if byte_budget is not None and len(data) > byte_budget:
+        return ("deny", "listing of %d bytes exceeds the read budget "
+                "remainder (%d)" % (len(data), byte_budget), 0)
+    return "ok", text, len(data)
 
 
 def _edit_file(store, snapshot, operation, policy, byte_budget=None):
@@ -329,7 +389,8 @@ def _config_root():
         return None
 
 
-_BYTE_BUDGETS = {"read_file": "max_read_bytes", "write_file": "max_write_bytes",
+_BYTE_BUDGETS = {"read_file": "max_read_bytes", "list_files": "max_read_bytes",
+                 "write_file": "max_write_bytes",
                  "edit_file": "max_write_bytes"}
 
 
@@ -421,7 +482,8 @@ def _resolve(store, snapshot, operation, declared, requires_approval, policy,
     remainder = (_remainder(store, snapshot, budget, name)
                  if name in _BYTE_BUDGETS else None)
     execute = {"read_file": _read_file, "write_file": _write_file,
-               "edit_file": _edit_file, "run_command": _run_command}[name]
+               "edit_file": _edit_file, "run_command": _run_command,
+               "list_files": _list_files}[name]
     status, text, nbytes = execute(store, snapshot, operation, policy,
                                    byte_budget=remainder)
     if status == "deny":

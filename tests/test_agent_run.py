@@ -105,6 +105,13 @@ def edit_turn(path, old, new):
     return tool_turn("edit_file", "call_e", path=path, old=old, new=new)
 
 
+LIST_TOOL = {"name": "list_files",
+             "description": "List files inside the read root",
+             "parameters": {"type": "object",
+                            "properties": {"path": {"type": "string"}},
+                            "required": []}}
+
+
 def agent_request(credential, **overrides):
     config = {"fixture": "agent", "model": "gpt-6.1-sol",
               "credential": credential, "task": "List the directory.",
@@ -903,6 +910,40 @@ class AgentRunTests(ProviderTestCase):
             self.session(task_id)["session_id"], operation["result_ref"]))
         self.assertEqual(result["outcome"], "denied")
         self.assertIn("write_root", result["blocks"][-1]["text"])
+
+    def test_list_files_lists_and_filters_sensitive_entries(self):
+        (self.root / "src").mkdir()
+        (self.root / "src" / "app.py").write_text("x")
+        (self.root / ".env").write_text("SECRET=1")
+        (self.root / "notes.txt").write_text("x")
+        task_id = self.submit(tools=[LIST_TOOL],
+                              policy={"read_root": str(self.root)})
+        self.serve_turns(tool_turn("list_files", "call_l", path="."),
+                         TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        operation, = self.session(task_id)["metadata"]["operations"]
+        self.assertEqual(operation["state"], "succeeded")
+        result = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operation["result_ref"]))
+        text = result["blocks"][0]["text"]
+        self.assertIn("src/", text)
+        self.assertIn("src/app.py", text)
+        self.assertIn("notes.txt", text)
+        self.assertNotIn(".env", text)
+
+    def test_list_files_fail_closed_paths(self):
+        task_id = self.submit(key="l-escape", tools=[LIST_TOOL],
+                              policy={"read_root": str(self.root)})
+        self.serve_turns(tool_turn("list_files", "call_l", path=".."),
+                         TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        operation, = self.session(task_id)["metadata"]["operations"]
+        result = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operation["result_ref"]))
+        self.assertEqual(result["outcome"], "denied")
+        self.assertIn("outside", result["blocks"][-1]["text"])
 
     def test_sensitive_files_deny_inside_a_broad_root(self):
         for name in (".env", "id_rsa", "server.pem", "notes.txt"):
