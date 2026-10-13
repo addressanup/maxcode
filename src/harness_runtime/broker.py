@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Optional
 
@@ -100,7 +100,8 @@ class _ProcessBroker:
             # Even a failed launch is not retried through the same broker.
             self._closed = True
 
-    def _sandboxed(self, argv, environment, cwd):
+    def _sandboxed(self, argv, environment, cwd, *, extra_writable=(),
+                   network=False):
         """Wrap the fixture command in the OS sandbox, inside any limit scope.
 
         Raises ProcessStopped rather than launching unfenced. The private run
@@ -110,15 +111,19 @@ class _ProcessBroker:
         directory = Path(self._owner.store.database.path.parent).resolve()
         run_tmp = Path(tempfile.mkdtemp(prefix="maxcode-run-", dir=tempfile.gettempdir())).resolve()
         try:
-            workspaces = [] if Path(cwd).resolve() == directory else [Path(cwd)]
+            own_workspace = Path(cwd).resolve() != directory
+            workspaces = ([Path(cwd)] if own_workspace else []) + [
+                Path(path).resolve() for path in extra_writable]
             policy = policy_for(workspaces, run_tmp, directory,
                                 disk_bytes=(self._limits or {}).get("disk_bytes", 0))
+            if network:
+                policy = replace(policy, network=True)
             argv, environment = wrap(list(argv), policy, environment)
         except (SandboxUnavailable, OSError):
             shutil.rmtree(run_tmp, ignore_errors=True)
             raise ProcessStopped("sandbox_unavailable") from None
         self._run_tmp = run_tmp
-        return argv, environment, run_tmp if not workspaces else Path(cwd)
+        return argv, environment, Path(cwd) if own_workspace else run_tmp
 
     def admit(self, purpose, argv, cwd):
         self._require_owner()

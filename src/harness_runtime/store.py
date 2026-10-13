@@ -99,6 +99,29 @@ def fixture_config(steps=10, interval_ms=100, output_limit=65536):
             "output_limit": output_limit}
 
 
+CLAUDE_KEYS = {"fixture", "task", "binary", "timeout_seconds",
+               "output_limit"}
+
+
+def claude_config(config):
+    """Validate a Claude Code adapter run request.
+
+    The launch mode is pinned by the adapter (print + JSON result); the
+    task carries only the prompt text, an optional explicit binary path,
+    a lifetime cap and an output bound.
+    """
+    if (type(config) is not dict or set(config) != CLAUDE_KEYS
+            or config["fixture"] != "claude"):
+        raise InvalidSnapshot("Expected a claude fixture configuration")
+    if type(config["task"]) is not str or not 1 <= len(config["task"]) <= 16384:
+        raise InvalidSnapshot("External-agent tasks are 1–16384 characters")
+    if config["binary"] is not None and type(config["binary"]) is not str:
+        raise InvalidSnapshot("The claude binary path must be a string")
+    _integer(config["timeout_seconds"], 1, 3600, "Timeout seconds")
+    _integer(config["output_limit"], 1, 1048576, "Output limit bytes")
+    return dict(config)
+
+
 AGENT_KEYS = {"fixture", "model", "credential", "task", "instructions",
               "contract",
               "tools", "policy", "max_steps", "output_limit"}
@@ -342,6 +365,7 @@ class TaskStore:
             "kind": "diagnostic", "execution_profile": (
                 "trusted_terminal_fixture" if row["terminal"] else
                 "session_inference" if json.loads(row["config"]).get("fixture") == "agent"
+                else "external_agent" if json.loads(row["config"]).get("fixture") == "claude"
                 else "trusted_counter_fixture"),
             "task_state": task_state, "run_state": state,
             "verification_state": verification, "acceptance_state": acceptance_state,
@@ -464,6 +488,8 @@ class TaskStore:
                     "--sandbox flag apply to diagnostic fixtures")
         elif config.get("fixture") == "terminal" and set(config) == {"fixture", "lifetime_seconds", "output_limit"}:
             validated = terminal_config(config["lifetime_seconds"], config["output_limit"])
+        elif config.get("fixture") == "claude":
+            validated = claude_config(config)
         elif set(config) == {"fixture", "steps", "interval_ms", "output_limit"}:
             validated = fixture_config(config["steps"], config["interval_ms"], config["output_limit"])
         else:
@@ -803,7 +829,8 @@ class TaskStore:
             return self._transition(db, task_id, "failed", "linux_scope_unavailable", "run.failed")
 
     def process_admit(self, task_id, owner, purpose, command_digest, *, expected_generation=None):
-        if (purpose not in ("fixture", "workspace_git", "terminal_fixture") or type(command_digest) is not str or
+        if (purpose not in ("fixture", "workspace_git", "terminal_fixture",
+                            "external_agent") or type(command_digest) is not str or
                 not re.fullmatch(r"[0-9a-f]{64}", command_digest)):
             raise InvalidSnapshot("Expected a supported process purpose and command digest")
         with self.database._transaction(write=True) as db:
@@ -821,7 +848,10 @@ class TaskStore:
                         "owner_generation": row["owner_generation"], "purpose": purpose,
                         "command_digest": command_digest, "state": "launching", "pid": None,
                         "exit_code": None, "reason_code": None, "created_at": _now(), "updated_at": _now()}
-            if purpose in ("fixture", "terminal_fixture"):
+            if purpose == "external_agent":
+                if json.loads(row["config"]).get("fixture") != "claude":
+                    raise Conflict("External-agent purpose differs from the submitted profile")
+            elif purpose in ("fixture", "terminal_fixture"):
                 if (row["terminal"] is not None) != (purpose == "terminal_fixture"):
                     raise Conflict("Fixture purpose differs from the submitted profile")
                 if row["terminal"] is not None:
@@ -1288,6 +1318,18 @@ class TaskStore:
             else:
                 snapshot = self._snapshot(row)
             return self._receipt(db, idempotency_key, digest, snapshot)
+
+    def record_external_result(self, task_id, owner, record, *, expected_generation=None):
+        """Durably record the external adapter's normalized result payload."""
+        if type(record) is not dict:
+            raise InvalidSnapshot("Expected an adapter result record")
+        with self.database._transaction(write=True) as db:
+            self._owned(db, task_id, owner, expected_generation=expected_generation)
+            db.execute("UPDATE runtime_tasks SET version = version + 1 "
+                       "WHERE task_id = ?", (task_id,))
+            self._event(db, task_id, "external_agent.settled",
+                        extra={"adapter": record})
+            return self._snapshot(self._row(db, task_id))
 
     def finish(self, task_id, owner, exit_code, *, failure=None, expected_generation=None):
         with self.database._transaction(write=True) as db:

@@ -59,7 +59,7 @@ def parser():
     sub = root.add_subparsers(dest="command", required=True, parser_class=Parser)
     run = sub.add_parser("run", help="Submit a diagnostic process or a session-driven agent run",
                          epilog="Example: harness run --fixture counter --steps 50 --idempotency-key demo-2")
-    run.add_argument("--fixture", choices=["counter", "terminal", "agent"], required=True)
+    run.add_argument("--fixture", choices=["counter", "terminal", "agent", "claude"], required=True)
     run.add_argument("--steps", type=int, default=10)
     run.add_argument("--interval-ms", type=int, default=100)
     run.add_argument("--model", help="Agent fixture: a pinned model profile such as gpt-6.1-sol")
@@ -76,6 +76,9 @@ def parser():
     run.add_argument("--max-steps", type=int, default=16,
                      help="Agent fixture: bound committed model turns to 1–64 (default 16)")
     run.add_argument("--lifetime-seconds", type=int, default=30, help="Terminal fixture lifetime, 1–60 seconds")
+    run.add_argument("--claude-binary", help="Claude fixture: explicit claude binary path (default: PATH lookup)")
+    run.add_argument("--timeout-seconds", type=int, default=600,
+                     help="Claude fixture: bound the run to 1–3600 seconds (default 600)")
     run.add_argument("--output-limit", type=int, default=65536, help="Retain the first N output bytes")
     run.add_argument("--require-limits", type=parse_required_limits, action=RequiredLimits,
                      help="Mandatory JSON cpu_time_ms, memory_bytes, disk_bytes or processes limits; currently unsupported")
@@ -324,6 +327,23 @@ def _agent_config(args):
             "max_steps": args.max_steps, "output_limit": args.output_limit}
 
 
+def _claude_config(args):
+    for flag in ("model", "credential", "instructions", "tools", "policy",
+                 "contract"):
+        if getattr(args, flag):
+            raise InvalidSnapshot("--%s applies to the agent fixture" % flag.replace("_", "-"))
+    if args.max_steps != 16:
+        raise InvalidSnapshot("--max-steps applies to the agent fixture")
+    if args.steps != 10 or args.interval_ms != 100 or args.lifetime_seconds != 30:
+        raise InvalidSnapshot("--steps, --interval-ms and --lifetime-seconds apply to process fixtures")
+    task = _read_arg_text(args.task, args.task_file, "task")
+    if task is None:
+        raise InvalidSnapshot("Claude runs need --task or --task-file")
+    return {"fixture": "claude", "task": task, "binary": args.claude_binary,
+            "timeout_seconds": args.timeout_seconds,
+            "output_limit": args.output_limit}
+
+
 def _arg_json(text, label):
     try:
         return json.loads(text)
@@ -398,6 +418,8 @@ def dispatch(args):
             git = {"available": False, "version": None, "error_code": getattr(exc, "code", "git_unavailable")}
         credentials = credential_status()
         probe_report = providers_probe(args.probe) if args.probe else None
+        from .claude_adapter import CAPABILITIES as CLAUDE_CAP, discover
+        adapter = dict(CLAUDE_CAP, discovery=discover())
         return None, {
             "version": VERSION, "platform": platform.system(), "python": platform.python_version(),
             "sqlite": sqlite3.sqlite_version, "database_format": DATABASE_VERSION, "diagnostic_runtime_format": RUNTIME_FORMAT,
@@ -408,10 +430,12 @@ def dispatch(args):
             "sandbox": sandbox_capability(),
             "credentials": credentials,
             "probe": probe_report,
+            "external_adapters": {"claude-code": adapter},
             "capabilities": {"counter_fixture": True, "durable_submission": True,
                              "task_control_replay": True, "bounded_output_replay": True,
                              "owned_fixture_cancellation": True, "supervisor_loss_detection": True,
                              "coding_agents": False, "model_calls": True, "agent_runs": True,
+                             "external_agent_adapter": adapter["discovery"]["available"],
                              "pty": terminal["available"],
                              "terminal_fixture": terminal["available"], "bounded_terminal_input": terminal["available"],
                              "security_isolation": False,
@@ -504,9 +528,13 @@ def dispatch(args):
                       "snapshot": runtime.status(args.task_id)}, 0
     receipt = None
     if command == "run":
+        if args.fixture != "claude" and (
+                args.claude_binary or args.timeout_seconds != 600):
+            raise InvalidSnapshot("--claude-binary and --timeout-seconds apply to the claude fixture")
         if args.contract and args.fixture != "agent":
             raise InvalidSnapshot("--contract applies to the agent fixture")
         config = (_agent_config(args) if args.fixture == "agent" else
+                  _claude_config(args) if args.fixture == "claude" else
                   terminal_config(args.lifetime_seconds, args.output_limit) if args.fixture == "terminal" else
                   fixture_config(args.steps, args.interval_ms, args.output_limit))
         if args.base_revision and not args.repository:

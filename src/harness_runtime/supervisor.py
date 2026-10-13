@@ -78,6 +78,19 @@ def supervise(runtime, task_id, *, dedicated_worker=False, base_url=None,
             # child, including the transition from ready workspace to fixture.
             if record["config"]["fixture"] == "terminal":
                 result = TerminalBroker(process_owner, acquired).run_terminal(working_directory)
+            elif record["config"]["fixture"] == "claude":
+                from .claude_adapter import ClaudeBroker
+                result, verdict = ClaudeBroker(process_owner, acquired).run_claude(
+                    working_directory)
+                failure = None
+                if verdict.get("parse") != "ok":
+                    failure = "external_result_unreadable"
+                elif verdict.get("is_error"):
+                    failure = "external_agent_error"
+                runtime.store.finish(task_id, owner, result.returncode,
+                                     failure=failure,
+                                     expected_generation=record["owner_generation"])
+                return
             else:
                 result = CounterBroker(process_owner, acquired).run_counter(working_directory)
             runtime.store.finish(task_id, owner, result.returncode, expected_generation=record["owner_generation"])

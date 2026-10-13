@@ -646,7 +646,8 @@
           "enum": [
             "trusted_counter_fixture",
             "trusted_terminal_fixture",
-            "session_inference"
+            "session_inference",
+            "external_agent"
           ]
         },
         "task_state": {
@@ -741,6 +742,43 @@
                   "type": "integer",
                   "minimum": 1,
                   "maximum": 60
+                },
+                "output_limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1048576
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "fixture",
+                "task",
+                "binary",
+                "timeout_seconds",
+                "output_limit"
+              ],
+              "properties": {
+                "fixture": {
+                  "const": "claude"
+                },
+                "task": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 16384
+                },
+                "binary": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "timeout_seconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 3600
                 },
                 "output_limit": {
                   "type": "integer",
@@ -1247,6 +1285,26 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "config": {
+                "properties": {
+                  "fixture": {
+                    "const": "claude"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "execution_profile": {
+                "const": "external_agent"
+              }
+            }
+          }
         }
       ]
     },
@@ -1393,6 +1451,9 @@
                   "type": "string"
                 }
               }
+            },
+            "adapter": {
+              "$ref": "#/$defs/externalAdapterResult"
             }
           },
           "required": [
@@ -1810,6 +1871,91 @@
                   "$ref": "#/$defs/modelProbe"
                 }
               ]
+            },
+            "external_adapters": {
+              "type": "object",
+              "required": [
+                "claude-code"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "claude-code": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "adapter",
+                    "tested_version",
+                    "launch_mode",
+                    "enforced",
+                    "not_enforced",
+                    "credentials",
+                    "license",
+                    "discovery"
+                  ],
+                  "properties": {
+                    "adapter": {
+                      "const": "claude-code"
+                    },
+                    "tested_version": {
+                      "type": "string"
+                    },
+                    "launch_mode": {
+                      "const": "print"
+                    },
+                    "enforced": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "not_enforced": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "credentials": {
+                      "type": "string"
+                    },
+                    "license": {
+                      "type": "string"
+                    },
+                    "discovery": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "required": [
+                        "available",
+                        "path",
+                        "version",
+                        "error_code"
+                      ],
+                      "properties": {
+                        "available": {
+                          "type": "boolean"
+                        },
+                        "path": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error_code": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
             }
           },
           "required": [
@@ -1824,7 +1970,8 @@
             "capabilities",
             "git",
             "linux_subreaper",
-            "terminal"
+            "terminal",
+            "external_adapters"
           ],
           "additionalProperties": false
         },
@@ -2122,6 +2269,81 @@
           }
         }
       ]
+    },
+    "externalAdapterResult": {
+      "type": "object",
+      "required": [
+        "adapter",
+        "version",
+        "compatible",
+        "launch_mode",
+        "parse",
+        "exit_code"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "adapter": {
+          "const": "claude-code"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "compatible": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "launch_mode": {
+          "const": "print"
+        },
+        "parse": {
+          "enum": [
+            "ok",
+            "unreadable"
+          ]
+        },
+        "is_error": {
+          "type": "boolean"
+        },
+        "result": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "num_turns": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "duration_ms": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "cost_usd_millionths": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "exit_code": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
     },
     "acceptanceRecord": {
       "type": "object",
