@@ -364,8 +364,8 @@ policy or instructions. Because the next request must be reconstructible from
 local records (A4), the plan is runtime-owned state. It survives reconnection,
 distillation, and model switches; an incoming model sees the same plan,
 labeled with the epoch that produced it. Distillation can cite the plan as
-pending work but does not rewrite it. The v1 schema has no plan record; adding
-one is part of the built-in agent's schema work.
+pending work but does not rewrite it. The v1 schema's `metadata.plan` record
+is described in [session inference](artifacts/changes/session-inference.md).
 
 In the same study, planning raised the weakest model's SWE-Bench Verified
 success by 11.6 points by keeping runs going long enough to attempt an edit. It

@@ -24,6 +24,8 @@ import uuid
 from harness_state import Artifact, Conflict, InvalidSnapshot, NotFound
 from harness_agent.context import (POLICY_KEYS as CONTEXT_POLICY_KEYS,
                                    reduce_context, elision_stub)
+from harness_agent.plan import (PLAN_REMINDER, plan_digest, render_plan,
+                                validate_plan)
 from .credentials import CredentialUnavailable, describe
 from .inference import admit
 from .providers import (ProviderError, count_tokens,
@@ -32,10 +34,29 @@ from .providers import (ProviderError, count_tokens,
 TEXT = "text/plain; charset=utf-8"
 ASSISTANT_MEDIA = "application/vnd.maxcode.assistant-message+json"
 TOOL_MEDIA = "application/vnd.maxcode.tool-result+json"
+PLAN_MEDIA = "application/vnd.maxcode.plan+json"
 JSON_MEDIA = "application/json"
 TOOLS_RESOURCE = "resource-tools"
 POLICY_RESOURCE = "resource-policy"
 BUDGET_RESOURCE = "resource-budget"
+
+# The working-plan tool is runtime-owned: the gate admits it like any other
+# operation, the executor only validates, and the result commit writes the
+# immutable plan version. It carries no authority — a completed step does
+# not complete work.
+PLAN_TOOL = "update_plan"
+PLAN_TOOL_SPEC = {
+    "name": PLAN_TOOL,
+    "description": ("Replace the working plan with an ordered step list "
+                    "(1-50 steps, at most one in_progress)."),
+    "parameters": {"type": "object",
+                   "properties": {"steps": {"type": "array"}},
+                   "required": ["steps"]}}
+
+
+def _plan_enabled(profile_):
+    return bool(((profile_.get("harness_configuration") or {})
+                 .get("plan") or {}).get("enabled"))
 
 
 def _artifact(artifact_id, media_type, data):
@@ -80,7 +101,8 @@ def _truncate_result_block(block, limit, source_id):
                     % (len(text) - limit, source_id)}
 
 
-def _project(snapshot, store, target_provider=None, wire_map=None, context=None):
+def _project(snapshot, store, target_provider=None, wire_map=None,
+             context=None, planning=False):
     """Rebuild the canonical invocation from the snapshot's own records.
 
     `target_provider` marks a switch projection: opaque continuations the
@@ -89,12 +111,28 @@ def _project(snapshot, store, target_provider=None, wire_map=None, context=None)
     wire shape drops them. `wire_map` collects each message's rendered wire
     item for the context manager's per-item counts; `context` is the model
     profile's staged-context policy — it renders sticky elision stubs and
-    truncates oversized result bodies before any reduction stage.
+    truncates oversized result bodies before any reduction stage. When the
+    profile enables planning, the current plan version (or a first-turn
+    reminder) renders into the protected prefix, labeled with the epoch
+    that produced it — the plan itself is model-proposed context, never
+    authority.
     """
     session_id = snapshot["session_id"]
+    plan_record = snapshot["metadata"].get("plan")
+    if plan_record is not None:
+        steps = json.loads(store.get_artifact(
+            session_id, plan_record["current_ref"]))["steps"]
+        plan_text = (render_plan(steps) +
+                     "\n(plan version %d, recorded under model epoch %d)"
+                     % (plan_record["version"], plan_record["model_epoch"]))
+    elif planning:
+        plan_text = PLAN_REMINDER
+    else:
+        plan_text = None
     instructions = "\n\n".join(
-        _text(store, session_id, entry["content_ref"])
-        for entry in snapshot["instructions"])
+        [_text(store, session_id, entry["content_ref"])
+         for entry in snapshot["instructions"]]
+        + ([plan_text] if plan_text else []))
     items = []
     elided_ops = _elided_operations(snapshot, store) if context else set()
     operations = ({op["operation_id"]: op
@@ -278,7 +316,11 @@ def create(store, *, task_id, run_id, task_request, instructions, model_id,
     record references (workspace, policy, contract, budget); missing ones
     get explicit `none` placeholders.
     """
-    model_profile(model_id)  # sessions pin evaluated profiles only
+    profile_ = model_profile(model_id)  # sessions pin evaluated profiles only
+    tools = list(tools or [])
+    if _plan_enabled(profile_) and all(tool.get("name") != PLAN_TOOL
+                                       for tool in tools):
+        tools = tools + [PLAN_TOOL_SPEC]
     session_id = session_id or "session-" + uuid.uuid4().hex[:12]
     artifacts = []
 
@@ -298,7 +340,7 @@ def create(store, *, task_id, run_id, task_request, instructions, model_id,
         raise InvalidSnapshot("A session requires at least one instruction")
     placeholder = {"id": "none", "version": 0}
     resources = []
-    if tools is not None:
+    if tools:
         resources.append({
             "resource_id": TOOLS_RESOURCE, "kind": "opaque",
             "owner_ref": run_id, "owner_generation": 1, "state": "live",
@@ -343,14 +385,14 @@ def create(store, *, task_id, run_id, task_request, instructions, model_id,
             "policy_ref": ({"id": POLICY_RESOURCE, "version": 1} if pinned_policy is not None
                            else refs.get("policy_ref", placeholder)),
             "completion_contract_ref": refs.get("completion_contract_ref", placeholder),
-            "tool_registry_ref": ({"id": TOOLS_RESOURCE, "version": 1} if tools is not None
+            "tool_registry_ref": ({"id": TOOLS_RESOURCE, "version": 1} if tools
                                   else placeholder),
             "model_profile_ref": {"id": model_id, "version": 1},
             "budget_ref": ({"id": BUDGET_RESOURCE, "version": 1} if budget is not None
                            else refs.get("budget_ref", placeholder)),
             "approval_refs": [], "invocation_refs": [],
             "operations": [], "resources": resources, "provider_extensions": [],
-            "swap": None},
+            "swap": None, "plan": None},
     }
     store.create(snapshot, artifacts=artifacts,
                  idempotency_key=idempotency_key or "session-create-" + session_id)
@@ -467,7 +509,8 @@ def swap_model(store, session_id, to_model_id, credential_id, *,
             target_provider=(target["provider"]
                              if target["provider"] != source["provider"]
                              else None),
-            wire_map=wire_map, context=target_context)
+            wire_map=wire_map, context=target_context,
+            planning=_plan_enabled(target))
         mode = describe(credential_id, root=root)["mode"]
         counted = count_tokens(to_model_id, invocation, credential_id,
                                mode=mode, base_url=base_url, root=root)
@@ -533,7 +576,8 @@ def step(store, session_id, credential_id, *, base_url=None, root=None):
     # model's opaque blocks from every later request.
     wire_map: dict = {}
     invocation = _project(snapshot, store, target_provider=provider,
-                          wire_map=wire_map, context=context)
+                          wire_map=wire_map, context=context,
+                          planning=_plan_enabled(profile_))
     mode = describe(credential_id, root=root)["mode"]
     counted = count_tokens(model_id, invocation, credential_id, mode=mode,
                            base_url=base_url, root=root)
@@ -806,6 +850,26 @@ def record_tool_result(store, session_id, operation_id, *, succeeded, blocks,
     metadata["operations"] = [dict(op, state=final, result_ref=blob.reference)
                               if op["operation_id"] == operation_id else op
                               for op in snapshot["metadata"]["operations"]]
+    plan_artifacts = []
+    if final == "succeeded" and operation["tool_name"] == PLAN_TOOL:
+        # The accepted list becomes an immutable version bound to this
+        # operation and the epoch that produced it; an invalid list at this
+        # point is corruption — the executor already validated it — so the
+        # commit refuses rather than storing a malformed record.
+        arguments = json.loads(store.get_artifact(
+            session_id, operation["arguments_ref"]))
+        steps = validate_plan(arguments.get("steps")
+                              if type(arguments) is dict else None)
+        plan = _artifact("artifact-plan-%s" % operation_id, PLAN_MEDIA,
+                         {"steps": steps})
+        previous = metadata.get("plan")
+        metadata["plan"] = {
+            "version": (previous["version"] if previous else 0) + 1,
+            "current_ref": plan.reference,
+            "digest": plan_digest(steps),
+            "operation_ref": {"id": operation_id, "version": 1},
+            "model_epoch": snapshot["model_epoch"]}
+        plan_artifacts.append(plan)
     document["metadata"] = metadata
     conversation = dict(snapshot["conversation"])
     conversation["through_sequence"] = sequence
@@ -819,5 +883,5 @@ def record_tool_result(store, session_id, operation_id, *, succeeded, blocks,
                            expected_epoch=snapshot["model_epoch"],
                            idempotency_key=(idempotency_key or
                                             "result-%s" % operation_id) + "-final",
-                           artifacts=[blob])
+                           artifacts=[blob] + plan_artifacts)
     return {"snapshot": receipt.snapshot, "operation_id": operation_id, "state": final}

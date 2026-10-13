@@ -76,6 +76,20 @@ under the state-version and model-epoch compare-and-set.
 - `commit_swap` on the session store is the only write path allowed to
   change `model_epoch`, `model_profile_ref` or `metadata.swap`; ordinary
   commits still refuse model-binding changes.
+- Working plan: when the active profile enables planning
+  (`harness_configuration.plan.enabled`), `create` declares the
+  runtime-owned `update_plan` tool alongside the session's tools, and the
+  first request carries the plan reminder. A successful `update_plan`
+  result commit writes an immutable `metadata.plan` version —
+  `{version, current_ref, digest, operation_ref, model_epoch}` — where
+  `current_ref` is the validated step list's artifact, the digest is the
+  canonical-plan SHA-256, and the record binds the operation and epoch
+  that produced it. Every later projection renders the current version
+  into the protected instruction prefix labeled with its epoch; it is
+  model-proposed context with no authority. The schema rejects removal,
+  version jumps and operation references that do not exist; the executor
+  is validation-only, so a malformed list fails the operation and records
+  nothing.
 
 ## Verified
 
@@ -98,6 +112,13 @@ under the state-version and model-epoch compare-and-set.
   the projection ends `blocked` with the source binding intact and the
   fence holding; a switch-back is a new swap advancing one more epoch;
   same-profile and unknown targets conflict before any network call.
+- Working plan verified: a declared `update_plan` call succeeds through
+  the gate and lands `metadata.plan` version 1 bound to its operation and
+  epoch; the next request's protected prefix renders the plan with its
+  epoch label and drops the reminder; a second update bumps to version 2;
+  an invalid list fails the operation and leaves no record; a plan
+  recorded under epoch 0 survives an OpenAI→Anthropic switch and projects
+  under the new binding with its original label.
 - Context reduction verified end to end: a bulky succeeded result outside
   the recent window is replaced on the wire by the deterministic
   `elision_stub`, the turn's committed invocation blob records

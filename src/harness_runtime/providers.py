@@ -90,13 +90,15 @@ PROFILES = {
         usable_window_tokens=256_000, output_limit_tokens=32_768,
         counting="input_tokens", credential_modes=("api_key", "chatgpt_plan"),
         reasoning_efforts=("low", "medium", "high", "xhigh", "max"), default_effort="medium",
-        harness_configuration={"context": _context_policy(256_000)}),
+        harness_configuration={"context": _context_policy(256_000),
+                               "plan": {"enabled": True}}),
     "claude-haiku-5-5": ModelProfile(
         id="claude-haiku-5-5", provider="anthropic", api="messages", model="claude-haiku-5-5",
         usable_window_tokens=96_000, output_limit_tokens=32_768,
         counting="count_tokens", credential_modes=("api_key",),
         reasoning_efforts=("low", "medium", "high"), default_effort="medium",
-        harness_configuration={"context": _context_policy(96_000)}),
+        harness_configuration={"context": _context_policy(96_000),
+                               "plan": {"enabled": True}}),
 }
 
 _CONTEXT_MARKERS = ("context_length", "context window", "maximum context", "too many tokens",

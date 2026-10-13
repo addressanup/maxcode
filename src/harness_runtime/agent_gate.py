@@ -18,6 +18,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from harness_agent.plan import validate_plan
 from harness_agent.repetition import repetition_decision, repetition_notice
 from harness_state import InvalidSnapshot
 
@@ -26,7 +27,8 @@ from . import sandbox, session_inference
 # The tools this gate can execute today. Declaring other tools is legal;
 # proposals for them are denied honestly.
 EXECUTABLE = {"read_file", "write_file", "edit_file", "run_command",
-              "list_files", "start_process", "poll_process", "stop_process"}
+              "list_files", "start_process", "poll_process", "stop_process",
+              "update_plan"}
 READ_CAP = 65536
 WRITE_CAP = 65536
 COMMAND_CAP = 65536
@@ -92,6 +94,23 @@ def _history(store, snapshot):
                             snapshot["session_id"], op["arguments_ref"])).hexdigest(),
                         "outcome": outcome})
     return entries
+
+
+def _update_plan(store, snapshot, operation, policy, byte_budget=None):
+    """Resolve the update_plan proposal: (status, text, bytes_consumed).
+
+    The runtime tool writes no workspace bytes: the executor only validates
+    the proposed list — the accepted version lands in the result commit so
+    the plan record stays bound to its operation.
+    """
+    try:
+        arguments = json.loads(store.get_artifact(
+            snapshot["session_id"], operation["arguments_ref"]))
+        steps = validate_plan((arguments or {}).get("steps")
+                              if type(arguments) is dict else None)
+    except (ValueError, TypeError, InvalidSnapshot) as exc:
+        return "error", "update_plan rejected the proposal: %s" % exc, 0
+    return "ok", ("plan update accepted: %d steps" % len(steps)), 0
 
 
 def _read_file(store, snapshot, operation, policy, byte_budget=None):
@@ -646,7 +665,7 @@ def _resolve(store, snapshot, operation, declared, requires_approval, policy,
     else:
         execute = {"read_file": _read_file, "write_file": _write_file,
                    "edit_file": _edit_file, "run_command": _run_command,
-                   "list_files": _list_files}[name]
+                   "list_files": _list_files, "update_plan": _update_plan}[name]
         status, text, nbytes = execute(store, snapshot, operation, policy,
                                        byte_budget=remainder)
     if status == "deny":

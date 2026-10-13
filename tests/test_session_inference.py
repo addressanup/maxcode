@@ -33,6 +33,25 @@ COMPLETED = {
 }
 
 
+def plan_turn(steps):
+    return {
+        "type": "response.completed",
+        "response": {
+            "id": "resp_plan", "status": "completed", "model": "gpt-6.1-sol",
+            "output": [
+                {"type": "function_call", "call_id": "call_plan",
+                 "name": "update_plan",
+                 "arguments": json.dumps({"steps": steps})},
+            ],
+            "usage": {"input_tokens": 10, "output_tokens": 5},
+        },
+    }
+
+
+STEPS = [{"content": "write the change", "status": "in_progress"},
+         {"content": "run the tests", "status": "pending"}]
+
+
 class SessionTests(ProviderTestCase):
     def setUp(self):
         super().setUp()
@@ -126,9 +145,11 @@ class SessionTests(ProviderTestCase):
         step(self.store, snapshot["session_id"], self.openai_key,
              base_url=self.base, root=self.root)
         sent = json.loads(StubProvider.calls[-1][3])
-        self.assertEqual(sent["tools"], [{"type": "function", "name": "run",
-                                          "description": "run",
-                                          "parameters": {"type": "object"}}])
+        self.assertEqual(sent["tools"][0], {"type": "function", "name": "run",
+                                            "description": "run",
+                                            "parameters": {"type": "object"}})
+        # The runtime plan tool is declared alongside on planning profiles.
+        self.assertEqual(sent["tools"][1]["name"], "update_plan")
 
     def advance(self, snapshot, op_index=0, **patches):
         document = copy.deepcopy(snapshot)
@@ -227,7 +248,9 @@ class SessionTests(ProviderTestCase):
                        base_url=self.base, root=self.root)
         self.assertEqual(outcome["invocation"]["provider"], "anthropic")
         sent = json.loads(StubProvider.calls[-1][3])
-        self.assertEqual(sent["system"], "You are a coding agent.")
+        # The reminder joins the protected prefix while no plan exists.
+        self.assertTrue(sent["system"].startswith("You are a coding agent."))
+        self.assertIn("No plan exists yet", sent["system"])
         self.assertEqual(sent["messages"][0]["role"], "user")
 
     def test_swap_model_rebinds_epoch_and_profile_atomically(self):
@@ -535,6 +558,105 @@ class DriveTests(SessionTests):
         # A blocked dispatch commits nothing.
         self.assertEqual(self.store.get(snapshot["session_id"])["state_version"],
                          before)
+
+    def test_plan_tool_registers_and_first_request_carries_reminder(self):
+        snapshot = self.open_session(tools=[{"name": "ls", "description": "list",
+                                           "parameters": {"type": "object"}}])
+        committed = self.store.get(snapshot["session_id"])
+        registry = next(r for r in committed["metadata"]["resources"]
+                        if r["resource_id"] == "resource-tools")
+        tools = json.loads(self.store.get_artifact(
+            snapshot["session_id"], registry["descriptor_ref"]))
+        self.assertIn("update_plan", {tool["name"] for tool in tools})
+        self.serve()
+        step(self.store, snapshot["session_id"], self.openai_key,
+             base_url=self.base, root=self.root)
+        sent = json.loads(StubProvider.calls[-1][3])
+        self.assertIn("No plan exists yet", sent["instructions"])
+
+    def test_accepted_plan_stores_a_version_and_projects_it(self):
+        snapshot = self.open_session(tools=[{"name": "ls", "description": "list",
+                                           "parameters": {"type": "object"}}])
+        self.route("/v1/responses/input_tokens", 200, b'{"input_tokens": 10}')
+        self.route("/v1/responses", 200, sse(plan_turn(STEPS)),
+                   "text/event-stream")
+        outcome = drive(self.store, snapshot["session_id"], self.openai_key,
+                        base_url=self.base, root=self.root)
+        op = outcome["pending_operations"][0]
+        self._tool_result(snapshot["session_id"], op, "call_plan", "ok", 1)
+        committed = self.store.get(snapshot["session_id"])
+        plan = committed["metadata"]["plan"]
+        self.assertEqual((plan["version"], plan["model_epoch"]), (1, 0))
+        self.assertEqual(plan["operation_ref"]["id"], op)
+        stored = json.loads(self.store.get_artifact(
+            snapshot["session_id"], plan["current_ref"]))
+        self.assertEqual(stored["steps"], STEPS)
+        # The next request renders the plan, epoch-labeled — not replayed
+        # from message history.
+        self.serve()
+        step(self.store, snapshot["session_id"], self.openai_key,
+             base_url=self.base, root=self.root)
+        sent = json.loads(StubProvider.calls[-1][3])
+        self.assertIn("write the change", sent["instructions"])
+        self.assertIn("recorded under model epoch 0", sent["instructions"])
+        self.assertNotIn("No plan exists yet", sent["instructions"])
+        validate_snapshot(committed)
+
+    def test_a_second_plan_update_bumps_the_version(self):
+        snapshot = self.open_session(tools=[{"name": "ls", "description": "list",
+                                           "parameters": {"type": "object"}}])
+        versions = (STEPS, [{"content": "done", "status": "completed"}])
+        for index, steps in enumerate(versions):
+            self.route("/v1/responses/input_tokens", 200,
+                       b'{"input_tokens": 10}')
+            self.route("/v1/responses", 200, sse(plan_turn(steps)),
+                       "text/event-stream")
+            outcome = drive(self.store, snapshot["session_id"],
+                            self.openai_key, base_url=self.base, root=self.root)
+            op = outcome["pending_operations"][0]
+            self._tool_result(snapshot["session_id"], op, "call_plan",
+                              "ok", index + 1)
+        plan = self.store.get(snapshot["session_id"])["metadata"]["plan"]
+        self.assertEqual(plan["version"], 2)
+
+    def test_an_invalid_plan_at_commit_refuses_and_leaves_no_record(self):
+        snapshot = self.open_session(tools=[{"name": "ls", "description": "list",
+                                           "parameters": {"type": "object"}}])
+        bad = [{"content": "x", "status": "bogus"}]
+        self.route("/v1/responses/input_tokens", 200, b'{"input_tokens": 10}')
+        self.route("/v1/responses", 200, sse(plan_turn(bad)),
+                   "text/event-stream")
+        outcome = drive(self.store, snapshot["session_id"], self.openai_key,
+                        base_url=self.base, root=self.root)
+        op = outcome["pending_operations"][0]
+        with self.assertRaises(InvalidSnapshot):
+            self._tool_result(snapshot["session_id"], op, "call_plan", "ok", 1)
+        committed = self.store.get(snapshot["session_id"])
+        self.assertIsNone(committed["metadata"]["plan"])
+
+    def test_plan_survives_a_model_switch_with_its_epoch_label(self):
+        snapshot = self.open_session(tools=[{"name": "ls", "description": "list",
+                                           "parameters": {"type": "object"}}])
+        self.route("/v1/responses/input_tokens", 200, b'{"input_tokens": 10}')
+        self.route("/v1/responses", 200, sse(plan_turn(STEPS)),
+                   "text/event-stream")
+        outcome = drive(self.store, snapshot["session_id"], self.openai_key,
+                        base_url=self.base, root=self.root)
+        self._tool_result(snapshot["session_id"],
+                          outcome["pending_operations"][0], "call_plan", "ok", 1)
+        self.route("/v1/messages/count_tokens", 200, b'{"input_tokens": 9}')
+        session_inference.swap_model(
+            self.store, snapshot["session_id"], "claude-haiku-5-5",
+            self.anthropic_key, base_url=self.base, root=self.root)
+        committed = self.store.get(snapshot["session_id"])
+        self.assertEqual(committed["metadata"]["plan"]["version"], 1)
+        self.assertEqual(committed["metadata"]["plan"]["model_epoch"], 0)
+        self.route("/v1/messages", 200, json.dumps(ANTHROPIC_MESSAGE).encode())
+        step(self.store, snapshot["session_id"], self.anthropic_key,
+             base_url=self.base, root=self.root)
+        sent = json.loads(StubProvider.calls[-1][3])
+        self.assertIn("write the change", sent["system"])
+        self.assertIn("recorded under model epoch 0", sent["system"])
 
 
 if __name__ == "__main__":

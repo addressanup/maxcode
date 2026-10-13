@@ -45,6 +45,11 @@
       "media_type": "application/json",
       "encoding": "base64",
       "data": "eyJzb3VyY2Vfc3RhdGVfdmVyc2lvbiI6MTgsInRhcmdldF9wcm9maWxlX3JlZiI6eyJpZCI6Im1vZGVsLXByb2ZpbGUtYiIsInZlcnNpb24iOjF9LCJzdW1tYXJ5X2lkIjoic3VtbWFyeS0wMSIsImRlbHRhX21lc3NhZ2VfaWRzIjpbIm1lc3NhZ2UtMDIiXSwiYWN0aXZlX29wZXJhdGlvbl9pZHMiOlsib3BlcmF0aW9uLWZpbGUtMDEiLCJvcGVyYXRpb24tYXBpLTAxIl0sIm5leHRfaW5mZXJlbmNlIjoid2FpdF9mb3JfdG9vbF9yZXN1bHRzIiwidG9rZW5fY291bnRfc3RhdHVzIjoicmVjb3VudF9iZWZvcmVfZGlzcGF0Y2giLCJzdGFnZSI6InByZXBhcmF0aW9uIiwiZGlzcGF0Y2hhYmxlIjpmYWxzZSwidGFza19jdXJzb3IiOnsic3RyZWFtIjoidGFza19jb250cm9sIiwidGFza19pZCI6InRhc2stMDEiLCJzZXF1ZW5jZSI6MTR9LCJkZWx0YV9yYW5nZSI6eyJhZnRlcl9zZXF1ZW5jZSI6MSwidGhyb3VnaF9zZXF1ZW5jZSI6MTR9LCJjdXJyZW50X2ZhY3RfcmVmcyI6W3siaWQiOiJwb2xpY3ktMDEiLCJ2ZXJzaW9uIjoyfSx7ImlkIjoiY29udHJhY3QtMDEiLCJ2ZXJzaW9uIjoxfV0sInJlbmRlcmVkX3BheWxvYWRfc2hhMjU2IjpudWxsLCJjb3VudGluZ19tZXRob2QiOm51bGwsInVzYWdlX3Jlc2VydmF0aW9uX3JlZiI6bnVsbCwicGVuZGluZ19yZWFzb24iOiJ3YWl0aW5nX2Zvcl90b29sX3Jlc3VsdHMifQ=="
+    },
+    "artifact-plan-operation-file-01": {
+      "media_type": "application/vnd.maxcode.plan+json",
+      "encoding": "base64",
+      "data": "eyJzdGVwcyI6W3siY29udGVudCI6IndyaXRlIHRoZSBjaGFuZ2UiLCJzdGF0dXMiOiJpbl9wcm9ncmVzcyJ9LHsiY29udGVudCI6InJ1biB0aGUgdGVzdHMiLCJzdGF0dXMiOiJwZW5kaW5nIn1dfQ=="
     }
   }
 }

@@ -4,7 +4,11 @@ Tier 2, solo assurance, based on `3b714eebd1b1b2c42e09c4b7c27286d4b44a1aaa`.
 On 11 October 2026 the user chose to start the built-in agent pieces from the
 [harness-design evidence](harness-design-evidence.md) that cannot run anything.
 This is a deliberate early start: F5 and F6 remain open, and nothing in this
-slice admits inference, dispatches a tool or changes a runtime path.
+slice admits inference, dispatches a tool or changes a runtime path. (The
+primitives are now wired: `repetition` drives the gate's notice/stop control,
+`context` drives staged reduction inside session inference, and `plan`
+validates every `update_plan` result commit — see
+[agent runs](agent-runs.md) and [session inference](session-inference.md).)
 
 ## Scope and acceptance
 

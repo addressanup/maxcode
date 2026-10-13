@@ -49,7 +49,7 @@ class ValidationTests(unittest.TestCase):
         source, artifacts = fixture()
         validated = validate_snapshot(source)
         self.assertEqual(validated, source)
-        self.assertEqual(len(artifacts), 9)
+        self.assertEqual(len(artifacts), 10)
         validated["metadata"]["resources"].clear()
         self.assertEqual(len(source["metadata"]["resources"]), 2)
 
@@ -291,7 +291,7 @@ class StoreTests(unittest.TestCase):
         with self.assertRaises(StorageError):
             self.commit(following, artifacts)
         self.assertEqual(self.store.get("session-01"), self.snapshot)
-        for table, count in (("snapshots", 1), ("events", 1), ("requests", 1), ("artifacts", 9)):
+        for table, count in (("snapshots", 1), ("events", 1), ("requests", 1), ("artifacts", 10)):
             self.assertEqual(self.sql("SELECT COUNT(*) FROM " + table)[0][0], count)
         self.sql("DROP TRIGGER fail_event")
         self.assertEqual(self.commit(following, artifacts).snapshot, following)
@@ -528,7 +528,7 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(len(winners), 1)
         self.assertEqual(self.store.get("session-01"), winners[0])
         self.assertEqual(len(self.store.events_after("session-01")), 2)
-        self.assertEqual(self.sql("SELECT COUNT(*) FROM artifacts")[0][0], 10)
+        self.assertEqual(self.sql("SELECT COUNT(*) FROM artifacts")[0][0], 11)
 
     def test_concurrent_duplicate_requests_share_one_receipt(self):
         barrier = threading.Barrier(2)
@@ -577,7 +577,7 @@ os._exit(91)
                 if phase == "before":
                     self.assertEqual(reopened.get("session-01"), self.snapshot)
                     self.assertEqual(len(reopened.events_after("session-01")), 1)
-                    self.assertEqual(self.sql("SELECT COUNT(*) FROM artifacts")[0][0], 9)
+                    self.assertEqual(self.sql("SELECT COUNT(*) FROM artifacts")[0][0], 10)
                 else:
                     expected = copy.deepcopy(self.snapshot)
                     expected["state_version"] += 1

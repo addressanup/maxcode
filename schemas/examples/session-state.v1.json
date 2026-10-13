@@ -234,6 +234,21 @@
         "byte_length": 685
       },
       "reason_code": null
+    },
+    "plan": {
+      "version": 2,
+      "current_ref": {
+        "id": "artifact-plan-operation-file-01",
+        "sha256": "d2d4544b4a38764301016a4c2c97424bf91341665c879c63525c794f9f35d82b",
+        "media_type": "application/vnd.maxcode.plan+json",
+        "byte_length": 112
+      },
+      "digest": "061e7c489f7e6e2af55c25c2afc7a2ff3d2b6284128cc8895cfdeac65f9af399",
+      "operation_ref": {
+        "id": "operation-file-01",
+        "version": 1
+      },
+      "model_epoch": 3
     }
   }
 }

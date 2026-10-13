@@ -213,6 +213,14 @@ def validate_snapshot(snapshot):
             raise InvalidSnapshot("Switch and active model profiles differ")
         if swap["base_state_version"] >= document["state_version"]:
             raise InvalidSnapshot("Switch base version must precede the saved state")
+
+    plan = metadata.get("plan")
+    if plan is not None:
+        if plan["operation_ref"]["id"] not in {op["operation_id"]
+                                               for op in metadata["operations"]}:
+            raise InvalidSnapshot("A plan version must reference a recorded operation")
+        if plan["model_epoch"] > document["model_epoch"]:
+            raise InvalidSnapshot("A plan cannot come from a future model epoch")
     return document
 
 
@@ -254,6 +262,13 @@ def validate_transition(previous, current, *, coordinator=False):
             raise InvalidSnapshot("Model binding changes require a swap coordinator")
     if previous["instructions"] != current["instructions"]:
         raise InvalidSnapshot("Protected instruction changes require a configuration boundary; not implemented")
+    old_plan, new_plan = old.get("plan"), new.get("plan")
+    if new_plan is None and old_plan is not None:
+        raise InvalidSnapshot("A recorded plan cannot be removed")
+    if new_plan is not None and new_plan != old_plan:
+        expected = (old_plan["version"] + 1) if old_plan is not None else 1
+        if new_plan["version"] != expected:
+            raise InvalidSnapshot("A plan update must advance exactly one version")
     before, after = previous["conversation"], current["conversation"]
     if before["summary"] is not None and after["summary"] is not None:
         if before["summary"]["summary_id"] == after["summary"]["summary_id"] and before["summary"] != after["summary"]:

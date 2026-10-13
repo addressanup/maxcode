@@ -223,10 +223,22 @@
         }
       ]
     },
+    "plan": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "current_ref", "digest", "operation_ref", "model_epoch"],
+      "properties": {
+        "version": { "$ref": "#/$defs/counter" },
+        "current_ref": { "$ref": "#/$defs/artifactRef" },
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "operation_ref": { "$ref": "#/$defs/recordRef" },
+        "model_epoch": { "$ref": "#/$defs/counter" }
+      }
+    },
     "metadata": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["workspace_ref", "policy_ref", "completion_contract_ref", "tool_registry_ref", "model_profile_ref", "budget_ref", "approval_refs", "invocation_refs", "operations", "resources", "provider_extensions", "swap"],
+      "required": ["workspace_ref", "policy_ref", "completion_contract_ref", "tool_registry_ref", "model_profile_ref", "budget_ref", "approval_refs", "invocation_refs", "operations", "resources", "provider_extensions", "swap", "plan"],
       "properties": {
         "workspace_ref": { "$ref": "#/$defs/recordRef" },
         "policy_ref": { "$ref": "#/$defs/recordRef" },
@@ -239,7 +251,8 @@
         "operations": { "type": "array", "items": { "$ref": "#/$defs/operation" } },
         "resources": { "type": "array", "items": { "$ref": "#/$defs/resource" } },
         "provider_extensions": { "type": "array", "items": { "$ref": "#/$defs/providerExtension" } },
-        "swap": { "oneOf": [{ "$ref": "#/$defs/swap" }, { "type": "null" }] }
+        "swap": { "oneOf": [{ "$ref": "#/$defs/swap" }, { "type": "null" }] },
+        "plan": { "oneOf": [{ "$ref": "#/$defs/plan" }, { "type": "null" }] }
       }
     }
   }

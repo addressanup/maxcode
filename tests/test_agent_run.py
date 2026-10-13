@@ -1324,6 +1324,51 @@ class AgentRunTests(ProviderTestCase):
         # The canonical session itself reads cleanly through its own store.
         self.assertTrue(self.session(task_id)["session_id"].startswith("session-"))
 
+    def test_update_plan_stores_a_version_and_projects_it(self):
+        steps = [{"content": "write the change", "status": "in_progress"},
+                 {"content": "run the tests", "status": "pending"}]
+        task_id = self.submit(tools=[{"name": "ls", "description": "list",
+                                      "parameters": {"type": "object"}}])
+        self.serve_turns(tool_turn("update_plan", "call_p", steps=steps),
+                         TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        self.assertEqual(self.runtime.store.get(task_id)["run_state"], "finished")
+        session = self.session(task_id)
+        plan = session["metadata"]["plan"]
+        self.assertEqual((plan["version"], plan["model_epoch"]), (1, 0))
+        operation = next(op for op in session["metadata"]["operations"]
+                         if op["tool_name"] == "update_plan")
+        self.assertEqual(operation["state"], "succeeded")
+        self.assertEqual(plan["operation_ref"]["id"], operation["operation_id"])
+        stored = json.loads(self.runtime.store.database.get_artifact(
+            session["session_id"], plan["current_ref"]))
+        self.assertEqual(stored["steps"], steps)
+        # The follow-up request carried the rendered plan, epoch-labeled.
+        sent = [json.loads(call[3]) for call in StubProvider.calls
+                if call[1] == "/v1/responses"]
+        self.assertIn("write the change", sent[-1]["instructions"])
+        self.assertIn("recorded under model epoch 0", sent[-1]["instructions"])
+
+    def test_an_invalid_plan_fails_the_operation_without_a_record(self):
+        task_id = self.submit(tools=[{"name": "ls", "description": "list",
+                                      "parameters": {"type": "object"}}])
+        self.serve_turns(
+            tool_turn("update_plan", "call_p",
+                      steps=[{"content": "x", "status": "bogus"}]),
+            TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        self.assertEqual(self.runtime.store.get(task_id)["run_state"], "finished")
+        session = self.session(task_id)
+        self.assertIsNone(session["metadata"]["plan"])
+        operation = next(op for op in session["metadata"]["operations"]
+                         if op["tool_name"] == "update_plan")
+        self.assertEqual(operation["state"], "failed")
+        result = json.loads(self.runtime.store.database.get_artifact(
+            session["session_id"], operation["result_ref"]))
+        self.assertIn("rejected", result["blocks"][-1]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()
