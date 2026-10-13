@@ -16,6 +16,7 @@ conflicts and the stale evidence is dropped rather than rebound.
 
 import base64
 import hashlib
+import json
 import os
 import shutil
 import tarfile
@@ -271,6 +272,51 @@ def _redact(data, secrets):
                 hits += found
                 data = data.replace(needle, REDACTION_MARKER)
     return data, hits
+
+
+def redact_replay(replay, *, credential_root=None):
+    """Filter configured secret values out of a display replay (L2).
+
+    Retained output and control events keep their raw bytes in the
+    store — only the rendered page is filtered. Output decodes its
+    base64 page, redacts, re-encodes; each event redacts its serialized
+    JSON form, literal value plus its JSON-escaped and base64 encodings.
+    A credential store that cannot enumerate its values
+    fails closed rather than displaying unfiltered content. Each
+    filtered object reports its hit count under `redacted_secrets`.
+    """
+    secrets, unreadable = _configured_secrets(credential_root)
+    if unreadable:
+        raise CredentialUnavailable(
+            "%d configured credential(s) are unreadable; display cannot prove "
+            "redaction" % len(unreadable))
+    if not secrets:
+        return replay
+    control, output = replay["control"], replay["output"]
+    data, found = _redact(base64.b64decode(output["data"]), secrets)
+    if found:
+        output = dict(output, data=base64.b64encode(data).decode("ascii"),
+                      redacted_secrets=found)
+    events, event_hits = [], 0
+    for event in control["events"]:
+        # Plain JSON, not canonical_json: display filtering must never
+        # reject a legitimate event carrying a float or non-canonical value.
+        serialized = json.dumps(event, sort_keys=True).encode("utf-8")
+        redacted, found = _redact(serialized, secrets)
+        for secret in secrets:
+            needle = json.dumps(secret)[1:-1].encode("utf-8")
+            if needle != secret.encode("utf-8"):
+                hits = redacted.count(needle)
+                if hits:
+                    found += hits
+                    redacted = redacted.replace(needle, REDACTION_MARKER)
+        if found:
+            event_hits += found
+            event = json.loads(redacted)
+        events.append(event)
+    if event_hits:
+        control = dict(control, events=events, redacted_secrets=event_hits)
+    return {"control": control, "output": output}
 
 
 def _changed_files(manager, worktree, base, tree):

@@ -1008,6 +1008,60 @@ class AgentRunTests(ProviderTestCase):
         self.assertEqual(code, 6)
         valid_cli(response)
 
+    def test_attach_display_filters_configured_secrets(self):
+        secret = "sk-test-REDACTABLE9999999"
+        turn = json.loads(json.dumps(TEXT_TURN))
+        turn["response"]["output"][0]["content"][0]["text"] = (
+            "key=" + secret)
+        task_id = self.submit()
+        self.serve(turn)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        with unittest.mock.patch.dict(
+                os.environ, {"OPENAI_API_KEY": secret}), \
+                unittest.mock.patch(
+                "harness_runtime.credentials.config_directory",
+                return_value=Path(self.root)):
+            code, response = invoke(
+                ["--state-dir", str(self.runtime.directory), "attach",
+                 task_id, "--wait-seconds", "0"])
+        self.assertEqual(code, 0)
+        valid_cli(response)
+        replay = response["result"]["replay"]
+        shown = base64.b64decode(replay["output"]["data"])
+        self.assertNotIn(secret.encode(), shown)
+        self.assertIn(b"[redacted-secret]", shown)
+        self.assertEqual(replay["output"]["redacted_secrets"], 1)
+        # Raw retained bytes keep the evidence — only the display page
+        # is filtered.
+        raw = self.runtime.store.output_after(
+            task_id, {"stream": "fixture_output", "task_id": task_id,
+                      "offset": 0})
+        self.assertIn(secret.encode(), base64.b64decode(raw["data"]))
+
+    def test_attach_display_filters_secrets_inside_control_events(self):
+        from harness_runtime import credentials
+        from harness_runtime.verification import redact_replay
+        secret = "sk-live-EVENTSECRET000001"
+        credentials.add_key("openai", secret + "-k", store="file",
+                            root=self.root)
+        replay = {"control": {"events": [{
+            "event_id": "e1", "task_id": "task-x", "sequence": 1,
+            "type": "custom", "payload": {"note": "leaked " + secret + "-k"},
+            "recorded_at": "2026-05-01T00:00:00Z"}],
+            "cursor": {"stream": "task_control", "task_id": "task-x",
+                       "sequence": 1}, "has_more": False},
+            "output": {"encoding": "base64",
+                       "data": base64.b64encode(b"plain").decode(),
+                       "cursor": {"stream": "fixture_output",
+                                  "task_id": "task-x", "offset": 5},
+                       "has_more": False, "retained_bytes": 5,
+                       "observed_bytes": 5, "truncated": False}}
+        filtered = redact_replay(replay, credential_root=self.root)
+        self.assertNotIn(secret, json.dumps(filtered))
+        self.assertEqual(filtered["control"]["redacted_secrets"], 1)
+        self.assertNotIn("redacted_secrets", filtered["output"])
+
     def test_operation_budget_denies_past_the_limit(self):
         (self.root / "notes.txt").write_text("small")
         task_id = self.submit(tools=[READ_TOOL], policy={

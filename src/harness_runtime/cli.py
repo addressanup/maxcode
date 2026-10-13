@@ -384,17 +384,24 @@ def _arg_json(text, label):
         raise InvalidSnapshot("The %s JSON could not be parsed" % label) from exc
 
 
-def _replay(runtime, task_id, cursor=None, output_cursor=None):
+def _replay(runtime, task_id, cursor=None, output_cursor=None, *, display=True):
     if output_cursor is None:
         snapshot = runtime.store.get(task_id)
         output_cursor = {"stream": "fixture_output", "task_id": task_id, "offset": 0}
         if "terminal" in snapshot:
             output_cursor.update(stream="terminal_output", terminal_id=snapshot["terminal"]["terminal_id"])
-    return {
+    replay = {
         "control": runtime.store.events_after(task_id, cursor if cursor is not None else {
             "stream": "task_control", "task_id": task_id, "sequence": 0}),
         "output": runtime.store.output_after(task_id, output_cursor),
     }
+    # L2: a displayed page filters configured secret values; the raw
+    # retained bytes stay in the store under its filesystem control.
+    # The cursor-validation call is discarded — it skips the read.
+    if display:
+        from .verification import redact_replay
+        replay = redact_replay(replay)
+    return replay
 
 
 def dispatch(args):
@@ -595,7 +602,8 @@ def dispatch(args):
         task_id = args.task_id
     # Validate replay cursors before starting a queued task or entering a wait.
     if command == "attach":
-        _replay(runtime, task_id, args.cursor, args.output_cursor)
+        _replay(runtime, task_id, args.cursor, args.output_cursor,
+                display=False)
     if command == "cancel":
         runtime.status(task_id)
         receipt = runtime.store.cancel(task_id, idempotency_key=args.idempotency_key)

@@ -93,6 +93,14 @@ candidate — all under a task-version compare-and-set.
   credential that cannot be read refuses the export: unfiltered output
   is worse than no export. Whole-file matching covers secrets that
   were split across streaming output chunks.
+- The same filter applies to `harness attach` display: the rendered
+  replay decodes its output page, filters, and re-encodes; each
+  control event filters its serialized JSON form (literal, JSON-escaped
+  and base64 encodings). Filtered objects report a hit count under
+  `redacted_secrets`; the store keeps raw bytes — display is a
+  filtered view, never a rewrite. A credential store that cannot
+  enumerate its values fails the attach closed rather than showing
+  unfiltered content.
 
 ## Verified
 
@@ -127,6 +135,11 @@ candidate — all under a task-version compare-and-set.
   classifies `introduced`; failing on both is `pre_existing` and still
   blocks completion; an erroring check or unrunnable baseline records
   `unknown`.
+- `attach` on a run whose retained output contains a configured secret
+  displays `[redacted-secret]` and reports `redacted_secrets: 1` on the
+  output object while the store keeps the raw bytes; a secret embedded
+  in a control-event payload filters the same way under the control
+  object's count.
 
 ## Honest limits
 

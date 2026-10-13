@@ -1555,6 +1555,10 @@
             },
             "has_more": {
               "type": "boolean"
+            },
+            "redacted_secrets": {
+              "type": "integer",
+              "minimum": 1
             }
           },
           "required": [
@@ -1594,6 +1598,10 @@
                 },
                 "truncated": {
                   "type": "boolean"
+                },
+                "redacted_secrets": {
+                  "type": "integer",
+                  "minimum": 1
                 }
               },
               "required": [
@@ -1635,6 +1643,10 @@
                 },
                 "truncated": {
                   "type": "boolean"
+                },
+                "redacted_secrets": {
+                  "type": "integer",
+                  "minimum": 1
                 },
                 "gaps": {
                   "type": "array",
