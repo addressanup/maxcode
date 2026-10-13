@@ -17,6 +17,11 @@ from . import agent_gate, session_inference
 # from holding a run slot forever; the bound is generous and recorded here.
 PAUSE_SECONDS = 30.0
 PAUSE_RETRIES = 4
+# An approval wait is a real wait: the run stays running and polls the
+# recorded decisions. The bound keeps a forgotten approval from holding a
+# run slot forever; the parked proposals survive for a future resume path.
+APPROVAL_WAIT = 900.0
+APPROVAL_POLL = 0.25
 
 
 def _mirror_output(store, session_store, task_id, session_id, owner, generation, mirrored):
@@ -45,9 +50,21 @@ def _wait(seconds, cancelled):
         time.sleep(min(0.1, deadline - time.monotonic()))
 
 
+def _await_decisions(store, task_id, wanted, seconds, cancelled, poll=APPROVAL_POLL):
+    """Poll recorded approval decisions until any wanted one lands."""
+    deadline = time.monotonic() + seconds
+    while not cancelled() and time.monotonic() < deadline:
+        decisions = store.approval_decisions(task_id)
+        if any(approval_id in decisions for approval_id in wanted):
+            return decisions
+        time.sleep(min(poll, max(0.0, deadline - time.monotonic())))
+    return None
+
+
 def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
               credential_root=None, pause_seconds=PAUSE_SECONDS,
-              pause_retries=PAUSE_RETRIES):
+              pause_retries=PAUSE_RETRIES, approval_wait=APPROVAL_WAIT,
+              approval_poll=APPROVAL_POLL):
     """Drive a claimed agent task's session until a store verdict settles it.
 
     Returns the settled snapshot. Every exit path goes through a store
@@ -104,16 +121,27 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
                                           outcome["reason_code"],
                                           expected_generation=generation)
         if name == "awaiting_dispatch":
-            gated = agent_gate.gate_and_dispatch(
-                session_store, session_id, run_id=record["run_id"])
-            if gated["stopped"]:
-                return store.finish_inference(task_id, owner, "failed",
-                                              gated["stopped"],
-                                              expected_generation=generation)
-            if gated["pending_approval"]:
-                return store.finish_inference(task_id, owner, "finished",
-                                              "awaiting_approval",
-                                              expected_generation=generation)
+            deadline = time.monotonic() + approval_wait
+            while True:
+                gated = agent_gate.gate_and_dispatch(
+                    session_store, session_id, run_id=record["run_id"],
+                    decisions=store.approval_decisions(task_id))
+                if gated["stopped"]:
+                    return store.finish_inference(task_id, owner, "failed",
+                                                  gated["stopped"],
+                                                  expected_generation=generation)
+                if not gated["pending_approval"]:
+                    break
+                wanted = ["approval-" + op_id for op_id in gated["pending_approval"]]
+                decisions = _await_decisions(
+                    store, task_id, wanted, max(0.0, deadline - time.monotonic()),
+                    cancelled, poll=approval_poll)
+                if decisions is None:
+                    if cancelled():
+                        break  # the top-of-loop check settles it cancelled
+                    return store.finish_inference(
+                        task_id, owner, "finished", "awaiting_approval",
+                        expected_generation=generation)
             continue
         return store.finish_inference(task_id, owner, "finished",
                                       outcome.get("reason_code") or "inference_completed",

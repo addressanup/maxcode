@@ -45,8 +45,16 @@ fixture broker.
     `proposed → failed` with a denial observation (`outcome: denied`)
     that returns to the model as a normal tool result.
   - `requires_approval` parks the op at `awaiting_approval` with an
-    approval record; the run ends `awaiting_approval` (no approve path
-    yet — it ends honestly rather than waiting).
+    approval record; the run stays `running` and polls recorded
+    `approval.decision` events for up to `approval_wait` seconds
+    (900 s default, injectable), then ends `awaiting_approval` — the
+    parked proposal survives for a future resume path.
+  - `harness approve|deny TASK [--approval ID] [--reason …]` records the
+    decision as a durable `approval.decision` task event — the session
+    stays single-writer. Granted proposals authorize and dispatch;
+    denied ones fail as recorded denials (`approval denied[: reason]`)
+    the model observes. Decisions are single-shot: a second decision on
+    the same approval is a `Conflict` (no silent revocation yet).
   - `read_file` is the only executor: it reads UTF-8 inside the declared
     `read_root` (≤ 64 KiB); escapes, missing files, oversized files and
     non-UTF-8 are recorded outcomes. The op walks the full legal chain
@@ -59,18 +67,18 @@ fixture broker.
     `failed` `repeated_failing_proposal` — before the step limit.
     Denials count as `denied`, never as failures.
 - Cancellation is the durable store decision polled before every billed
-  call and during pause sleeps — a `stopping` run settles `cancelled`
-  even mid-pause.
+  call, during pause sleeps and during approval waits — a `stopping`
+  run settles `cancelled` even mid-wait.
 - CLI: `harness run --fixture agent --model … --credential … --task …`
   with `--task-file`, `--instructions`, `--tools`, `--policy` (files or
-  `-` for stdin) and `--max-steps`. `doctor` reports `model_calls` and
-  `agent_runs`.
+  `-` for stdin) and `--max-steps`; `harness approve|deny` decides
+  parked approvals. `doctor` reports `model_calls` and `agent_runs`.
 - Schema: `execution_profile` gains `session_inference`, `config` gains
   the agent shape; responses stay `kind: diagnostic`.
 
 ## Verified
 
-- 15 tests (`tests/test_agent_run.py`): config validation; submit binds
+- 20 tests (`tests/test_agent_run.py`): config validation; submit binds
   `session_inference` with no session row; a text turn ends
   `inference_completed` with the committed message, invocation ref and
   mirrored output and **no** diagnostic checkpoint rows; `read_file`
@@ -78,21 +86,26 @@ fixture broker.
   model receives as `function_call_output`); paths outside the root,
   undeclared/unexecutable tools and a missing `read_root` deny; an
   approval policy parks `awaiting_approval` with its approval record;
-  eight identical read failures stop `repeated_failing_proposal` before
-  the step limit with the notice riding the fifth result;
-  `usage_limit` pauses then fails with state_version untouched; durable
-  cancel during a 30 s pause settles `cancelled`; `session_projection`
-  refuses; CLI submit + schema-valid response + supervised completion;
-  CLI rejection of missing fields.
+  a granted approval authorizes, dispatches and completes; a denied
+  approval returns as an observation; the wait times out honestly at
+  `awaiting_approval`; decisions are validated, idempotent and
+  single-shot; eight identical read failures stop
+  `repeated_failing_proposal` before the step limit with the notice
+  riding the fifth result; `usage_limit` pauses then fails with
+  state_version untouched; durable cancel during a 30 s pause settles
+  `cancelled`; `session_projection` refuses; CLI approve/deny record
+  schema-valid decisions; CLI submit + schema-valid response +
+  supervised completion; CLI rejection of missing fields.
 
 ## Honest limits
 
 - An interrupted agent run cannot be relaunched (one run per task); its
   session is committed and resumable by a future resume path, but none
-  exists yet.
-- `awaiting_approval` ends the run; there is no `harness approve` path
-  to authorize a parked proposal or resume the run — revocation and
-  expiry records are also still ahead (A2).
+  exists yet. A timed-out approval leaves the op parked with its
+  recorded decision usable only by that future resume path.
+- Approval decisions are single-shot; there is no revoke-with-cleanup
+  record — a grant that already dispatched cannot be un-run, and expiry
+  records are still ahead (A2).
 - Budgets are only the step limit and read cap; no token or effect
   budget record exists yet (`budget_ref` stays a `none` placeholder).
 - `read_file` is the only executor — no writes, commands, processes or

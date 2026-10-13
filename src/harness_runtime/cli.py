@@ -103,6 +103,15 @@ def parser():
     cancel.add_argument("task_id")
     cancel.add_argument("--idempotency-key", required=True)
     cancel.add_argument("--wait-seconds", type=int, default=0)
+    for name, summary in (("approve", "Grant a pending tool approval for an agent run"),
+                          ("deny", "Deny a pending tool approval; the model sees the reason")):
+        command_parser = sub.add_parser(
+            name, help=summary, epilog="Example: harness %s TASK_ID --idempotency-key dec-1" % name)
+        command_parser.add_argument("task_id")
+        command_parser.add_argument("--approval",
+                                    help="approval-… id; required when several are pending")
+        command_parser.add_argument("--reason", help="Note the model observes with the decision")
+        command_parser.add_argument("--idempotency-key", required=True)
     terminal_input = sub.add_parser("input", help="Queue explicit bounded user bytes for a diagnostic terminal",
                                     epilog="Read run, terminal and owner generation from status; input never reads stdin.")
     terminal_input.add_argument("task_id")
@@ -445,6 +454,11 @@ def dispatch(args):
     if command == "cancel":
         runtime.status(task_id)
         receipt = runtime.store.cancel(task_id, idempotency_key=args.idempotency_key)
+    if command in ("approve", "deny"):
+        runtime.status(task_id)
+        receipt = runtime.store.decide_approval(
+            task_id, args.approval, "granted" if command == "approve" else "denied",
+            reason=args.reason, idempotency_key=args.idempotency_key)
     if command == "input":
         # The store resolves identical retries before checking changed state.
         # Observer reconciliation first records an owner loss conservatively.

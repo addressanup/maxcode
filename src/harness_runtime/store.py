@@ -274,7 +274,8 @@ class TaskStore:
             snapshot["sandbox"] = json.loads(row["sandbox"])
         return snapshot
 
-    def _event(self, db, task_id, kind, resource_id=None, *, terminal_id=None, input_id=None):
+    def _event(self, db, task_id, kind, resource_id=None, *, terminal_id=None, input_id=None,
+               extra=None):
         row = self._row(db, task_id)
         sequence = row["sequence"] + 1
         timestamp = _now()
@@ -291,6 +292,8 @@ class TaskStore:
             event["payload"]["terminal_id"] = terminal_id
         if input_id is not None:
             event["payload"]["input_id"] = input_id
+        if extra:
+            event["payload"].update(extra)
         if row["session_id"] is not None:
             event["payload"]["session"] = {"session_id": row["session_id"], "state_version": row["version"]}
         db.execute("INSERT INTO runtime_events VALUES (?, ?, ?)",
@@ -868,6 +871,67 @@ class TaskStore:
             if total > cap and row["output_total"] <= cap:
                 db.execute("UPDATE runtime_tasks SET version = version + 1 WHERE task_id = ?", (task_id,))
                 self._event(db, task_id, "output.truncated")
+
+    def decide_approval(self, task_id, approval_id, decision, *, reason=None, idempotency_key):
+        """Record one approval decision as durable task evidence.
+
+        The session stays single-writer: the waiting run reads these events
+        and commits the matching operation transition itself.
+        """
+        if decision not in ("granted", "denied"):
+            raise InvalidSnapshot("Approval decisions are granted or denied")
+        if approval_id is not None and (type(approval_id) is not str
+                                        or not approval_id.startswith("approval-")):
+            raise InvalidSnapshot("Approvals are named approval-…")
+        if reason is not None and (type(reason) is not str or not 1 <= len(reason) <= 2048):
+            raise InvalidSnapshot("Denial reasons are 1–2048 characters")
+        request = {"operation": "decide_approval", "task_id": task_id,
+                   "approval_id": approval_id, "decision": decision, "reason": reason}
+        with self.database._transaction(write=True) as db:
+            digest, receipt = self._request(db, idempotency_key, request)
+            if receipt is not None:
+                return receipt
+            row = self._row(db, task_id)
+            if json.loads(row["config"]).get("fixture") != "agent" or row["session_id"] is None:
+                raise Conflict("Only a bound agent session carries approvals")
+            session = self.database.get(row["session_id"])
+            waiting = {op["approval_ref"]: op for op in session["metadata"]["operations"]
+                       if op["state"] == "awaiting_approval"}
+            if approval_id is None:
+                if not waiting:
+                    raise NotFound("No pending approvals")
+                if len(waiting) != 1:
+                    raise Conflict("Name --approval; %d approvals are pending" % len(waiting))
+                approval_id = next(iter(waiting))
+            if approval_id in self._approval_decisions(db, task_id):
+                raise Conflict("Approval %s was already decided" % approval_id)
+            if approval_id not in waiting:
+                raise NotFound("No pending approval %s" % approval_id)
+            operation = waiting[approval_id]
+            self._event(db, task_id, "approval.decision",
+                        extra={"approval": {"id": approval_id, "decision": decision,
+                                            "reason": reason,
+                                            "operation_id": operation["operation_id"]}})
+            snapshot = self._snapshot(self._row(db, task_id))
+            return self._receipt(db, idempotency_key, digest, snapshot)
+
+    def approval_decisions(self, task_id):
+        """approval_id → {decision, reason} from recorded approval.decision events."""
+        with self.database._transaction() as db:
+            return self._approval_decisions(db, task_id)
+
+    @staticmethod
+    def _approval_decisions(db, task_id):
+        decisions = {}
+        for (body,) in db.execute(
+                "SELECT body FROM runtime_events WHERE task_id = ? ORDER BY sequence",
+                (task_id,)):
+            event = json.loads(body)
+            approval = event["payload"].get("approval")
+            if event["type"] == "approval.decision" and type(approval) is dict:
+                decisions[approval["id"]] = {"decision": approval["decision"],
+                                             "reason": approval.get("reason")}
+        return decisions
 
     def cancel(self, task_id, *, idempotency_key):
         with self.database._transaction(write=True) as db:

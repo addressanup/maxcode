@@ -320,8 +320,8 @@ def record_denial(store, session_id, operation_id, *, call_id, reason,
     operation = operations.get(operation_id)
     if operation is None:
         raise NotFound("Unknown operation %s" % operation_id)
-    if operation["state"] != "proposed":
-        raise Conflict("Only a proposed operation can be denied")
+    if operation["state"] not in ("proposed", "awaiting_approval"):
+        raise Conflict("Only an undecided operation can be denied")
     blocks = ([{"type": "text", "text": notice}] if notice else []) + [
         {"type": "text", "text": reason}]
     blob = _artifact("artifact-denial-%s" % operation_id, TOOL_MEDIA,

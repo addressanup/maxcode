@@ -13,7 +13,7 @@ from harness_runtime.agent_run import run_agent
 from harness_runtime.control import Runtime
 from harness_runtime.store import agent_config
 from harness_runtime.supervisor import supervise
-from harness_state import Conflict, InvalidSnapshot
+from harness_state import Conflict, InvalidSnapshot, NotFound
 
 from test_providers import ProviderTestCase, StubProvider, invoke, sse, valid_cli
 
@@ -93,9 +93,9 @@ class AgentRunTests(ProviderTestCase):
         super().setUp()
         self.runtime = Runtime(self.root / "state")
 
-    def submit(self, **overrides):
+    def submit(self, key="submit-1", **overrides):
         config = agent_request(self.openai_key, **overrides)
-        receipt = self.runtime.store.submit(config, idempotency_key="submit-1")
+        receipt = self.runtime.store.submit(config, idempotency_key=key)
         return receipt["snapshot"]["task_id"]
 
     def serve(self, event):
@@ -220,13 +220,22 @@ class AgentRunTests(ProviderTestCase):
         self.assertEqual(result["outcome"], "denied")
         self.assertIn("read_root", result["blocks"][-1]["text"])
 
-    def test_approval_policy_parks_the_proposal(self):
-        task_id = self.submit(tools=[READ_TOOL],
-                              policy={"read_root": str(self.root),
-                                      "requires_approval": ["read_file"]})
+    def approval_config(self):
+        return {"tools": [READ_TOOL],
+                "policy": {"read_root": str(self.root),
+                           "requires_approval": ["read_file"]}}
+
+    def claim_run(self, task_id, **kwargs):
+        record = self.runtime.store.claim(task_id, "owner-test", os.getpid())
+        self.assertIsNotNone(record)
+        return run_agent(self.runtime, record, "owner-test",
+                         record["owner_generation"], lambda: False,
+                         base_url=self.base, credential_root=self.root, **kwargs)
+
+    def test_approval_wait_times_out_honestly(self):
+        task_id = self.submit(**self.approval_config())
         self.serve(READ_TURN)
-        supervise(self.runtime, task_id, base_url=self.base,
-                  credential_root=self.root)
+        self.claim_run(task_id, approval_wait=0.2, approval_poll=0.05)
         snapshot = self.runtime.store.get(task_id)
         self.assertEqual((snapshot["run_state"], snapshot["reason_code"]),
                          ("finished", "awaiting_approval"))
@@ -236,6 +245,130 @@ class AgentRunTests(ProviderTestCase):
         self.assertEqual(operation["approval_ref"], "approval-" + operation["operation_id"])
         self.assertEqual(session["metadata"]["approval_refs"],
                          [{"id": operation["approval_ref"], "version": 1}])
+
+    def test_granted_approval_dispatches_and_completes(self):
+        (self.root / "notes.txt").write_text("approved content")
+        task_id = self.submit(**self.approval_config())
+        self.serve_turns(read_turn("notes.txt"), TEXT_TURN)
+        record = self.runtime.store.claim(task_id, "owner-test", os.getpid())
+        thread = threading.Thread(target=lambda: (
+            time.sleep(0.3),
+            self.runtime.store.decide_approval(
+                task_id, None, "granted", idempotency_key="grant-1")), daemon=True)
+        thread.start()
+        run_agent(self.runtime, record, "owner-test", record["owner_generation"],
+                  lambda: False, base_url=self.base, credential_root=self.root,
+                  approval_wait=5, approval_poll=0.05)
+        thread.join()
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual((snapshot["run_state"], snapshot["reason_code"]),
+                         ("finished", "inference_completed"))
+        operation, = self.session(task_id)["metadata"]["operations"]
+        self.assertEqual(operation["state"], "succeeded")
+        result = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operation["result_ref"]))
+        self.assertEqual(result["blocks"][0]["text"], "approved content")
+        decisions = self.runtime.store.approval_decisions(task_id)
+        self.assertEqual(decisions[operation["approval_ref"]]["decision"], "granted")
+
+    def test_denied_approval_returns_as_observation(self):
+        task_id = self.submit(**self.approval_config())
+        self.serve_turns(read_turn("notes.txt"), TEXT_TURN)
+        record = self.runtime.store.claim(task_id, "owner-test", os.getpid())
+        thread = threading.Thread(target=lambda: (
+            time.sleep(0.3),
+            self.runtime.store.decide_approval(
+                task_id, None, "denied", reason="not today",
+                idempotency_key="deny-1")), daemon=True)
+        thread.start()
+        run_agent(self.runtime, record, "owner-test", record["owner_generation"],
+                  lambda: False, base_url=self.base, credential_root=self.root,
+                  approval_wait=5, approval_poll=0.05)
+        thread.join()
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual((snapshot["run_state"], snapshot["reason_code"]),
+                         ("finished", "inference_completed"))
+        session = self.session(task_id)
+        operation, = session["metadata"]["operations"]
+        self.assertEqual(operation["state"], "failed")
+        result = json.loads(self.runtime.store.database.get_artifact(
+            session["session_id"], operation["result_ref"]))
+        self.assertEqual(result["outcome"], "denied")
+        self.assertIn("not today", result["blocks"][-1]["text"])
+        # The denial is a normal observation the next request carries.
+        self.assertEqual(len(session["metadata"]["invocation_refs"]), 2)
+
+    def test_approval_decisions_are_validated_and_single_shot(self):
+        task_id = self.submit(**self.approval_config())
+        self.serve(READ_TURN)
+        self.claim_run(task_id, approval_wait=0.2, approval_poll=0.05)
+        self.assertEqual(self.runtime.store.get(task_id)["reason_code"],
+                         "awaiting_approval")
+        session = self.session(task_id)
+        approval_id = session["metadata"]["operations"][0]["approval_ref"]
+        with self.assertRaises(NotFound):
+            self.runtime.store.decide_approval(task_id, "approval-missing", "granted",
+                                               idempotency_key="bad-1")
+        receipt = self.runtime.store.decide_approval(
+            task_id, approval_id, "denied", reason="no", idempotency_key="d-1")
+        self.assertEqual(receipt["snapshot"]["task_id"], task_id)
+        again = self.runtime.store.decide_approval(
+            task_id, approval_id, "denied", reason="no", idempotency_key="d-1")
+        self.assertEqual(again, receipt)  # identical replay
+        for decision, key in (("granted", "d-2"), ("denied", "d-3")):
+            with self.assertRaises(Conflict, msg=decision):
+                self.runtime.store.decide_approval(
+                    task_id, approval_id, decision, idempotency_key=key)
+        # Events carry the recorded decision evidence.
+        events = self.runtime.store.events_after(
+            task_id, {"stream": "task_control", "task_id": task_id, "sequence": 0})
+        decision_events = [e for e in events["events"] if e["type"] == "approval.decision"]
+        self.assertEqual(len(decision_events), 1)
+        self.assertEqual(decision_events[0]["payload"]["approval"]["decision"], "denied")
+
+    def test_approval_decision_needs_a_pending_approval(self):
+        task_id = self.submit()  # no tools, nothing pending
+        self.serve(TEXT_TURN)
+        self.claim_run(task_id)
+        for approval_id in (None, "approval-anything"):
+            with self.assertRaises(NotFound, msg=str(approval_id)):
+                self.runtime.store.decide_approval(
+                    task_id, approval_id, "granted", idempotency_key="none-1")
+        counter = self.runtime.store.submit(
+            {"fixture": "counter", "steps": 1, "interval_ms": 1,
+             "output_limit": 1024}, idempotency_key="counter-1")
+        with self.assertRaises(Conflict):
+            self.runtime.store.decide_approval(
+                counter["snapshot"]["task_id"], None, "granted",
+                idempotency_key="none-2")
+
+    def test_cli_approve_and_deny_record_decisions(self):
+        task_id = self.submit(**self.approval_config())
+        self.serve(READ_TURN)
+        self.claim_run(task_id, approval_wait=0.2, approval_poll=0.05)
+        code, response = invoke(
+            ["--state-dir", str(self.runtime.directory), "approve", task_id,
+             "--idempotency-key", "cli-approve-1"])
+        self.assertEqual(code, 0)
+        valid_cli(response)
+        decisions = self.runtime.store.approval_decisions(task_id)
+        self.assertEqual(len(decisions), 1)
+        self.assertEqual(list(decisions.values())[0]["decision"], "granted")
+        task_two = self.submit("submit-2", **self.approval_config())
+        self.serve(READ_TURN)
+        self.claim_run(task_two, approval_wait=0.2, approval_poll=0.05)
+        code, response = invoke(
+            ["--state-dir", str(self.runtime.directory), "deny", task_two,
+             "--reason", "not allowed", "--idempotency-key", "cli-deny-1"])
+        self.assertEqual(code, 0)
+        valid_cli(response)
+        decisions = self.runtime.store.approval_decisions(task_two)
+        self.assertEqual(list(decisions.values())[0],
+                         {"decision": "denied", "reason": "not allowed"})
+        code, response = invoke(
+            ["--state-dir", str(self.runtime.directory), "approve", task_two,
+             "--idempotency-key", "cli-approve-2"])
+        self.assertEqual(code, 11)  # already decided
 
     def test_repeated_failures_stop_before_the_step_limit(self):
         task_id = self.submit(tools=[READ_TOOL], max_steps=16,

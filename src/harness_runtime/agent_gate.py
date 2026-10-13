@@ -132,17 +132,35 @@ def _await_approval(store, snapshot, operation):
     return receipt.snapshot
 
 
-def _resolve(store, snapshot, operation, declared, requires_approval, policy):
+def _authorize(store, snapshot, operation):
+    """Record a granted approval: awaiting_approval → authorized."""
+    document = dict(snapshot)
+    document["state_version"] = snapshot["state_version"] + 1
+    metadata = dict(snapshot["metadata"])
+    metadata["operations"] = [
+        dict(op, state="authorized")
+        if op["operation_id"] == operation["operation_id"] else op
+        for op in snapshot["metadata"]["operations"]]
+    document["metadata"] = metadata
+    receipt = store.commit(document, expected_version=snapshot["state_version"],
+                           expected_epoch=snapshot["model_epoch"],
+                           idempotency_key="grant-%s" % operation["operation_id"])
+    return receipt.snapshot
+
+
+def _resolve(store, snapshot, operation, declared, requires_approval, policy,
+             *, approved=False):
     """Decide one proposal before any commit.
 
     Returns ("awaiting",), ("denied", reason), or ("dispatched", succeeded,
     text) — the read happens here so the repetition decision sees the true
-    outcome before the result is recorded.
+    outcome before the result is recorded. `approved` skips the approval
+    check: a granted decision was already the policy check.
     """
     name = operation["tool_name"]
     if name not in declared:
         return "denied", "undeclared tool"
-    if name in requires_approval:
+    if not approved and name in requires_approval:
         return "awaiting",
     if name not in EXECUTABLE:
         return "denied", "no executor for this tool"
@@ -154,27 +172,48 @@ def _resolve(store, snapshot, operation, declared, requires_approval, policy):
     return "dispatched", True, text
 
 
-def gate_and_dispatch(store, session_id, *, run_id, notice_after=NOTICE_AFTER,
+def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
+                      notice_after=NOTICE_AFTER,
                       stop_after_failures=STOP_AFTER_FAILURES):
     """Decide every proposed operation and execute the authorized ones.
 
-    Returns {"executed": [ids], "pending_approval": [...], "stopped": reason|None}.
+    `decisions` maps approval_id → {"decision", "reason"} from recorded
+    approval.decision events; granted proposals authorize and dispatch,
+    denied ones fail as recorded denials. Returns {"executed": [ids],
+    "pending_approval": [ids], "stopped": reason|None}.
     """
     snapshot = store.get(session_id)
-    pending = [op for op in snapshot["metadata"]["operations"]
-               if op["state"] == "proposed"]
-    if not pending:
-        return {"executed": [], "pending_approval": [], "stopped": None}
+    decided = decisions or {}
+    queue = [(op, None) for op in snapshot["metadata"]["operations"]
+             if op["state"] == "proposed"]
+    queue += [(op, decided[op["approval_ref"]])
+              for op in snapshot["metadata"]["operations"]
+              if op["state"] == "awaiting_approval" and op["approval_ref"] in decided]
+    if not queue:
+        return {"executed": [],
+                "pending_approval": [op["operation_id"]
+                                     for op in snapshot["metadata"]["operations"]
+                                     if op["state"] == "awaiting_approval"],
+                "stopped": None}
     policy = _descriptor(store, snapshot, "policy_ref") or {}
     declared = _descriptor(store, snapshot, "tool_registry_ref") or []
     declared_names = {tool["name"] for tool in declared}
     requires_approval = set(policy.get("requires_approval") or ())
     history = _history(store, snapshot)
     executed, stopped = [], None
-    for operation in pending:
+    for operation, source in queue:
         call_id = _call_id(store, snapshot, operation["operation_id"])
-        decision_kind, *detail = _resolve(store, snapshot, operation,
-                                          declared_names, requires_approval, policy)
+        if source is None:
+            resolved = _resolve(store, snapshot, operation, declared_names,
+                                requires_approval, policy)
+        elif source["decision"] == "denied":
+            reason = source.get("reason")
+            resolved = ("denied", "approval denied" + (": " + reason if reason else ""))
+        else:
+            snapshot = _authorize(store, snapshot, operation)
+            resolved = _resolve(store, snapshot, operation, declared_names,
+                                requires_approval, policy, approved=True)
+        decision_kind, *detail = resolved
         if decision_kind == "denied":
             outcome = "denied"
         elif decision_kind == "awaiting":
