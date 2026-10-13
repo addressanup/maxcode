@@ -9,6 +9,7 @@
     },
     "command": {
       "enum": [
+        "init",
         "auth",
         "run",
         "tasks",
@@ -2224,6 +2225,64 @@
           "properties": {
             "infer": {
               "$ref": "#/$defs/inferResult"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "init"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "init": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "state",
+                "config",
+                "guidance_adopted",
+                "guidance_total",
+                "written"
+              ],
+              "properties": {
+                "state": {
+                  "enum": [
+                    "created",
+                    "existing"
+                  ]
+                },
+                "config": {
+                  "type": "string"
+                },
+                "guidance_adopted": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "path",
+                      "sha256"
+                    ],
+                    "properties": {
+                      "path": {
+                        "type": "string"
+                      },
+                      "sha256": {
+                        "type": "string",
+                        "pattern": "^[0-9a-f]{64}$"
+                      }
+                    }
+                  }
+                },
+                "guidance_total": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "written": {
+                  "type": "boolean"
+                }
+              }
             }
           }
         },

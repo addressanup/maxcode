@@ -57,6 +57,13 @@ def parser():
     root.add_argument("--state-dir", default=str(Path(os.environ.get("XDG_STATE_HOME", "~/.local/state")) / "maxcode"),
                       help="Private runtime directory (default: XDG_STATE_HOME/maxcode)")
     sub = root.add_subparsers(dest="command", required=True, parser_class=Parser)
+    init = sub.add_parser("init", help="Configure a project without replacing existing files",
+                          epilog="Example: harness init --guidance AGENTS.md")
+    init.add_argument("directory", nargs="?",
+                      help="Project root (default: current directory)")
+    init.add_argument("--guidance", action="append", default=[],
+                      metavar="PATH",
+                      help="Adopt a guidance file with digest-bound provenance (repeatable)")
     run = sub.add_parser("run", help="Submit a diagnostic process or a session-driven agent run",
                          epilog="Example: harness run --fixture counter --steps 50 --idempotency-key demo-2")
     run.add_argument("--fixture", choices=["counter", "terminal", "agent", "claude"], required=True)
@@ -382,6 +389,10 @@ def dispatch(args):
     if not 0 <= seconds <= 120:
         raise InvalidSnapshot("Wait seconds must be from 0 to 120")
     command = args.command
+    if command == "init":
+        from .project_init import init as init_project
+        return None, {"init": init_project(args.directory or os.getcwd(),
+                                           guidance=args.guidance)}, 0
     if command == "service" and args.service_command == "preflight":
         return None, {"service_preflight": service_preflight()}, 0
     if command == "sandbox":
