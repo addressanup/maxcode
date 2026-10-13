@@ -104,7 +104,8 @@ def parser():
     cancel.add_argument("--idempotency-key", required=True)
     cancel.add_argument("--wait-seconds", type=int, default=0)
     for name, summary in (("approve", "Grant a pending tool approval for an agent run"),
-                          ("deny", "Deny a pending tool approval; the model sees the reason")):
+                          ("deny", "Deny a pending tool approval; the model sees the reason"),
+                          ("revoke", "Revoke an unconsumed grant before it dispatches")):
         command_parser = sub.add_parser(
             name, help=summary, epilog="Example: harness %s TASK_ID --idempotency-key dec-1" % name)
         command_parser.add_argument("task_id")
@@ -454,10 +455,11 @@ def dispatch(args):
     if command == "cancel":
         runtime.status(task_id)
         receipt = runtime.store.cancel(task_id, idempotency_key=args.idempotency_key)
-    if command in ("approve", "deny"):
+    if command in ("approve", "deny", "revoke"):
         runtime.status(task_id)
+        decision = {"approve": "granted", "deny": "denied", "revoke": "revoked"}[command]
         receipt = runtime.store.decide_approval(
-            task_id, args.approval, "granted" if command == "approve" else "denied",
+            task_id, args.approval, decision,
             reason=args.reason, idempotency_key=args.idempotency_key)
     if command == "input":
         # The store resolves identical retries before checking changed state.

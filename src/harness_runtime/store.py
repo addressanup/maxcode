@@ -878,8 +878,8 @@ class TaskStore:
         The session stays single-writer: the waiting run reads these events
         and commits the matching operation transition itself.
         """
-        if decision not in ("granted", "denied"):
-            raise InvalidSnapshot("Approval decisions are granted or denied")
+        if decision not in ("granted", "denied", "revoked"):
+            raise InvalidSnapshot("Approval decisions are granted, denied or revoked")
         if approval_id is not None and (type(approval_id) is not str
                                         or not approval_id.startswith("approval-")):
             raise InvalidSnapshot("Approvals are named approval-…")
@@ -903,10 +903,17 @@ class TaskStore:
                 if len(waiting) != 1:
                     raise Conflict("Name --approval; %d approvals are pending" % len(waiting))
                 approval_id = next(iter(waiting))
-            if approval_id in self._approval_decisions(db, task_id):
-                raise Conflict("Approval %s was already decided" % approval_id)
-            if approval_id not in waiting:
-                raise NotFound("No pending approval %s" % approval_id)
+            current = self._approval_decisions(db, task_id).get(approval_id)
+            if decision == "revoked":
+                if current is None or current["decision"] != "granted":
+                    raise Conflict("Only a granted approval can be revoked")
+                if approval_id not in waiting:
+                    raise Conflict("The granted approval was already consumed")
+            else:
+                if current is not None:
+                    raise Conflict("Approval %s was already decided" % approval_id)
+                if approval_id not in waiting:
+                    raise NotFound("No pending approval %s" % approval_id)
             operation = waiting[approval_id]
             self._event(db, task_id, "approval.decision",
                         extra={"approval": {"id": approval_id, "decision": decision,

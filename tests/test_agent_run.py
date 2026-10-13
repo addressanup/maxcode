@@ -370,6 +370,60 @@ class AgentRunTests(ProviderTestCase):
              "--idempotency-key", "cli-approve-2"])
         self.assertEqual(code, 11)  # already decided
 
+    def test_revoked_grant_is_denied_at_the_gate(self):
+        from harness_runtime import agent_gate
+        task_id = self.submit(**self.approval_config())
+        self.serve(READ_TURN)
+        self.claim_run(task_id, approval_wait=0.2, approval_poll=0.05)
+        self.assertEqual(self.runtime.store.get(task_id)["reason_code"],
+                         "awaiting_approval")
+        session = self.session(task_id)
+        approval_id = session["metadata"]["operations"][0]["approval_ref"]
+        self.runtime.store.decide_approval(task_id, approval_id, "granted",
+                                         idempotency_key="g-1")
+        self.runtime.store.decide_approval(task_id, approval_id, "revoked",
+                                           reason="changed my mind", idempotency_key="r-1")
+        gated = agent_gate.gate_and_dispatch(
+            self.runtime.store.database, session["session_id"],
+            run_id=self.runtime.store.get(task_id)["run_id"],
+            decisions=lambda: self.runtime.store.approval_decisions(task_id))
+        self.assertEqual(gated["pending_approval"], [])
+        operation, = self.session(task_id)["metadata"]["operations"]
+        self.assertEqual(operation["state"], "failed")
+        result = json.loads(self.runtime.store.database.get_artifact(
+            session["session_id"], operation["result_ref"]))
+        self.assertEqual(result["outcome"], "denied")
+        self.assertIn("revoked", result["blocks"][-1]["text"])
+        # Decided approvals stay decided: no third event, no re-grant.
+        for decision in ("granted", "denied", "revoked"):
+            with self.assertRaises(Conflict, msg=decision):
+                self.runtime.store.decide_approval(
+                    task_id, approval_id, decision, idempotency_key="x-" + decision)
+
+    def test_consumed_grants_cannot_be_revoked(self):
+        (self.root / "notes.txt").write_text("approved content")
+        task_id = self.submit(**self.approval_config())
+        self.serve_turns(read_turn("notes.txt"), TEXT_TURN)
+        record = self.runtime.store.claim(task_id, "owner-test", os.getpid())
+        thread = threading.Thread(target=lambda: (
+            time.sleep(0.3),
+            self.runtime.store.decide_approval(
+                task_id, None, "granted", idempotency_key="g-2")), daemon=True)
+        thread.start()
+        run_agent(self.runtime, record, "owner-test", record["owner_generation"],
+                  lambda: False, base_url=self.base, credential_root=self.root,
+                  approval_wait=5, approval_poll=0.05)
+        thread.join()
+        self.assertEqual(self.runtime.store.get(task_id)["reason_code"],
+                         "inference_completed")
+        approval_id = self.session(task_id)["metadata"]["operations"][0]["approval_ref"]
+        with self.assertRaises(Conflict):
+            self.runtime.store.decide_approval(task_id, approval_id, "revoked",
+                                               idempotency_key="r-2")
+        with self.assertRaises(Conflict):  # nothing was ever granted here
+            self.runtime.store.decide_approval(task_id, "approval-never", "revoked",
+                                               idempotency_key="r-3")
+
     def test_repeated_failures_stop_before_the_step_limit(self):
         task_id = self.submit(tools=[READ_TOOL], max_steps=16,
                               policy={"read_root": str(self.root)})

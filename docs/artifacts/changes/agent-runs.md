@@ -49,12 +49,15 @@ fixture broker.
     `approval.decision` events for up to `approval_wait` seconds
     (900 s default, injectable), then ends `awaiting_approval` — the
     parked proposal survives for a future resume path.
-  - `harness approve|deny TASK [--approval ID] [--reason …]` records the
-    decision as a durable `approval.decision` task event — the session
-    stays single-writer. Granted proposals authorize and dispatch;
-    denied ones fail as recorded denials (`approval denied[: reason]`)
-    the model observes. Decisions are single-shot: a second decision on
-    the same approval is a `Conflict` (no silent revocation yet).
+  - `harness approve|deny|revoke TASK [--approval ID] [--reason …]`
+    records the decision as a durable `approval.decision` task event —
+    the session stays single-writer. Granted proposals authorize and
+    dispatch; denied and revoked ones fail as recorded denials
+    (`approval denied|revoked[: reason]`) the model observes. A revoke
+    is legal only on a granted, unconsumed approval — the gate re-reads
+    decisions immediately before authorizing so a revocation that lands
+    first wins; a consumed grant conflicts and cannot undo its effect.
+    Each approval's decision chain is otherwise single-shot.
   - `read_file` is the only executor: it reads UTF-8 inside the declared
     `read_root` (≤ 64 KiB); escapes, missing files, oversized files and
     non-UTF-8 are recorded outcomes. The op walks the full legal chain
@@ -78,7 +81,7 @@ fixture broker.
 
 ## Verified
 
-- 20 tests (`tests/test_agent_run.py`): config validation; submit binds
+- 22 tests (`tests/test_agent_run.py`): config validation; submit binds
   `session_inference` with no session row; a text turn ends
   `inference_completed` with the committed message, invocation ref and
   mirrored output and **no** diagnostic checkpoint rows; `read_file`
@@ -89,7 +92,8 @@ fixture broker.
   a granted approval authorizes, dispatches and completes; a denied
   approval returns as an observation; the wait times out honestly at
   `awaiting_approval`; decisions are validated, idempotent and
-  single-shot; eight identical read failures stop
+  single-shot; an unconsumed grant revokes into a recorded denial while
+  a consumed one conflicts; eight identical read failures stop
   `repeated_failing_proposal` before the step limit with the notice
   riding the fifth result; `usage_limit` pauses then fails with
   state_version untouched; durable cancel during a 30 s pause settles
@@ -103,9 +107,10 @@ fixture broker.
   session is committed and resumable by a future resume path, but none
   exists yet. A timed-out approval leaves the op parked with its
   recorded decision usable only by that future resume path.
-- Approval decisions are single-shot; there is no revoke-with-cleanup
-  record — a grant that already dispatched cannot be un-run, and expiry
-  records are still ahead (A2).
+- Revocation serializes event-vs-authorize honestly but a revoke that
+  lands inside the narrow read→commit window can still lose — contract
+  S3 allows this (post-dispatch revocation cannot promise reversal).
+  Approval expiry and scope binding are still ahead (A2).
 - Budgets are only the step limit and read cap; no token or effect
   budget record exists yet (`budget_ref` stays a `none` placeholder).
 - `read_file` is the only executor — no writes, commands, processes or

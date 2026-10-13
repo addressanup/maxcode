@@ -17,6 +17,7 @@
         "cancel",
         "approve",
         "deny",
+        "revoke",
         "doctor",
         null,
         "diff",
@@ -1197,7 +1198,8 @@
                 "decision": {
                   "enum": [
                     "granted",
-                    "denied"
+                    "denied",
+                    "revoked"
                   ]
                 },
                 "reason": {

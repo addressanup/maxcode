@@ -177,13 +177,18 @@ def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
                       stop_after_failures=STOP_AFTER_FAILURES):
     """Decide every proposed operation and execute the authorized ones.
 
-    `decisions` maps approval_id → {"decision", "reason"} from recorded
-    approval.decision events; granted proposals authorize and dispatch,
-    denied ones fail as recorded denials. Returns {"executed": [ids],
-    "pending_approval": [ids], "stopped": reason|None}.
+    `decisions` maps approval_id → {"decision", "reason"} or is a callable
+    returning that map — a granted proposal re-reads it right before
+    authorizing so a revoke that lands first wins. Granted proposals
+    authorize and dispatch; denied/revoked ones fail as recorded denials.
+    Returns {"executed": [ids], "pending_approval": [ids], "stopped": reason|None}.
     """
+
+    def fetch():
+        return decisions() if callable(decisions) else (decisions or {})
+
     snapshot = store.get(session_id)
-    decided = decisions or {}
+    decided = fetch()
     queue = [(op, None) for op in snapshot["metadata"]["operations"]
              if op["state"] == "proposed"]
     queue += [(op, decided[op["approval_ref"]])
@@ -206,13 +211,21 @@ def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
         if source is None:
             resolved = _resolve(store, snapshot, operation, declared_names,
                                 requires_approval, policy)
-        elif source["decision"] == "denied":
+        elif source["decision"] in ("denied", "revoked"):
+            label = "approval denied" if source["decision"] == "denied" else "approval revoked"
             reason = source.get("reason")
-            resolved = ("denied", "approval denied" + (": " + reason if reason else ""))
+            resolved = ("denied", label + (": " + reason if reason else ""))
         else:
-            snapshot = _authorize(store, snapshot, operation)
-            resolved = _resolve(store, snapshot, operation, declared_names,
-                                requires_approval, policy, approved=True)
+            # Re-read right before authorizing: a revocation that lands
+            # first wins; one after dispatch cannot promise reversal.
+            latest = fetch().get(operation["approval_ref"]) or source
+            if latest["decision"] == "revoked":
+                reason = latest.get("reason")
+                resolved = ("denied", "approval revoked" + (": " + reason if reason else ""))
+            else:
+                snapshot = _authorize(store, snapshot, operation)
+                resolved = _resolve(store, snapshot, operation, declared_names,
+                                    requires_approval, policy, approved=True)
         decision_kind, *detail = resolved
         if decision_kind == "denied":
             outcome = "denied"

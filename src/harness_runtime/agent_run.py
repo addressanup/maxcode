@@ -125,7 +125,7 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
             while True:
                 gated = agent_gate.gate_and_dispatch(
                     session_store, session_id, run_id=record["run_id"],
-                    decisions=store.approval_decisions(task_id))
+                    decisions=lambda: store.approval_decisions(task_id))
                 if gated["stopped"]:
                     return store.finish_inference(task_id, owner, "failed",
                                                   gated["stopped"],
