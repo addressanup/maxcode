@@ -496,6 +496,19 @@ class SessionStore:
                 (session_id, reference["id"])).fetchone()
             return self._checked_bytes(row, reference)
 
+    def artifacts_by_media(self, session_id, media_type):
+        """Stored artifact bytes of one media type, in insertion order.
+
+        Side records that outlive their referencing field (a replaced
+        summary's distillation evidence, say) stay reachable for accounting
+        without widening the document schema.
+        """
+        with self._transaction() as connection:
+            rows = connection.execute(
+                "SELECT data FROM artifacts WHERE session_id = ? AND media_type = ?"
+                " ORDER BY rowid", (session_id, media_type)).fetchall()
+        return [row[0] for row in rows]
+
     def events_after(self, session_id, *, after=0, limit=100):
         """Read a bounded page using this store's per-session event cursor.
 

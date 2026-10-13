@@ -20,6 +20,7 @@ projection resolves it back to the blob.
 import hashlib
 import json
 import uuid
+from datetime import datetime, timezone
 
 from harness_state import Artifact, Conflict, InvalidSnapshot, NotFound
 from harness_agent.context import (POLICY_KEYS as CONTEXT_POLICY_KEYS,
@@ -101,6 +102,31 @@ def _truncate_result_block(block, limit, source_id):
                     % (len(text) - limit, source_id)}
 
 
+def _covered_range(snapshot):
+    """The committed summary's covered sequence span, or None."""
+    summary = snapshot["conversation"].get("summary")
+    if summary is None:
+        return None
+    return (summary["source_from_sequence"], summary["source_through_sequence"])
+
+
+def _summary_item(snapshot, store):
+    """Render the running summary as one labeled wire item.
+
+    A summary is derived model output: it projects labeled as such — never
+    as user instruction — and names the profile that distilled it.
+    """
+    summary = snapshot["conversation"]["summary"]
+    text = _text(store, snapshot["session_id"], summary["content_ref"])
+    label = ("[earlier-work summary — derived, not verbatim; distilled by %s "
+             "covering events %d-%d; source records remain canonical]"
+             % (summary["distiller_profile_ref"]["id"],
+                summary["source_from_sequence"],
+                summary["source_through_sequence"]))
+    return {"role": "assistant",
+            "content": [{"type": "text", "text": label + "\n\n" + text}]}
+
+
 def _project(snapshot, store, target_provider=None, wire_map=None,
              context=None, planning=False):
     """Rebuild the canonical invocation from the snapshot's own records.
@@ -140,7 +166,17 @@ def _project(snapshot, store, target_provider=None, wire_map=None,
                   if context else {})
     extensions = {e["content_ref"]["id"]: e
                   for e in snapshot["metadata"]["provider_extensions"]}
+    covered = _covered_range(snapshot)
+    summary_emitted = False
     for message in snapshot["conversation"]["messages"]:
+        sequence = message["event_sequence"]
+        if covered is not None and covered[0] <= sequence <= covered[1]:
+            if not summary_emitted:
+                summary_emitted = True
+                items.append(_summary_item(snapshot, store))
+                if wire_map is not None:
+                    wire_map[snapshot["conversation"]["summary"]["summary_id"]] = items[-1]
+            continue
         role = message["role"]
         if role == "user":
             items.append({"role": "user", "content": [
@@ -213,11 +249,12 @@ def _reduce_request(snapshot, store, invocation, wire_map, context, *,
                     model_id, credential_id, mode, base_url=None, root=None):
     """Apply the staged-context policy's first stage to one request.
 
-    Returns (invocation, evidence, counted) — possibly the same invocation
-    (outcome `unchanged`) or a rebuilt one with newly-elided stubs. The
-    evidence record rides inside the committed turn's invocation blob.
-    Raises ProviderError(context_not_representable) when the policy cannot
-    fit the request — distillation is the second stage and not implemented.
+    Returns (invocation, evidence, counted, selection) — possibly the same
+    invocation (outcome `unchanged`) or a rebuilt one with newly-elided
+    stubs. The evidence record rides inside the committed turn's invocation
+    blob. A `distill` outcome returns the selection untouched for the
+    caller to resolve; `blocked` raises
+    ProviderError(context_not_representable).
     """
     elided_ops = _elided_operations(snapshot, store)
     operations = {op["operation_id"]: op
@@ -236,8 +273,20 @@ def _reduce_request(snapshot, store, invocation, wire_map, context, *,
               "tokens": count_piece({"instructions": invocation["instructions"],
                                      "items": []})}]
     stubs = {}
+    covered = _covered_range(snapshot)
+    summary_emitted = False
     for message in snapshot["conversation"]["messages"]:
         message_id = message["message_id"]
+        sequence = message["event_sequence"]
+        if covered is not None and covered[0] <= sequence <= covered[1]:
+            if not summary_emitted:
+                summary_emitted = True
+                summary = snapshot["conversation"]["summary"]
+                items.append({"id": summary["summary_id"], "kind": "summary",
+                              "tokens": count_piece(
+                                  {"instructions": None,
+                                   "items": [wire_map[summary["summary_id"]]]})})
+            continue
         wire = wire_map[message_id]
         if message["role"] == "user":
             items.append({"id": message_id, "kind": "fixed",
@@ -245,10 +294,17 @@ def _reduce_request(snapshot, store, invocation, wire_map, context, *,
                                                  "items": [wire]})})
             continue
         if message["role"] == "assistant":
-            items.append({"id": message_id, "kind": "message",
-                          "turn": message["event_sequence"],
-                          "tokens": count_piece({"instructions": None,
-                                                 "items": [wire]})})
+            item = {"id": message_id, "kind": "message",
+                    "turn": message["event_sequence"],
+                    "tokens": count_piece({"instructions": None,
+                                           "items": [wire]})}
+            # A turn that proposed an operation still in flight is pinned:
+            # covering it would orphan that operation's eventual result.
+            if any((operations.get(op_id) or {}).get("state")
+                   not in ("succeeded", "failed", "cancelled", "superseded")
+                   for op_id in message.get("operation_ids") or ()):
+                item["pinned"] = True
+            items.append(item)
             continue
         operation = operations.get(
             (message.get("operation_ids") or [None])[0])
@@ -278,11 +334,13 @@ def _reduce_request(snapshot, store, invocation, wire_map, context, *,
                             reason="context_not_representable")
     selection = reduce_context(
         {key: context[key] for key in CONTEXT_POLICY_KEYS}, items)
-    if selection["outcome"] in ("distill", "blocked"):
+    if selection["outcome"] == "blocked":
         raise ProviderError(
-            "The projection needs %d input tokens after elision; no "
-            "distillation stage is implemented" % selection["projected_tokens"],
+            "The projection needs %d input tokens; no compliant shape exists"
+            % selection["projected_tokens"],
             reason="context_not_representable")
+    if selection["outcome"] == "distill":
+        return invocation, None, None, selection
     if selection["newly_elided"]:
         for message_id in selection["newly_elided"]:
             operation_id, stub_wire = stubs[message_id]
@@ -301,7 +359,190 @@ def _reduce_request(snapshot, store, invocation, wire_map, context, *,
                 "elided": sorted(elided_ops),
                 "total_tokens": selection["total_tokens"],
                 "projected_tokens": selection["projected_tokens"]}
-    return invocation, evidence, counted
+    return invocation, evidence, counted, selection
+
+
+# The distiller prompt is a fixed harness instruction: the model is asked to
+# compress, not to decide anything. Its output is checked before storage.
+SUMMARY_MEDIA = "application/vnd.maxcode.summary+json"
+DISTILL_INSTRUCTIONS = (
+    "You are compressing earlier work from a coding session so the run can "
+    "continue inside its context window. Summarize the supplied items into "
+    "plain text: what was asked, what was done, results and failures that "
+    "matter later, and what remains open. Do not invent outcomes; if a tool "
+    "result was elided or truncated, say what it was rather than guessing its "
+    "content. Keep it under %d characters."
+)
+SUMMARY_TEXT_CAP = 8_000
+
+
+def _coverage(messages, distill_turns, old_range=None):
+    """The contiguous span the summary will honestly claim.
+
+    Coverage is one contiguous sequence range (the schema's shape), so a
+    selected turn stretches to include its tool results wherever they
+    landed — but a turn whose span would reach across an unselected turn is
+    dropped instead: covering it would either swallow history the policy
+    chose to keep verbatim or orphan a call/result pair on the wire. The
+    longest surviving run wins. Messages the previous summary already
+    covered are neutral ground: their pairs closed there, and a replacement
+    summary always subsumes the old range so coverage never un-happens.
+    """
+    by_seq = {m["event_sequence"]: m for m in messages}
+    owner = {}
+    for message in messages:
+        if message["role"] == "assistant":
+            for op_id in message.get("operation_ids") or ():
+                owner[op_id] = message["event_sequence"]
+
+    def neutral(seq):
+        return (by_seq[seq]["role"] == "user"
+                or (old_range is not None
+                    and old_range[0] <= seq <= old_range[1]))
+
+    def turn_of(seq):
+        message = by_seq[seq]
+        if message["role"] == "assistant":
+            return seq
+        if message["role"] == "tool":
+            return owner.get((message.get("operation_ids") or [None])[0])
+        return None  # user messages carry no call/result pairing
+
+    spans = {}
+    for turn in distill_turns:
+        far = max([seq for seq in by_seq if turn_of(seq) == turn] + [turn])
+        spans[turn] = (turn, far)
+    alive = set(spans)
+    changed = True
+    while changed:
+        changed = False
+        for turn in sorted(alive):
+            lo, hi = spans[turn]
+            if any(seq in by_seq and not neutral(seq)
+                   and turn_of(seq) not in alive
+                   for seq in range(lo + 1, hi)):
+                alive.discard(turn)
+                changed = True
+    runs: list = []
+    for turn in sorted(alive):
+        lo, hi = spans[turn]
+        if runs and all(seq not in by_seq or neutral(seq)
+                        for seq in range(runs[-1][1] + 1, lo)):
+            runs[-1] = (runs[-1][0], max(runs[-1][1], hi))
+        else:
+            runs.append((lo, hi))
+    # A run is honest coverage only when every call and every result inside
+    # it keeps its pair inside — nothing on the wire dangles.
+    def closed(lo, hi):
+        for seq in range(lo, hi + 1):
+            if seq not in by_seq or neutral(seq):
+                continue
+            turn = turn_of(seq)
+            if turn not in alive or spans[turn][0] < lo or spans[turn][1] > hi:
+                return False
+        return True
+    for lo, hi in sorted(runs, key=lambda run: run[1] - run[0],
+                         reverse=True):
+        if old_range is not None:
+            lo, hi = min(lo, old_range[0]), max(hi, old_range[1])
+        if closed(lo, hi):
+            return lo, hi, {seq for seq in by_seq if lo <= seq <= hi}
+    raise ProviderError("No selected turn can be covered contiguously",
+                        reason="context_not_representable")
+
+
+def _distill_range(store, snapshot, distill_turns, wire_map, *,
+                   model_id, credential_id, mode, base_url=None, root=None):
+    """Run stage 2: one billed distillation call, then a summary commit.
+
+    The distiller gets the covered messages' rendered pieces (stubs and
+    truncation marks included — it summarizes what the wire would have
+    shown), dispatches through the same `admit` path as a normal turn, and
+    the accepted text lands as an immutable summary record bound to its
+    exact source range, the distiller profile and the invocation that
+    validated it. A malformed or oversized answer refuses honestly and
+    commits nothing.
+    """
+    messages = snapshot["conversation"]["messages"]
+    if not distill_turns:
+        raise ProviderError("The context policy found no completed turns "
+                            "to distill", reason="context_not_representable")
+    old_summary = snapshot["conversation"]["summary"]
+    old_range = _covered_range(snapshot)
+    lo, hi, covered = _coverage(messages, distill_turns, old_range)
+    covered_messages = [m for m in messages if m["event_sequence"] in covered]
+    try:
+        pieces = []
+        old_emitted = False
+        for message in covered_messages:
+            sequence = message["event_sequence"]
+            if old_range and old_range[0] <= sequence <= old_range[1]:
+                if not old_emitted:
+                    # The old summary is the only rendered trace of the
+                    # messages it already covered — the distiller re-reads
+                    # it rather than the canonical bodies.
+                    old_emitted = True
+                    pieces.append(wire_map[old_summary["summary_id"]])
+                continue
+            pieces.append(wire_map[message["message_id"]])
+    except KeyError as exc:
+        raise ProviderError(
+            "The distillation range has no rendered piece (%s)" % exc,
+            reason="context_not_representable") from exc
+    record = admit(
+        model_id, credential_id,
+        {"instructions": DISTILL_INSTRUCTIONS % SUMMARY_TEXT_CAP,
+         "items": pieces},
+        model_epoch=snapshot["model_epoch"], base_url=base_url, root=root)
+    body = "\n".join(block["text"] for block in record["blocks"]
+                     if block["type"] == "text").strip()
+    if not body or len(body) > SUMMARY_TEXT_CAP:
+        raise ProviderError(
+            "The distiller returned %d characters of unusable summary"
+            % len(body), reason="context_not_representable")
+    summary_id = "summary-" + uuid.uuid4().hex[:12]
+    # One immutable artifact carries the text and the bound invocation that
+    # produced it; `validation_ref` names that invocation's logical record.
+    content = _artifact("artifact-%s" % summary_id, SUMMARY_MEDIA,
+                        {"text": body, "distilled_by": record})
+    required = {(ref["id"], ref["version"])
+                for ref in [entry["source_ref"]
+                            for entry in snapshot["instructions"]]}
+    required.add((messages[0]["source_ref"]["id"],
+                  messages[0]["source_ref"]["version"]))
+    if (old_summary is not None and old_range
+            and lo <= old_range[0] and old_range[1] <= hi):
+        # A replacement that subsumes the old summary's range inherits the
+        # facts that summary was built on — nothing it knew is dropped.
+        required.update((ref["id"], ref["version"])
+                        for ref in old_summary["required_fact_refs"])
+    document = dict(snapshot)
+    document["state_version"] = snapshot["state_version"] + 1
+    conversation = dict(snapshot["conversation"])
+    conversation["summary"] = {
+        "summary_id": summary_id,
+        "source_from_sequence": lo,
+        "source_through_sequence": hi,
+        "source_refs": [dict(m["source_ref"]) for m in covered_messages],
+        "required_fact_refs": [{"id": rid, "version": version}
+                               for rid, version in sorted(required)],
+        "content_ref": content.reference,
+        "distiller_profile_ref": dict(snapshot["metadata"]["model_profile_ref"]),
+        "validation_ref": {"id": record["invocation_id"], "version": 1},
+        "created_at": datetime.now(timezone.utc).isoformat(
+            timespec="microseconds").replace("+00:00", "Z")}
+    document["conversation"] = conversation
+    metadata = dict(snapshot["metadata"])
+    metadata["invocation_refs"] = (metadata["invocation_refs"]
+                                   + [{"id": record["invocation_id"],
+                                       "version": 1}])
+    document["metadata"] = metadata
+    receipt = store.commit(document,
+                           expected_version=snapshot["state_version"],
+                           expected_epoch=snapshot["model_epoch"],
+                           idempotency_key="distill-" + summary_id,
+                           artifacts=[content])
+    return receipt.snapshot
 
 
 def create(store, *, task_id, run_id, task_request, instructions, model_id,
@@ -518,11 +759,19 @@ def swap_model(store, session_id, to_model_id, credential_id, *,
                 and counted >= target_context["window_tokens"]
                 * target_context["soft_permille"] // 1000):
             # The target's own stage-1 reduction runs inside the fence; a
-            # still-oversized request blocks the switch.
-            invocation, _, reduced = _reduce_request(
+            # still-oversized request blocks the switch. A `distill`
+            # outcome cannot be resolved inside the swap fence — stage 2
+            # commits a summary, and the fence holds exactly one atomic
+            # transition — so the switch blocks honestly instead.
+            invocation, _, reduced, selection = _reduce_request(
                 snapshot, store, invocation, wire_map, target_context,
                 model_id=to_model_id, credential_id=credential_id, mode=mode,
                 base_url=base_url, root=root)
+            if selection is not None and selection["outcome"] == "distill":
+                raise ProviderError(
+                    "the projected request needs distillation before it "
+                    "fits %s" % to_model_id,
+                    reason="context_not_representable")
             if reduced is not None:
                 counted = reduced
         if counted > target["usable_window_tokens"]:
@@ -582,14 +831,37 @@ def step(store, session_id, credential_id, *, base_url=None, root=None):
     counted = count_tokens(model_id, invocation, credential_id, mode=mode,
                            base_url=base_url, root=root)
     evidence = None
-    if (context is not None
-            and counted >= context["window_tokens"] * context["soft_permille"] // 1000):
-        invocation, evidence, reduced = _reduce_request(
+    # Bounded: at most one distillation commits per step. A second `distill`
+    # outcome means the fresh summary did not fit either, so admission fails.
+    for _round in range(2):
+        if (context is None
+                or counted < context["window_tokens"]
+                * context["soft_permille"] // 1000):
+            break
+        invocation, evidence, reduced, selection = _reduce_request(
             snapshot, store, invocation, wire_map, context,
             model_id=model_id, credential_id=credential_id, mode=mode,
             base_url=base_url, root=root)
         if reduced is not None:
             counted = reduced
+        if selection["outcome"] != "distill":
+            break
+        if _round == 1:
+            raise ProviderError(
+                "The projection still needs distillation after one summary",
+                reason="context_not_representable")
+        snapshot = _distill_range(
+            store, snapshot, selection["distill_turns"], wire_map,
+            model_id=model_id, credential_id=credential_id, mode=mode,
+            base_url=base_url, root=root)
+        # The summary commit moved the session forward: re-project and
+        # recount on the fresh state before the loop re-selects.
+        wire_map = {}
+        invocation = _project(snapshot, store, target_provider=provider,
+                              wire_map=wire_map, context=context,
+                              planning=_plan_enabled(profile_))
+        counted = count_tokens(model_id, invocation, credential_id, mode=mode,
+                               base_url=base_url, root=root)
     record = admit(model_id, credential_id, invocation,
                    model_epoch=snapshot["model_epoch"], counted=counted,
                    base_url=base_url, root=root)
@@ -691,6 +963,13 @@ def _tokens_spent(store, snapshot):
         invocation = blob["invocation"]
         spent += invocation.get("counted_input_tokens") or 0
         spent += (invocation.get("usage") or {}).get("output_tokens") or 0
+    # Distillation calls bill too but leave no assistant message; each
+    # summary artifact embeds the invocation record that produced it, and
+    # replaced summaries keep their artifacts for exactly this accounting.
+    for blob in store.artifacts_by_media(snapshot["session_id"], SUMMARY_MEDIA):
+        record = json.loads(blob).get("distilled_by") or {}
+        spent += record.get("counted_input_tokens") or 0
+        spent += (record.get("usage") or {}).get("output_tokens") or 0
     return spent
 
 

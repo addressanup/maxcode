@@ -658,6 +658,180 @@ class DriveTests(SessionTests):
         self.assertIn("write the change", sent["system"])
         self.assertIn("recorded under model epoch 0", sent["system"])
 
+    # --- stage 2: validated distillation ------------------------------------
+
+    def _big_turn(self, text):
+        return {
+            "type": "response.completed",
+            "response": {
+                "id": "resp_big", "status": "completed",
+                "model": "gpt-6.1-sol",
+                "output": [{"type": "message", "role": "assistant",
+                            "content": [{"type": "output_text",
+                                         "text": text}]}],
+                "usage": {"input_tokens": 10, "output_tokens": 5},
+            },
+        }
+
+    def _distill_route(self, summary_text, other):
+        """Serve the distiller's own answer; every other call gets `other`."""
+        def respond():
+            request = json.loads(StubProvider.calls[-1][3])
+            if "compressing earlier work" in (request.get("instructions") or ""):
+                return (200, "text/event-stream",
+                        sse(self._big_turn(summary_text)))
+            return (200, "text/event-stream", sse(other))
+        StubProvider.routes["/v1/responses"] = respond
+
+    def _grow_text(self, snapshot, turns, size=30_000):
+        for index in range(turns):
+            self.route("/v1/responses/input_tokens", 200,
+                       b'{"input_tokens": 10}')
+            self.route("/v1/responses", 200,
+                       sse(self._big_turn("work %d " % index + "z" * size)),
+                       "text/event-stream")
+            step(self.store, snapshot["session_id"], self.openai_key,
+                 base_url=self.base, root=self.root)
+
+    def test_hard_pressure_distills_a_validated_summary(self):
+        snapshot = self.open_session()
+        self._grow_text(snapshot, 8)  # ~240 KB: over the hard band
+        # After elision nothing is elidable, so stage 2 runs. The
+        # distiller sees the rendered covered pieces.
+        self._scaled_counts(1)
+        self._distill_route("Turns 1-6 wrote files; all succeeded.",
+                            self._big_turn("kept going"))
+        outcome = step(self.store, snapshot["session_id"], self.openai_key,
+                       base_url=self.base, root=self.root)
+        committed = outcome["snapshot"]
+        summary = committed["conversation"]["summary"]
+        self.assertIsNotNone(summary)
+        lo, hi = (summary["source_from_sequence"],
+                  summary["source_through_sequence"])
+        self.assertEqual(lo, 2)  # the task request stays verbatim
+        self.assertLess(hi, committed["conversation"]["through_sequence"])
+        covered = {m["source_ref"]["id"] for m in
+                   committed["conversation"]["messages"]
+                   if lo <= m["event_sequence"] <= hi}
+        self.assertEqual({r["id"] for r in summary["source_refs"]}, covered)
+        self.assertEqual(summary["distiller_profile_ref"],
+                         committed["metadata"]["model_profile_ref"])
+        stored = json.loads(self.store.get_artifact(
+            snapshot["session_id"], summary["content_ref"]))
+        self.assertEqual(stored["text"],
+                         "Turns 1-6 wrote files; all succeeded.")
+        # The validation record is the distiller's own bound invocation,
+        # embedded in the summary artifact and named by validation_ref.
+        record = stored["distilled_by"]
+        self.assertEqual(record["model_profile"], "gpt-6.1-sol")
+        self.assertEqual(record["model_epoch"], committed["model_epoch"])
+        self.assertEqual(summary["validation_ref"],
+                         {"id": record["invocation_id"], "version": 1})
+        self.assertIn({"id": record["invocation_id"], "version": 1},
+                      committed["metadata"]["invocation_refs"])
+        # The wire carries the labeled summary, not the covered bodies.
+        sent = json.loads(StubProvider.calls[-1][3])
+        rendered = json.dumps(sent["input"])
+        self.assertIn("earlier-work summary", rendered)
+        self.assertIn("Turns 1-6 wrote files", rendered)
+        self.assertNotIn("work 0 " + "z" * 100, rendered)
+        validate_snapshot(committed)
+
+    def test_distill_failure_commits_nothing(self):
+        snapshot = self.open_session()
+        self._grow_text(snapshot, 8)
+        self._scaled_counts(1)
+        self._distill_route("x" * 9_000,  # over the summary text cap
+                            self._big_turn("kept going"))
+        before = self.store.get(snapshot["session_id"])["state_version"]
+        with self.assertRaises(ProviderError) as caught:
+            step(self.store, snapshot["session_id"], self.openai_key,
+                 base_url=self.base, root=self.root)
+        self.assertEqual(caught.exception.reason, "context_not_representable")
+        committed = self.store.get(snapshot["session_id"])
+        self.assertEqual(committed["state_version"], before)
+        self.assertIsNone(committed["conversation"]["summary"])
+        self.assertEqual(self.store.artifacts_by_media(
+            snapshot["session_id"], session_inference.SUMMARY_MEDIA), [])
+
+    def test_distillation_never_covers_a_turn_with_an_open_operation(self):
+        snapshot = self.open_session()
+        self.route("/v1/responses/input_tokens", 200,
+                   b'{"input_tokens": 10}')
+        self.route("/v1/responses", 200, sse(COMPLETED), "text/event-stream")
+        step(self.store, snapshot["session_id"], self.openai_key,
+             base_url=self.base, root=self.root)  # seq 2 proposes call_9
+        self._grow_text(snapshot, 9)
+        self._scaled_counts(1)
+        self._distill_route("Summarized the text turns.",
+                            self._big_turn("kept going"))
+        outcome = step(self.store, snapshot["session_id"], self.openai_key,
+                       base_url=self.base, root=self.root)
+        committed = outcome["snapshot"]
+        summary = committed["conversation"]["summary"]
+        self.assertIsNotNone(summary)
+        # The pinned proposal turn stays on the wire — covering it would
+        # orphan the operation's eventual result.
+        self.assertGreater(summary["source_from_sequence"], 2)
+        sent = json.loads(StubProvider.calls[-1][3])
+        calls = [i for i in sent["input"] if i["type"] == "function_call"]
+        self.assertEqual([c["call_id"] for c in calls], ["call_9"])
+        validate_snapshot(committed)
+
+    def test_a_second_distillation_replaces_and_subsumes(self):
+        snapshot = self.open_session()
+        self._grow_text(snapshot, 8)
+        self._scaled_counts(1)
+        self._distill_route("First summary.", self._big_turn("kept going"))
+        step(self.store, snapshot["session_id"], self.openai_key,
+             base_url=self.base, root=self.root)
+        first = self.store.get(snapshot["session_id"])
+        old = first["conversation"]["summary"]
+        old_span = (old["source_from_sequence"], old["source_through_sequence"])
+        # Grow past the hard band again; the replacement covers the old span.
+        self._grow_text(snapshot, 8)
+        self._scaled_counts(1)
+        self._distill_route("Second summary, covering more.",
+                            self._big_turn("kept going"))
+        outcome = step(self.store, snapshot["session_id"], self.openai_key,
+                       base_url=self.base, root=self.root)
+        committed = outcome["snapshot"]
+        summary = committed["conversation"]["summary"]
+        self.assertNotEqual(summary["summary_id"], old["summary_id"])
+        self.assertNotEqual(summary["validation_ref"], old["validation_ref"])
+        self.assertLessEqual(summary["source_from_sequence"], old_span[0])
+        self.assertGreaterEqual(summary["source_through_sequence"], old_span[1])
+        # Old facts carry forward; old evidence stays reachable for
+        # accounting even though nothing references it anymore.
+        self.assertTrue(set(tuple(r.values())
+                            for r in old["required_fact_refs"])
+                        <= set(tuple(r.values())
+                               for r in summary["required_fact_refs"]))
+        self.assertEqual(len(self.store.artifacts_by_media(
+            snapshot["session_id"], session_inference.SUMMARY_MEDIA)), 2)
+        validate_snapshot(committed)
+
+    def test_summary_survives_a_model_switch(self):
+        snapshot = self.open_session()
+        self._grow_text(snapshot, 8)
+        self._scaled_counts(1)
+        self._distill_route("A stable summary.", self._big_turn("kept going"))
+        step(self.store, snapshot["session_id"], self.openai_key,
+             base_url=self.base, root=self.root)
+        self.route("/v1/messages/count_tokens", 200, b'{"input_tokens": 9}')
+        session_inference.swap_model(
+            self.store, snapshot["session_id"], "claude-haiku-5-5",
+            self.anthropic_key, base_url=self.base, root=self.root)
+        committed = self.store.get(snapshot["session_id"])
+        self.assertIsNotNone(committed["conversation"]["summary"])
+        self.route("/v1/messages", 200, json.dumps(ANTHROPIC_MESSAGE).encode())
+        step(self.store, snapshot["session_id"], self.anthropic_key,
+             base_url=self.base, root=self.root)
+        sent = json.loads(StubProvider.calls[-1][3])
+        rendered = json.dumps(sent["messages"])
+        self.assertIn("earlier-work summary", rendered)
+        self.assertIn("A stable summary.", rendered)
+
 
 if __name__ == "__main__":
     unittest.main()

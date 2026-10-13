@@ -130,6 +130,23 @@ under the state-version and model-epoch compare-and-set.
   `context_not_representable` and commits nothing. `step` and the swap
   coordinator share `_reduce_request`, so a swap validates the target
   model's window under the target's own context policy.
+- Validated distillation verified end to end: when elision leaves the
+  request at the hard band, one admitted distiller call reads the covered
+  messages' rendered pieces and its answer lands as an immutable
+  `conversation.summary` — exact contiguous source range, per-message
+  `source_refs`, `required_fact_refs`, `distiller_profile_ref`, and a
+  `validation_ref` naming the bound invocation (whose full record rides
+  inside the summary artifact and `metadata.invocation_refs`). Later
+  projections render the summary once, labeled as derived and
+  non-verbatim, and omit the covered messages; canonical records stay
+  untouched. A turn that proposed an unresolved operation is pinned out
+  of coverage so its eventual result never dangles; a second distillation
+  replaces the summary with a new id, a new validation record, a range
+  that subsumes the old one, and inherited fact references — the old
+  artifact stays reachable through `artifacts_by_media` for token
+  accounting. A malformed or oversized distiller answer and a provider
+  failure each commit nothing, and a switch projection that would need
+  distillation inside the swap fence blocks as `context_not_representable`.
 - No secret material appears in snapshots, artifacts or events.
 
 ## How context reduction works
@@ -154,7 +171,16 @@ under the state-version and model-epoch compare-and-set.
 - A single oversized result body truncates to `truncate_chars` with a
   `[truncated: N chars omitted; source retained as ...]` marker — still
   faithful about what the model actually saw.
-- If nothing fits after elision the dispatch is blocked with
+- If the request still sits at the hard band after elision, stage 2 runs:
+  `_distill_range` closes one contiguous covered range over the selected
+  turns (tool call/result pairs close inside it or the turn is dropped),
+  dispatches those rendered pieces through `admit` under the session's
+  epoch fence, checks the answer is non-empty and within
+  `SUMMARY_TEXT_CAP`, and commits the summary atomically with the same
+  version/epoch compare-and-set as any turn. `step` then re-projects and
+  re-selects once; a second `distill` outcome in the same step fails
+  admission rather than looping.
+- If nothing fits after both stages the dispatch is blocked with
   `ProviderError(reason="context_not_representable")` and nothing
   commits; `admit` takes the already-computed count so no call is billed
   twice.
@@ -178,8 +204,15 @@ under the state-version and model-epoch compare-and-set.
   a swap stuck in a holding phase, or a terminal fence, needs a recorded
   recovery action that does not exist yet. `agent-runs.md` covers the
   task-facing request path.
-- Context reduction runs stage 1 only: `reduce_context` can still select
-  `distill`, but no distiller exists, so that outcome fails admission
-  with `context_not_representable` like a hard block. Reduction is
-  bounded by `ITEM_COUNT_LIMIT = 64` pieces — a request with more items
-  fails honestly rather than spending unbounded counting calls.
+- Distillation is one bounded pass per step: if the fresh projection
+  still lands at the hard band after a summary commits, the step fails
+  `context_not_representable` rather than chaining summaries. Reduction
+  is bounded by `ITEM_COUNT_LIMIT = 64` pieces — a request with more
+  items fails honestly rather than spending unbounded counting calls.
+- The swap fence admits only one atomic transition, so a target profile
+  whose projection needs distillation blocks the switch — distill first
+  under the source binding, then switch.
+- A summary covers a contiguous range by design; selections that would
+  need holes (a pinned open operation splitting the only eligible turns,
+  or no closed run at all) refuse `context_not_representable` instead of
+  covering history dishonestly.
