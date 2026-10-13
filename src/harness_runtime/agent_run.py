@@ -64,12 +64,16 @@ def _await_decisions(store, task_id, wanted, seconds, cancelled, poll=APPROVAL_P
 def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
               credential_root=None, pause_seconds=PAUSE_SECONDS,
               pause_retries=PAUSE_RETRIES, approval_wait=APPROVAL_WAIT,
-              approval_poll=APPROVAL_POLL):
+              approval_poll=APPROVAL_POLL, workspace=None):
     """Drive a claimed agent task's session until a store verdict settles it.
 
     Returns the settled snapshot. Every exit path goes through a store
     transition — a driver that cannot finish its own verdict interrupts the
-    run honestly rather than leaving it live.
+    run honestly rather than leaving it live. `workspace` is the prepared
+    worktree path when the task binds a repository: the session's declared
+    roots resolve inside it (absolute evidence in the pinned policy), and
+    undeclared roots default to the checkout — the workspace IS the work
+    area the user bound.
     """
     store = runtime.store
     task_id = record["task_id"]
@@ -82,13 +86,20 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
         session_id = record["session"]["session_id"]
     else:
         session_id = "session-" + record["run_id"][4:]
+        policy = config.get("policy") or None
+        if workspace is not None:
+            bound = dict(policy or {})
+            for key in ("read_root", "write_root", "command_root"):
+                relative = bound.get(key, ".")
+                bound[key] = str((workspace / relative).resolve())
+            policy = bound
         session_inference.create(
             session_store, session_id=session_id, task_id=task_id,
             run_id=record["run_id"], task_request=config["task"],
             instructions=[(item["authority"], item["text"])
                           for item in config["instructions"]],
             model_id=config["model"], tools=config.get("tools"),
-            policy=config.get("policy") or None,
+            policy=policy,
             idempotency_key="agent-session-" + record["run_id"])
     store.bind_agent_session(task_id, owner, session_id, expected_generation=generation)
     store.inference_started(task_id, owner, expected_generation=generation)

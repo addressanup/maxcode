@@ -12,7 +12,7 @@ import json
 import re
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from harness_state import (Artifact, Conflict, IdempotencyConflict, IncompatibleStore, IntegrityError,
                            InvalidSnapshot, NotFound, SessionStore)
@@ -102,8 +102,13 @@ AGENT_KEYS = {"fixture", "model", "credential", "task", "instructions",
               "tools", "policy", "max_steps", "output_limit"}
 
 
-def agent_config(config):
-    """Validate an agent run request; the supervisor drives it with no child process."""
+def agent_config(config, workspace=False):
+    """Validate an agent run request; the supervisor drives it with no child process.
+
+    A workspace-bound run owns a prepared worktree: declared policy roots
+    must be relative paths resolved inside it (an absolute root cannot
+    name a path decided at preparation time), with no `..` escapes.
+    """
     if type(config) is not dict or set(config) != AGENT_KEYS or config["fixture"] != "agent":
         raise InvalidSnapshot("Expected an agent fixture configuration")
     from .providers import profile as model_profile
@@ -145,7 +150,14 @@ def agent_config(config):
     for key in ("read_root", "write_root", "command_root"):
         if key in policy:
             root = policy[key]
-            if type(root) is not str or not root.startswith("/") or len(root) > 4096:
+            if workspace:
+                parts = PurePosixPath(root).parts if type(root) is str else ()
+                if (type(root) is not str or not parts or root.startswith("/")
+                        or len(root) > 4096 or ".." in parts):
+                    raise InvalidSnapshot(
+                        "policy.%s must be a relative path inside the workspace" % key)
+            elif (type(root) is not str or not root.startswith("/")
+                  or len(root) > 4096):
                 raise InvalidSnapshot("policy.%s must be an absolute path" % key)
     if "requires_approval" in policy:
         approvals = policy["requires_approval"]
@@ -396,10 +408,11 @@ class TaskStore:
             raise InvalidSnapshot("Expected a diagnostic fixture configuration")
         agent = config.get("fixture") == "agent"
         if agent:
-            validated = agent_config(config)
-            if required_limits or sandbox_required or workspace_request is not None:
+            validated = agent_config(config, workspace=workspace_request is not None)
+            if required_limits or sandbox_required:
                 raise InvalidSnapshot(
-                    "Agent runs spawn no processes; limits, sandboxes and workspaces arrive with tool execution")
+                    "Agent runs spawn no fixture process; required limits and the "
+                    "--sandbox flag apply to diagnostic fixtures")
         elif config.get("fixture") == "terminal" and set(config) == {"fixture", "lifetime_seconds", "output_limit"}:
             validated = terminal_config(config["lifetime_seconds"], config["output_limit"])
         elif set(config) == {"fixture", "steps", "interval_ms", "output_limit"}:

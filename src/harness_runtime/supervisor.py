@@ -4,6 +4,7 @@ import argparse
 import os
 import signal
 import uuid
+from pathlib import Path
 
 from harness_state import StateError
 from .broker import CounterBroker
@@ -34,15 +35,37 @@ def supervise(runtime, task_id, *, dedicated_worker=False, base_url=None,
         process_owner = ProcessOwner(runtime.store, task_id, owner, lambda: stopping,
                                      lease=acquired, generation=record["owner_generation"])
         old_handlers = {sig: signal.signal(sig, shutdown) for sig in (signal.SIGTERM, signal.SIGINT)}
-        preparing = record["workspace"] is not None
+        workspace = record["workspace"]
         try:
+            working_directory = runtime.directory
+            if workspace is not None:
+                if workspace["state"] == "ready":
+                    # A resumed attempt reuses the bound checkout; preparing
+                    # again would collide with the occupied destination.
+                    working_directory = Path(workspace["plan"]["path"])
+                else:
+                    try:
+                        working_directory = Workspaces(runtime, process_owner).prepare(task_id, owner)
+                    except ProcessStopped:
+                        raise
+                    except (StateError, OSError) as exc:
+                        current = runtime.store.get(task_id)
+                        if current["run_state"] == "stopping" and current["workspace"]["state"] == "requested":
+                            runtime.store.cancel_preparation(task_id, owner, expected_generation=record["owner_generation"])
+                        else:
+                            runtime.store.workspace_failed(task_id, owner, getattr(exc, "code", "workspace_filesystem_failure"),
+                                                           str(exc), uncertain=isinstance(exc, GitInterrupted),
+                                                           expected_generation=record["owner_generation"])
+                        return
             if record["config"]["fixture"] == "agent":
                 # Agent runs own a canonical session, not a child process:
-                # no scope, workspace preparation or fixture broker applies.
+                # no scope or fixture broker applies. A bound workspace pins
+                # the session's declared roots inside the prepared checkout.
                 from .agent_run import run_agent
                 run_agent(runtime, record, owner, record["owner_generation"],
                           lambda: stopping, base_url=base_url,
-                          credential_root=credential_root)
+                          credential_root=credential_root,
+                          workspace=working_directory if workspace is not None else None)
                 return
             if record["execution_scope"]["mode"] == "linux_subreaper":
                 try:
@@ -51,21 +74,6 @@ def supervise(runtime, task_id, *, dedicated_worker=False, base_url=None,
                     runtime.store.scope_unavailable(task_id, owner, expected_generation=record["owner_generation"])
                     return
                 process_owner.scope.confirm_empty()
-            working_directory = runtime.directory
-            if preparing:
-                try:
-                    working_directory = Workspaces(runtime, process_owner).prepare(task_id, owner)
-                except ProcessStopped:
-                    raise
-                except (StateError, OSError) as exc:
-                    current = runtime.store.get(task_id)
-                    if current["run_state"] == "stopping" and current["workspace"]["state"] == "requested":
-                        runtime.store.cancel_preparation(task_id, owner, expected_generation=record["owner_generation"])
-                    else:
-                        runtime.store.workspace_failed(task_id, owner, getattr(exc, "code", "workspace_filesystem_failure"),
-                                                       str(exc), uncertain=isinstance(exc, GitInterrupted),
-                                                       expected_generation=record["owner_generation"])
-                    return
             # Admission checks the durable cancellation decision before every
             # child, including the transition from ready workspace to fixture.
             if record["config"]["fixture"] == "terminal":
@@ -81,7 +89,7 @@ def supervise(runtime, task_id, *, dedicated_worker=False, base_url=None,
                 runtime.store.interrupt_owned(task_id, owner, "supervisor_shutdown_child_stopped",
                                               expected_generation=record["owner_generation"])
             elif exc.reason == "cancellation_requested":
-                if preparing and runtime.store.get(task_id)["process_pid"] is None:
+                if workspace is not None and runtime.store.get(task_id)["process_pid"] is None:
                     runtime.store.cancel_preparation(task_id, owner, expected_generation=record["owner_generation"])
                 else:
                     runtime.store.finish(task_id, owner, exc.returncode, expected_generation=record["owner_generation"])

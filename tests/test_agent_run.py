@@ -155,9 +155,10 @@ class AgentRunTests(ProviderTestCase):
         super().setUp()
         self.runtime = Runtime(self.root / "state")
 
-    def submit(self, key="submit-1", **overrides):
+    def submit(self, key="submit-1", workspace=None, **overrides):
         config = agent_request(self.openai_key, **overrides)
-        receipt = self.runtime.store.submit(config, idempotency_key=key)
+        receipt = self.runtime.store.submit(
+            config, idempotency_key=key, workspace_request=workspace)
         return receipt["snapshot"]["task_id"]
 
     def serve(self, event):
@@ -185,8 +186,7 @@ class AgentRunTests(ProviderTestCase):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0], 0)
         with self.assertRaises(Conflict):
             self.runtime.store.session_projection(task_id)
-        for kwargs in ({"workspace_request": {"repository": "/tmp", "base_revision": None}},
-                       {"required_limits": {"memory_bytes": 1024}},
+        for kwargs in ({"required_limits": {"memory_bytes": 1024}},
                        {"sandbox_required": True}):
             with self.assertRaises(Exception):
                 self.runtime.store.submit(agent_request(self.openai_key),
@@ -931,6 +931,51 @@ class AgentRunTests(ProviderTestCase):
         self.assertIn("src/app.py", text)
         self.assertIn("notes.txt", text)
         self.assertNotIn(".env", text)
+
+    def repository(self):
+        from harness_runtime.git_workspace import Git, workspace_request
+        repo = self.root / "source"
+        repo.mkdir()
+        git = Git()
+        git.run(repo, "init", "-q")
+        git.run(repo, "config", "user.name", "Fixture User")
+        git.run(repo, "config", "user.email", "fixture@example.invalid")
+        (repo / "notes.txt").write_text("alpha beta\n")
+        git.run(repo, "add", "--all")
+        git.run(repo, "-c", "commit.gpgSign=false", "commit", "-qm", "initial")
+        return repo, workspace_request(str(repo))
+
+    def test_workspace_binds_roots_to_the_prepared_checkout(self):
+        repo, request = self.repository()
+        task_id = self.submit(workspace=request,
+                              tools=[LIST_TOOL, EDIT_TOOL], policy={})
+        self.serve_turns(tool_turn("list_files", "call_l", path="."),
+                         edit_turn("notes.txt", "alpha", "delta"), TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual(snapshot["reason_code"], "inference_completed")
+        worktree = Path(snapshot["workspace"]["plan"]["path"])
+        self.assertEqual((worktree / "notes.txt").read_text(),
+                         "delta beta\n")
+        policy = self.session(task_id)["metadata"]["policy_ref"]
+        resource = next(r for r in self.session(task_id)["metadata"]["resources"]
+                        if r["resource_id"] == policy["id"])
+        pinned = json.loads(self.runtime.store.database.get_artifact(
+            snapshot["session"]["session_id"], resource["descriptor_ref"]))
+        self.assertEqual(pinned["read_root"], str(worktree))
+        self.assertEqual(pinned["write_root"], str(worktree))
+        # The source checkout is untouched; the edit lives in the worktree.
+        self.assertEqual((repo / "notes.txt").read_text(), "alpha beta\n")
+
+    def test_workspace_rejects_absolute_or_escaping_roots(self):
+        repo, request = self.repository()
+        for root in ("/etc", "../outside"):
+            config = agent_request(self.openai_key,
+                                   policy={"read_root": root})
+            with self.assertRaises(InvalidSnapshot, msg=root):
+                self.runtime.store.submit(config, idempotency_key="w-" + root,
+                                          workspace_request=request)
 
     def test_list_files_fail_closed_paths(self):
         task_id = self.submit(key="l-escape", tools=[LIST_TOOL],

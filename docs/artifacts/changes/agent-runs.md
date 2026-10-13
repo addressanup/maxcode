@@ -17,8 +17,25 @@ fixture broker.
   `allowed_commands`, `command_timeout_seconds`, `network`,
   `requires_approval`, `approval_expiry_seconds`, `budget`), `max_steps`
   and `output_limit`. Agent
-  runs spawn no processes, so `required_limits`, `--sandbox` and
-  workspaces are refused at submit.
+  runs spawn no fixture process, so `required_limits` and `--sandbox`
+  are refused at submit; a `--repository` workspace request is accepted
+  and binds the run to a prepared worktree.
+- Workspace binding: `harness run --fixture agent --repository PATH
+  [--base-revision REV]` prepares the owned worktree before the session
+  starts (same `Workspaces.prepare` path as diagnostic fixtures — locked
+  checkout, recorded plan and identity). The session's declared roots
+  then resolve inside the checkout: `read_root`/`write_root`/
+  `command_root` must be submitted as relative paths (no `..`, no
+  absolute — absolute paths can't name the worktree before it exists)
+  and undeclared roots default to the checkout root. The pinned policy
+  records the resolved absolute paths as evidence. A resumed attempt
+  reuses the bound checkout; interrupting during preparation records
+  `workspace_failed` honestly rather than replaying. The source
+  repository is never touched — edits land in the owned worktree, and
+  `harness diff`/`workspace inspect` report them the same way as for
+  diagnostic runs. The sensitive-file rule exempts
+  `<state>/workspaces/` for exactly this reason: it protects state
+  records, not the declared work area.
 - `submit` leaves `session_id` NULL for agent tasks: the column
   references the sessions table, so the row binds only after the owning
   supervisor creates the session. `bind_agent_session` records it under

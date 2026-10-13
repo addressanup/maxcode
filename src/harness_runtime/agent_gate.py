@@ -376,9 +376,17 @@ def _sensitive(path, state_directory):
         if root is not None:
             try:
                 path.relative_to(root)
-                return True
             except ValueError:
-                pass
+                continue
+            # Owned worktrees live under <state>/workspaces by design: the
+            # rule protects state records, not the declared work area.
+            if root == state_directory:
+                try:
+                    path.relative_to(root / "workspaces")
+                    continue
+                except ValueError:
+                    pass
+            return True
     return False
 
 
