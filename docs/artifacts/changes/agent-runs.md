@@ -95,7 +95,13 @@ fixture broker.
     `write_root` atomically (same-directory temporary + rename,
     ≤ 64 KiB, parent must exist) and reports `wrote`/`overwrote` with
     the byte count. Escapes, missing parents and oversized content are
-    recorded outcomes. `run_command` executes a declared
+    recorded outcomes. Both file tools deny a fixed sensitive-file set
+    wherever a root points — `.env*` env files, private-key names
+    (`id_rsa`, `id_dsa`, `id_ecdsa`, `id_ed25519`) and suffixes
+    (`.pem`, `.key`, `.p12`, `.pfx`), common credential files
+    (`.netrc`, `.pgpass`, `.git-credentials`, `.npmrc`, `.pypirc`) and
+    anything under the runtime state or config directories.
+    `run_command` executes a declared
     `allowed_commands` argv prefix **only inside the OS sandbox**
     (`sandbox.policy_for` + `wrap` — never unsandboxed): argv is
     exec'd without a shell under a minimal environment (no inherited
@@ -127,13 +133,15 @@ fixture broker.
 
 ## Verified
 
-- 41 tests (`tests/test_agent_run.py`): config validation; submit binds
+- 43 tests (`tests/test_agent_run.py`): config validation; submit binds
   `session_inference` with no session row; a text turn ends
   `inference_completed` with the committed message, invocation ref and
   mirrored output and **no** diagnostic checkpoint rows; `read_file`
   dispatches end to end (succeeded op, dispatch ref, content result the
   model receives as `function_call_output`); paths outside the root,
-  undeclared/unexecutable tools and a missing `read_root` deny; an
+  undeclared/unexecutable tools and a missing `read_root` deny;
+  `.env`, `id_rsa` and `*.pem` deny under a broad read root and a
+  sensitive write target denies without touching the filesystem; an
   approval policy parks `awaiting_approval` with its approval record;
   a granted approval authorizes, dispatches and completes; a denied
   approval returns as an observation; the wait times out honestly at

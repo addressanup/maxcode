@@ -110,6 +110,8 @@ def _read_file(store, snapshot, operation, policy, byte_budget=None):
     target = (base / path).resolve()
     if base != target and base not in target.parents:
         return "deny", "path resolves outside the declared read_root", 0
+    if _sensitive(target, store.path.parent):
+        return "deny", "path matches a sensitive-file rule", 0
     try:
         size = target.stat().st_size
     except OSError as exc:
@@ -154,6 +156,8 @@ def _write_file(store, snapshot, operation, policy, byte_budget=None):
     target = (base / path).resolve()
     if base != target and base not in target.parents:
         return "deny", "path resolves outside the declared write_root", 0
+    if _sensitive(target, store.path.parent):
+        return "deny", "path matches a sensitive-file rule", 0
     if not target.parent.is_dir():
         return "error", "the parent directory does not exist", 0
     if target.is_dir():
@@ -230,6 +234,38 @@ def _run_command(store, snapshot, operation, policy, byte_budget=None):
                 output, len(data))
     finally:
         shutil.rmtree(run_tmp, ignore_errors=True)
+
+
+# Names and suffixes file tools never touch, wherever a root points: common
+# credential files, private keys and env files stay denied even inside a
+# broad declared root. The state and config directories are refused too.
+_SENSITIVE_NAMES = frozenset((
+    ".netrc", ".pgpass", ".git-credentials", ".npmrc", ".pypirc",
+    "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"))
+_SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx")
+
+
+def _sensitive(path, state_directory):
+    name = path.name
+    if name in _SENSITIVE_NAMES or name == ".env" or name.startswith(".env."):
+        return True
+    if name.endswith(_SENSITIVE_SUFFIXES):
+        return True
+    for root in (state_directory, _config_root()):
+        if root is not None:
+            try:
+                path.relative_to(root)
+                return True
+            except ValueError:
+                pass
+    return False
+
+
+def _config_root():
+    try:
+        return Path(os.path.realpath(sandbox.config_directory()))
+    except (RuntimeError, OSError):
+        return None
 
 
 _BYTE_BUDGETS = {"read_file": "max_read_bytes", "write_file": "max_write_bytes"}

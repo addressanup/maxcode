@@ -781,6 +781,39 @@ class AgentRunTests(ProviderTestCase):
         self.assertIn("write budget", result["blocks"][-1]["text"])
         self.assertFalse((self.root / "b.txt").exists())
 
+    def test_sensitive_files_deny_inside_a_broad_root(self):
+        for name in (".env", "id_rsa", "server.pem", "notes.txt"):
+            (self.root / name).write_text("data")
+        task_id = self.submit(key="submit-sensitive", tools=[READ_TOOL],
+                              policy={"read_root": str(self.root)})
+        self.serve_turns(read_turn(".env"), read_turn("id_rsa"),
+                         read_turn("server.pem"), read_turn("notes.txt"),
+                         TEXT_TURN)
+        self.claim_run(task_id, approval_wait=0.1, approval_poll=0.05)
+        session = self.session(task_id)
+        operations = session["metadata"]["operations"]
+        for index, operation in enumerate(operations):
+            result = json.loads(self.runtime.store.database.get_artifact(
+                session["session_id"], operation["result_ref"]))
+            if index < 3:
+                self.assertEqual(result["outcome"], "denied", index)
+                self.assertIn("sensitive", result["blocks"][-1]["text"])
+            else:
+                self.assertEqual(result["blocks"][-1]["text"], "data")
+
+    def test_write_to_sensitive_target_denies(self):
+        task_id = self.submit(key="submit-sensitive-write",
+                              tools=[WRITE_TOOL],
+                              policy={"write_root": str(self.root)})
+        self.serve_turns(write_turn(".env", "SECRET=x"), TEXT_TURN)
+        self.claim_run(task_id, approval_wait=0.1, approval_poll=0.05)
+        session = self.session(task_id)
+        operation, = session["metadata"]["operations"]
+        result = json.loads(self.runtime.store.database.get_artifact(
+            session["session_id"], operation["result_ref"]))
+        self.assertEqual(result["outcome"], "denied")
+        self.assertFalse((self.root / ".env").exists())
+
     def command_config(self, commands, **extra):
         return {"tools": [COMMAND_TOOL],
                 "policy": {"command_root": str(self.root),
