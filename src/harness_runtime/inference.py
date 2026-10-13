@@ -18,20 +18,24 @@ from .credentials import describe
 from .providers import ProviderError, complete, count_tokens, profile, validate_invocation
 
 
-def admit(model_id, credential_id, invocation, *, model_epoch=0, base_url=None, root=None):
+def admit(model_id, credential_id, invocation, *, model_epoch=0, counted=None,
+          base_url=None, root=None):
     """Admit one canonical invocation; return its bound normalized result.
 
     Validation and provider/mode compatibility run before any network call;
-    counting runs before the billed dispatch. `model_epoch` is the epoch
-    assigned by the session state manager — epoch 0 while inference is
-    exercised outside a run session.
+    counting runs before the billed dispatch. `counted` supplies a count the
+    caller already made with this profile's counting endpoint (the context
+    manager's selection pass); otherwise admission counts here. `model_epoch`
+    is the epoch assigned by the session state manager — epoch 0 while
+    inference is exercised outside a run session.
     """
     validate_invocation(invocation)
     profile_ = profile(model_id)
     meta = describe(credential_id, root=root)
     mode = meta["mode"]
-    counted = count_tokens(model_id, invocation, credential_id, mode=mode,
-                           base_url=base_url, root=root)
+    if counted is None:
+        counted = count_tokens(model_id, invocation, credential_id, mode=mode,
+                               base_url=base_url, root=root)
     window = profile_["usable_window_tokens"]
     if counted > window:
         raise ProviderError(

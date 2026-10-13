@@ -22,9 +22,12 @@ import json
 import uuid
 
 from harness_state import Artifact, Conflict, InvalidSnapshot, NotFound
-from .credentials import CredentialUnavailable
+from harness_agent.context import (POLICY_KEYS as CONTEXT_POLICY_KEYS,
+                                   reduce_context, elision_stub)
+from .credentials import CredentialUnavailable, describe
 from .inference import admit
-from .providers import ProviderError, profile as model_profile
+from .providers import (ProviderError, count_tokens,
+                        profile as model_profile)
 
 TEXT = "text/plain; charset=utf-8"
 ASSISTANT_MEDIA = "application/vnd.maxcode.assistant-message+json"
@@ -47,19 +50,56 @@ def _text(store, session_id, ref):
     return store.get_artifact(session_id, ref).decode("utf-8")
 
 
-def _project(snapshot, store, target_provider=None):
+def _elided_operations(snapshot, store):
+    """Operation IDs whose result bodies project as stubs.
+
+    Elision marks are durable: each committed assistant turn records the
+    set it applied in its invocation evidence, and every later projection
+    unions them — a stubbed result stays stubbed even if it re-enters a
+    later window (the study's sticky-elision rule).
+    """
+    marked: set = set()
+    for message in snapshot["conversation"]["messages"]:
+        if message["role"] != "assistant":
+            continue
+        blob = json.loads(
+            store.get_artifact(snapshot["session_id"], message["content_ref"]))
+        context = (blob.get("invocation") or {}).get("context") or {}
+        marked.update(context.get("elided") or ())
+    return marked
+
+
+def _truncate_result_block(block, limit, source_id):
+    """An oversized result body truncates in the projection with a marker."""
+    text = block.get("text")
+    if block.get("type") != "text" or type(text) is not str or len(text) <= limit:
+        return block
+    return {"type": "text",
+            "text": text[:limit] + "\n[truncated: %d chars omitted; source "
+                    "retained as %s. Re-read or re-run for the full body.]"
+                    % (len(text) - limit, source_id)}
+
+
+def _project(snapshot, store, target_provider=None, wire_map=None, context=None):
     """Rebuild the canonical invocation from the snapshot's own records.
 
     `target_provider` marks a switch projection: opaque continuations the
     source provider alone understands (`source_profile_only`) are omitted
     from the request — the canonical records keep them, only the target's
-    wire shape drops them.
+    wire shape drops them. `wire_map` collects each message's rendered wire
+    item for the context manager's per-item counts; `context` is the model
+    profile's staged-context policy — it renders sticky elision stubs and
+    truncates oversized result bodies before any reduction stage.
     """
     session_id = snapshot["session_id"]
     instructions = "\n\n".join(
         _text(store, session_id, entry["content_ref"])
         for entry in snapshot["instructions"])
     items = []
+    elided_ops = _elided_operations(snapshot, store) if context else set()
+    operations = ({op["operation_id"]: op
+                   for op in snapshot["metadata"]["operations"]}
+                  if context else {})
     extensions = {e["content_ref"]["id"]: e
                   for e in snapshot["metadata"]["provider_extensions"]}
     for message in snapshot["conversation"]["messages"]:
@@ -67,11 +107,32 @@ def _project(snapshot, store, target_provider=None):
         if role == "user":
             items.append({"role": "user", "content": [
                 {"type": "text", "text": _text(store, session_id, message["content_ref"])}]})
+            if wire_map is not None:
+                wire_map[message["message_id"]] = items[-1]
             continue
         document = json.loads(store.get_artifact(session_id, message["content_ref"]))
         if role == "tool":
+            blocks = document["blocks"]
+            if context is not None:
+                operation = operations.get(
+                    (message.get("operation_ids") or [None])[0])
+                if (operation is not None
+                        and operation["operation_id"] in elided_ops):
+                    body = "".join(block.get("text", "")
+                                   for block in blocks
+                                   if block.get("type") == "text")
+                    blocks = [{"type": "text", "text": elision_stub(
+                        operation["operation_id"], operation["tool_name"],
+                        operation["state"], body, operation["result_ref"]["id"],
+                        context["stub_excerpt_chars"])}]
+                else:
+                    blocks = [_truncate_result_block(
+                        block, context["truncate_chars"],
+                        message["content_ref"]["id"]) for block in blocks]
             items.append({"type": "tool_result", "call_id": document["call_id"],
-                          "content": document["blocks"]})
+                          "content": blocks})
+            if wire_map is not None:
+                wire_map[message["message_id"]] = items[-1]
             continue
         content = []
         for block in document["blocks"]:
@@ -90,6 +151,8 @@ def _project(snapshot, store, target_provider=None):
             else:
                 content.append(block)
         items.append({"role": "assistant", "content": content})
+        if wire_map is not None:
+            wire_map[message["message_id"]] = items[-1]
     invocation = {"instructions": instructions, "items": items}
     registry_ref = snapshot["metadata"]["tool_registry_ref"]["id"]
     if registry_ref != "none":
@@ -100,6 +163,107 @@ def _project(snapshot, store, target_provider=None):
         invocation["tools"] = json.loads(
             store.get_artifact(session_id, registry["descriptor_ref"]))
     return invocation
+
+
+# Per-item counting is bounded: beyond this many rendered items the request
+# is too deep in the soft band for item-wise counts, and a hard-limited
+# request reports context_not_representable rather than spending them.
+ITEM_COUNT_LIMIT = 64
+
+
+def _reduce_request(snapshot, store, invocation, wire_map, context, *,
+                    model_id, credential_id, mode, base_url=None, root=None):
+    """Apply the staged-context policy's first stage to one request.
+
+    Returns (invocation, evidence, counted) — possibly the same invocation
+    (outcome `unchanged`) or a rebuilt one with newly-elided stubs. The
+    evidence record rides inside the committed turn's invocation blob.
+    Raises ProviderError(context_not_representable) when the policy cannot
+    fit the request — distillation is the second stage and not implemented.
+    """
+    elided_ops = _elided_operations(snapshot, store)
+    operations = {op["operation_id"]: op
+                  for op in snapshot["metadata"]["operations"]}
+    op_turn = {}
+    for message in snapshot["conversation"]["messages"]:
+        if message["role"] == "assistant":
+            for op_id in message.get("operation_ids") or ():
+                op_turn[op_id] = message["event_sequence"]
+
+    def count_piece(partial):
+        return count_tokens(model_id, partial, credential_id, mode=mode,
+                            base_url=base_url, root=root)
+
+    items = [{"id": "instructions", "kind": "fixed",
+              "tokens": count_piece({"instructions": invocation["instructions"],
+                                     "items": []})}]
+    stubs = {}
+    for message in snapshot["conversation"]["messages"]:
+        message_id = message["message_id"]
+        wire = wire_map[message_id]
+        if message["role"] == "user":
+            items.append({"id": message_id, "kind": "fixed",
+                          "tokens": count_piece({"instructions": None,
+                                                 "items": [wire]})})
+            continue
+        if message["role"] == "assistant":
+            items.append({"id": message_id, "kind": "message",
+                          "turn": message["event_sequence"],
+                          "tokens": count_piece({"instructions": None,
+                                                 "items": [wire]})})
+            continue
+        operation = operations.get(
+            (message.get("operation_ids") or [None])[0])
+        item = {"id": message_id, "kind": "tool_result",
+                "turn": op_turn.get((operation or {}).get("operation_id"),
+                                    message["event_sequence"]),
+                "state": operation["state"] if operation else "unknown",
+                "tokens": count_piece({"instructions": None, "items": [wire]})}
+        if operation is not None and operation["state"] in ("succeeded", "failed"):
+            body = "".join(block.get("text", "") for block in wire["content"]
+                           if block.get("type") == "text")
+            stub = elision_stub(operation["operation_id"], operation["tool_name"],
+                                operation["state"], body,
+                                operation["result_ref"]["id"],
+                                context["stub_excerpt_chars"])
+            stub_wire = dict(wire, content=[{"type": "text", "text": stub}])
+            item["stub_tokens"] = count_piece({"instructions": None,
+                                               "items": [stub_wire]})
+            stubs[message_id] = (operation["operation_id"], stub_wire)
+        if operation is not None and operation["operation_id"] in elided_ops:
+            item["elided"] = True
+            item["tokens"] = item.get("stub_tokens", item["tokens"])
+        items.append(item)
+    if len(items) > ITEM_COUNT_LIMIT:
+        raise ProviderError("The request has too many items for context "
+                            "reduction (%d > %d)" % (len(items), ITEM_COUNT_LIMIT),
+                            reason="context_not_representable")
+    selection = reduce_context(
+        {key: context[key] for key in CONTEXT_POLICY_KEYS}, items)
+    if selection["outcome"] in ("distill", "blocked"):
+        raise ProviderError(
+            "The projection needs %d input tokens after elision; no "
+            "distillation stage is implemented" % selection["projected_tokens"],
+            reason="context_not_representable")
+    if selection["newly_elided"]:
+        for message_id in selection["newly_elided"]:
+            operation_id, stub_wire = stubs[message_id]
+            wire_map[message_id].update(stub_wire)
+            elided_ops.add(operation_id)
+        counted = count_tokens(model_id, invocation, credential_id, mode=mode,
+                               base_url=base_url, root=root)
+        if counted > context["window_tokens"]:
+            raise ProviderError(
+                "The reduced invocation still needs %d input tokens; "
+                "%s admits %d" % (counted, model_id, context["window_tokens"]),
+                reason="context_not_representable")
+    else:
+        counted = None  # the caller's pre-reduction count stands
+    evidence = {"outcome": selection["outcome"],
+                "elided": sorted(elided_ops),
+                "total_tokens": selection["total_tokens"],
+                "projected_tokens": selection["projected_tokens"]}
+    return invocation, evidence, counted
 
 
 def create(store, *, task_id, run_id, task_request, instructions, model_id,
@@ -244,8 +408,6 @@ def swap_model(store, session_id, to_model_id, credential_id, *,
     recorded: blocked/aborted hold the source binding, failed_after_commit
     holds the target. Returns the terminal swap record.
     """
-    from .providers import count_tokens
-    from .credentials import describe
     target = model_profile(to_model_id)
     snapshot = store.get(session_id)
     metadata = snapshot["metadata"]
@@ -298,14 +460,28 @@ def swap_model(store, session_id, to_model_id, credential_id, *,
         # A cross-provider target gets the model-independent projection:
         # source-only continuations stay in canonical records but leave
         # the request.
+        target_context = (target.get("harness_configuration") or {}).get("context")
+        wire_map: dict = {}
         invocation = _project(
             snapshot, store,
             target_provider=(target["provider"]
                              if target["provider"] != source["provider"]
-                             else None))
+                             else None),
+            wire_map=wire_map, context=target_context)
+        mode = describe(credential_id, root=root)["mode"]
         counted = count_tokens(to_model_id, invocation, credential_id,
-                               mode=describe(credential_id, root=root)["mode"],
-                               base_url=base_url, root=root)
+                               mode=mode, base_url=base_url, root=root)
+        if (target_context is not None
+                and counted >= target_context["window_tokens"]
+                * target_context["soft_permille"] // 1000):
+            # The target's own stage-1 reduction runs inside the fence; a
+            # still-oversized request blocks the switch.
+            invocation, _, reduced = _reduce_request(
+                snapshot, store, invocation, wire_map, target_context,
+                model_id=to_model_id, credential_id=credential_id, mode=mode,
+                base_url=base_url, root=root)
+            if reduced is not None:
+                counted = reduced
         if counted > target["usable_window_tokens"]:
             raise ProviderError(
                 "the projected request needs %d tokens; %s admits %d"
@@ -349,13 +525,38 @@ def step(store, session_id, credential_id, *, base_url=None, root=None):
         raise InvalidSnapshot("Only canonical sessions accept inference steps")
     _fence_swap(snapshot)
     model_id = snapshot["metadata"]["model_profile_ref"]["id"]
-    provider = model_profile(model_id)["provider"]
+    profile_ = model_profile(model_id)
+    provider = profile_["provider"]
+    context = (profile_.get("harness_configuration") or {}).get("context")
     # Provider-native continuations stay recorded but never reach a wire
     # their provider did not author — a swapped session drops the source
     # model's opaque blocks from every later request.
-    invocation = _project(snapshot, store, target_provider=provider)
+    wire_map: dict = {}
+    invocation = _project(snapshot, store, target_provider=provider,
+                          wire_map=wire_map, context=context)
+    mode = describe(credential_id, root=root)["mode"]
+    counted = count_tokens(model_id, invocation, credential_id, mode=mode,
+                           base_url=base_url, root=root)
+    evidence = None
+    if (context is not None
+            and counted >= context["window_tokens"] * context["soft_permille"] // 1000):
+        invocation, evidence, reduced = _reduce_request(
+            snapshot, store, invocation, wire_map, context,
+            model_id=model_id, credential_id=credential_id, mode=mode,
+            base_url=base_url, root=root)
+        if reduced is not None:
+            counted = reduced
     record = admit(model_id, credential_id, invocation,
-                   model_epoch=snapshot["model_epoch"], base_url=base_url, root=root)
+                   model_epoch=snapshot["model_epoch"], counted=counted,
+                   base_url=base_url, root=root)
+    if evidence is not None:
+        record["context"] = evidence
+    elif context is not None:
+        # Even an unchanged projection records which elision marks applied.
+        record["context"] = {"outcome": "unchanged",
+                             "elided": sorted(_elided_operations(snapshot, store)),
+                             "total_tokens": counted,
+                             "projected_tokens": counted}
 
     sequence = snapshot["conversation"]["through_sequence"] + 1
     artifacts = []

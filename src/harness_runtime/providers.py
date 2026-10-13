@@ -71,22 +71,32 @@ class ModelProfile(dict):
             raise AttributeError(name)
 
 
-# Pinned by the model evaluation plan. `harness_configuration` stays None
-# until the evaluation records a setup for each model; nothing may inherit a
-# configuration across models.
+# Pinned by the model evaluation plan. `harness_configuration` records each
+# model's evaluated setup; nothing may inherit a configuration across models.
+# The staged-context policy pins the study's starting thresholds (soft 0.60,
+# hard 0.85, recent 0.30 of the usable window, ≥2 recent turns verbatim,
+# single results truncated at 24k characters) until the evaluation replaces
+# them per model — they are starting values, not normative constants.
+def _context_policy(window_tokens):
+    return {"window_tokens": window_tokens, "soft_permille": 600,
+            "hard_permille": 850, "recent_permille": 300, "recent_turns": 2,
+            "bulky_tokens": 2048, "summary_tokens": 4096,
+            "truncate_chars": 24_000, "stub_excerpt_chars": 512}
+
+
 PROFILES = {
     "gpt-6.1-sol": ModelProfile(
         id="gpt-6.1-sol", provider="openai", api="responses", model="gpt-6.1-sol",
         usable_window_tokens=256_000, output_limit_tokens=32_768,
         counting="input_tokens", credential_modes=("api_key", "chatgpt_plan"),
         reasoning_efforts=("low", "medium", "high", "xhigh", "max"), default_effort="medium",
-        harness_configuration=None),
+        harness_configuration={"context": _context_policy(256_000)}),
     "claude-haiku-5-5": ModelProfile(
         id="claude-haiku-5-5", provider="anthropic", api="messages", model="claude-haiku-5-5",
         usable_window_tokens=96_000, output_limit_tokens=32_768,
         counting="count_tokens", credential_modes=("api_key",),
         reasoning_efforts=("low", "medium", "high"), default_effort="medium",
-        harness_configuration=None),
+        harness_configuration={"context": _context_policy(96_000)}),
 }
 
 _CONTEXT_MARKERS = ("context_length", "context window", "maximum context", "too many tokens",

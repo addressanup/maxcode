@@ -275,7 +275,8 @@ class SessionTests(ProviderTestCase):
             self.store, snapshot["session_id"], "claude-haiku-5-5",
             self.anthropic_key, base_url=self.base, root=self.root)
         self.assertEqual(record["status"], "blocked")
-        self.assertEqual(record["reason_code"], "context_window")
+        # The target's own reduction stage runs first; nothing can give way.
+        self.assertEqual(record["reason_code"], "context_not_representable")
         committed = self.store.get(snapshot["session_id"])
         validate_snapshot(committed)
         self.assertEqual(committed["model_epoch"], 0)
@@ -438,6 +439,102 @@ class DriveTests(SessionTests):
         sent = json.loads(StubProvider.calls[-1][3])
         self.assertIn("function_call_output",
                       [item["type"] for item in sent["input"]])
+
+    def _scaled_counts(self, factor):
+        """Count route: input_tokens = rendered request size × factor."""
+        def count():
+            body = StubProvider.calls[-1][3]
+            return (200, "application/json",
+                    json.dumps({"input_tokens": len(body) * factor}).encode())
+        StubProvider.routes["/v1/responses/input_tokens"] = count
+
+    def _tool_result(self, session_id, operation_id, call_id, text, index):
+        record_tool_result(
+            self.store, session_id, operation_id, succeeded=True,
+            blocks=[{"type": "text", "text": text}], call_id=call_id,
+            dispatch_record_ref="dispatch-%d" % index,
+            idempotency_key="result-%d" % index)
+
+    def test_elision_stubs_a_bulky_result_under_soft_pressure(self):
+        snapshot = self.open_session()
+        bulky = "line of tool output\n" * 2200  # ~44 KB rendered body
+        pending = []
+        for index in range(3):
+            self.serve()
+            outcome = drive(self.store, snapshot["session_id"],
+                            self.openai_key, base_url=self.base, root=self.root)
+            pending.append(outcome["pending_operations"][0])
+            self._tool_result(snapshot["session_id"], pending[-1], "call_9",
+                              bulky if index == 0 else "ok", index + 1)
+        op_one = pending[0]
+        # Three turns put the bulky result outside the two-turn recent
+        # window; ~266 KB request at ×6 sits over the 153.6k soft band but
+        # under the 256k window once that one result stubs.
+        self._scaled_counts(6)
+        self.route("/v1/responses", 200, sse(COMPLETED), "text/event-stream")
+        outcome = step(self.store, snapshot["session_id"], self.openai_key,
+                       base_url=self.base, root=self.root)
+        blob = json.loads(self.store.get_artifact(
+            snapshot["session_id"],
+            outcome["snapshot"]["conversation"]["messages"][-1]["content_ref"]))
+        context = blob["invocation"]["context"]
+        self.assertEqual(context["outcome"], "elided")
+        self.assertEqual(context["elided"], [op_one])
+        # The dispatched request carries the stub, not the 44 KB body.
+        sent = json.loads(StubProvider.calls[-1][3])
+        outputs = [i for i in sent["input"]
+                   if i["type"] == "function_call_output"]
+        first = outputs[0]["output"]
+        self.assertIn("tool output elided: operation " + op_one, first)
+        self.assertIn("read or re-run", first)
+        self.assertLess(len(first), 1000)
+        self.assertNotIn("line of tool output", first)
+        # Sticky: a later projection still stubs it, no full body.
+        self.serve()
+        step(self.store, snapshot["session_id"], self.openai_key,
+             base_url=self.base, root=self.root)
+        sent = json.loads(StubProvider.calls[-1][3])
+        outputs = [i for i in sent["input"]
+                   if i["type"] == "function_call_output"]
+        self.assertIn("tool output elided", outputs[0]["output"])
+        committed = self.store.get(snapshot["session_id"])
+        validate_snapshot(committed)
+
+    def test_oversized_result_truncates_with_a_marker(self):
+        snapshot = self.open_session()
+        self.serve()
+        outcome = drive(self.store, snapshot["session_id"], self.openai_key,
+                        base_url=self.base, root=self.root)
+        op = outcome["pending_operations"][0]
+        self._tool_result(snapshot["session_id"], op, "call_9",
+                          "x" * 30_000, 1)  # over the 24k truncation bound
+        self._scaled_counts(1)  # small request — no reduction stage needed
+        self.route("/v1/responses", 200, sse(COMPLETED), "text/event-stream")
+        step(self.store, snapshot["session_id"], self.openai_key,
+             base_url=self.base, root=self.root)
+        sent = json.loads(StubProvider.calls[-1][3])
+        output = [i for i in sent["input"]
+                  if i["type"] == "function_call_output"][0]["output"]
+        self.assertIn("truncated: 6000 chars omitted", output)
+        self.assertIn("Re-read or re-run", output)
+
+    def test_hard_overflow_without_distillation_blocks_honestly(self):
+        # Fixed content is never elidable: 300 KB of instructions alone
+        # cannot fit the 256k window at any reduction stage.
+        snapshot = create(self.store, task_id="task-big", run_id="run-big",
+                          task_request="Try.",
+                          instructions=[("system", "rule " * 60_000)],
+                          model_id="gpt-6.1-sol")
+        self._scaled_counts(1)  # ~300 KB fixed: nothing can be given up
+        self.route("/v1/responses", 200, sse(COMPLETED), "text/event-stream")
+        before = self.store.get(snapshot["session_id"])["state_version"]
+        with self.assertRaises(ProviderError) as caught:
+            step(self.store, snapshot["session_id"], self.openai_key,
+                 base_url=self.base, root=self.root)
+        self.assertEqual(caught.exception.reason, "context_not_representable")
+        # A blocked dispatch commits nothing.
+        self.assertEqual(self.store.get(snapshot["session_id"])["state_version"],
+                         before)
 
 
 if __name__ == "__main__":

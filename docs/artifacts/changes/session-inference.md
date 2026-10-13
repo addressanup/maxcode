@@ -98,7 +98,45 @@ under the state-version and model-epoch compare-and-set.
   the projection ends `blocked` with the source binding intact and the
   fence holding; a switch-back is a new swap advancing one more epoch;
   same-profile and unknown targets conflict before any network call.
+- Context reduction verified end to end: a bulky succeeded result outside
+  the recent window is replaced on the wire by the deterministic
+  `elision_stub`, the turn's committed invocation blob records
+  `context: {outcome, elided, total_tokens, projected_tokens}`, and the
+  next projection keeps the stub without re-running reduction (sticky
+  elision); a 30 KB result body truncates at the profile's
+  `truncate_chars` with an explicit retained-source marker; fixed content
+  that cannot fit any stage fails admission with
+  `context_not_representable` and commits nothing. `step` and the swap
+  coordinator share `_reduce_request`, so a swap validates the target
+  model's window under the target's own context policy.
 - No secret material appears in snapshots, artifacts or events.
+
+## How context reduction works
+
+- The model profile carries `harness_configuration.context`: window plus
+  the policy's permille thresholds, per-model and pinned (starting values
+  from the harness-design study, not evaluated constants).
+- Every step counts the rendered request once through the profile's own
+  counting endpoint. At the soft threshold, `_reduce_request` counts each
+  rendered piece (`instructions`, each message, each tool result and its
+  stub) through the same endpoint — the provider never sees a guessed
+  number.
+- `harness_agent.context.reduce_context` selects only elidable items:
+  bulky (`>= bulky_tokens`) tool results in `succeeded`/`failed` state,
+  outside the recent window (`recent_turns` plus `recent_permille` of the
+  window), unpinned, whose stub is smaller. Selection is pure — it never
+  touches stored records.
+- The projector rewrites only the wire items; canonical message and
+  result bytes are untouched, and the stub points at the retained source
+  artifact. A result once elided stays elided in later projections via
+  the `context.elided` list each committed turn records.
+- A single oversized result body truncates to `truncate_chars` with a
+  `[truncated: N chars omitted; source retained as ...]` marker — still
+  faithful about what the model actually saw.
+- If nothing fits after elision the dispatch is blocked with
+  `ProviderError(reason="context_not_representable")` and nothing
+  commits; `admit` takes the already-computed count so no call is billed
+  twice.
 
 ## Honest limits
 
@@ -119,3 +157,8 @@ under the state-version and model-epoch compare-and-set.
   a swap stuck in a holding phase, or a terminal fence, needs a recorded
   recovery action that does not exist yet. `agent-runs.md` covers the
   task-facing request path.
+- Context reduction runs stage 1 only: `reduce_context` can still select
+  `distill`, but no distiller exists, so that outcome fails admission
+  with `context_not_representable` like a hard block. Reduction is
+  bounded by `ITEM_COUNT_LIMIT = 64` pieces — a request with more items
+  fails honestly rather than spending unbounded counting calls.
