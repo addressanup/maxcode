@@ -31,6 +31,7 @@ ASSISTANT_MEDIA = "application/vnd.maxcode.assistant-message+json"
 TOOL_MEDIA = "application/vnd.maxcode.tool-result+json"
 JSON_MEDIA = "application/json"
 TOOLS_RESOURCE = "resource-tools"
+POLICY_RESOURCE = "resource-policy"
 
 
 def _artifact(artifact_id, media_type, data):
@@ -89,14 +90,16 @@ def _project(snapshot, store):
 
 
 def create(store, *, task_id, run_id, task_request, instructions, model_id,
-           tools=None, session_id=None, idempotency_key=None, refs=None):
+           tools=None, policy=None, session_id=None, idempotency_key=None, refs=None):
     """Open a schema-v1 session: the task request is message 1.
 
     `instructions` is a list of (authority, text) pairs recorded verbatim as
     protected records; `tools` is the declared tool list, stored as an
     opaque resource's descriptor so later steps rebuild the identical
-    request. `refs` supplies the opaque record references (workspace,
-    policy, contract, budget); missing ones get explicit `none` placeholders.
+    request. `policy` is the runtime-owned gate descriptor (read_root,
+    requires_approval), pinned the same way. `refs` supplies the opaque
+    record references (workspace, policy, contract, budget); missing ones
+    get explicit `none` placeholders.
     """
     model_profile(model_id)  # sessions pin evaluated profiles only
     session_id = session_id or "session-" + uuid.uuid4().hex[:12]
@@ -125,6 +128,13 @@ def create(store, *, task_id, run_id, task_request, instructions, model_id,
             "recovery_class": "retained_by_owner", "codec_version": 1,
             "descriptor_ref": blob("artifact-tools", JSON_MEDIA, tools),
             "checkpoint_ref": None, "credential_ref": None})
+    if policy is not None:
+        resources.append({
+            "resource_id": POLICY_RESOURCE, "kind": "opaque",
+            "owner_ref": run_id, "owner_generation": 1, "state": "live",
+            "recovery_class": "retained_by_owner", "codec_version": 1,
+            "descriptor_ref": blob("artifact-policy", JSON_MEDIA, policy),
+            "checkpoint_ref": None, "credential_ref": None})
     refs = refs or {}
     snapshot = {
         "schema_version": 1, "session_id": session_id, "task_id": task_id,
@@ -141,7 +151,8 @@ def create(store, *, task_id, run_id, task_request, instructions, model_id,
             "summary": None},
         "metadata": {
             "workspace_ref": refs.get("workspace_ref", placeholder),
-            "policy_ref": refs.get("policy_ref", placeholder),
+            "policy_ref": ({"id": POLICY_RESOURCE, "version": 1} if policy is not None
+                           else refs.get("policy_ref", placeholder)),
             "completion_contract_ref": refs.get("completion_contract_ref", placeholder),
             "tool_registry_ref": ({"id": TOOLS_RESOURCE, "version": 1} if tools is not None
                                   else placeholder),
@@ -295,6 +306,47 @@ def drive(store, session_id, credential_id, *, max_steps=16, base_url=None, root
                     "pending_operations": _pending(outcome["snapshot"])}
         return {"outcome": "completed",
                 "stop_reason": outcome["invocation"]["stop_reason"], "steps": steps}
+
+
+def record_denial(store, session_id, operation_id, *, call_id, reason,
+                  notice=None, decision_ref="policy-gate", idempotency_key=None):
+    """Commit a policy denial: proposed → failed with the denial as result.
+
+    The denial text is the operation's result artifact and the next tool
+    message, so the model observes it like any other outcome.
+    """
+    snapshot = store.get(session_id)
+    operations = {op["operation_id"]: op for op in snapshot["metadata"]["operations"]}
+    operation = operations.get(operation_id)
+    if operation is None:
+        raise NotFound("Unknown operation %s" % operation_id)
+    if operation["state"] != "proposed":
+        raise Conflict("Only a proposed operation can be denied")
+    blocks = ([{"type": "text", "text": notice}] if notice else []) + [
+        {"type": "text", "text": reason}]
+    blob = _artifact("artifact-denial-%s" % operation_id, TOOL_MEDIA,
+                     {"call_id": call_id, "outcome": "denied", "blocks": blocks})
+    sequence = snapshot["conversation"]["through_sequence"] + 1
+    document = dict(snapshot)
+    document["state_version"] = snapshot["state_version"] + 1
+    metadata = dict(snapshot["metadata"])
+    metadata["operations"] = [dict(op, state="failed", result_ref=blob.reference)
+                              if op["operation_id"] == operation_id else op
+                              for op in snapshot["metadata"]["operations"]]
+    document["metadata"] = metadata
+    conversation = dict(snapshot["conversation"])
+    conversation["through_sequence"] = sequence
+    conversation["messages"] = snapshot["conversation"]["messages"] + [{
+        "message_id": "message-%04d" % sequence, "event_sequence": sequence,
+        "role": "tool", "trust": "tool_output",
+        "source_ref": {"id": decision_ref, "version": 1},
+        "content_ref": blob.reference, "operation_ids": [operation_id]}]
+    document["conversation"] = conversation
+    receipt = store.commit(document, expected_version=snapshot["state_version"],
+                           expected_epoch=snapshot["model_epoch"],
+                           idempotency_key=idempotency_key or "deny-%s" % operation_id,
+                           artifacts=[blob])
+    return {"snapshot": receipt.snapshot, "operation_id": operation_id}
 
 
 _RESULT_PATH = {"proposed": ["authorized", "dispatched", "running"],

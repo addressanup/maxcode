@@ -52,7 +52,8 @@ class StubProvider(BaseHTTPRequestHandler):
         self._answer()
 
     def _answer(self):
-        status, content_type, payload = self.routes.get(self.path, (500, "application/json", b"{}"))
+        entry = self.routes.get(self.path, (500, "application/json", b"{}"))
+        status, content_type, payload = entry() if callable(entry) else entry
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(payload)))

@@ -33,13 +33,32 @@ TOOL_TURN = {"type": "response.completed",
                                "content": [{"type": "output_text", "text": "one moment"}]}],
                           "usage": {}}}
 
+READ_TURN = {"type": "response.completed",
+             "response": {"id": "resp_3", "status": "completed", "model": "gpt-6.1-sol",
+                          "output": [
+                              {"type": "function_call", "call_id": "call_r",
+                               "name": "read_file", "arguments": "{\"path\": \"notes.txt\"}"}],
+                          "usage": {}}}
+
+
+def read_turn(path):
+    event = json.loads(json.dumps(READ_TURN))
+    event["response"]["output"][0]["arguments"] = json.dumps({"path": path})
+    return event
+
+
+READ_TOOL = {"name": "read_file", "description": "Read a file inside the root",
+             "parameters": {"type": "object",
+                            "properties": {"path": {"type": "string"}},
+                            "required": ["path"]}}
+
 
 def agent_request(credential, **overrides):
     config = {"fixture": "agent", "model": "gpt-6.1-sol",
               "credential": credential, "task": "List the directory.",
               "instructions": [{"authority": "system",
                                 "text": "You are a coding agent."}],
-              "tools": None, "max_steps": 8, "output_limit": 4096}
+              "tools": None, "policy": {}, "max_steps": 8, "output_limit": 4096}
     config.update(overrides)
     return config
 
@@ -83,6 +102,14 @@ class AgentRunTests(ProviderTestCase):
         self.route("/v1/responses/input_tokens", 200, b'{"input_tokens": 42}')
         self.route("/v1/responses", 200, sse(event), "text/event-stream")
 
+    def serve_turns(self, *events):
+        """Answer each billed call with the next event, repeating the last."""
+        queue = list(events)
+        self.route("/v1/responses/input_tokens", 200, b'{"input_tokens": 42}')
+        StubProvider.routes["/v1/responses"] = (
+            lambda: (200, "text/event-stream",
+                     sse(queue.pop(0) if queue else events[-1])))
+
     def session(self, task_id):
         session_id = self.runtime.store.get(task_id)["session"]["session_id"]
         return self.runtime.store.database.get(session_id)
@@ -123,7 +150,7 @@ class AgentRunTests(ProviderTestCase):
                 "SELECT COUNT(*) FROM runtime_session_events WHERE task_id = ?",
                 (task_id,)).fetchone()[0], 0)
 
-    def test_tool_proposals_finish_awaiting_dispatch(self):
+    def test_unexecutable_tools_are_denied_until_the_step_limit(self):
         task_id = self.submit(tools=[{"name": "ls", "description": "list",
                                       "parameters": {"type": "object"}}])
         self.serve(TOOL_TURN)
@@ -131,9 +158,103 @@ class AgentRunTests(ProviderTestCase):
                   credential_root=self.root)
         snapshot = self.runtime.store.get(task_id)
         self.assertEqual((snapshot["run_state"], snapshot["reason_code"]),
-                         ("finished", "awaiting_tool_dispatch"))
+                         ("finished", "step_limit"))
+        session = self.session(task_id)
+        operations = session["metadata"]["operations"]
+        self.assertEqual([op["state"] for op in operations], ["failed"] * 8)
+        denials = [m for m in session["conversation"]["messages"]
+                   if m["role"] == "tool"]
+        document = json.loads(self.runtime.store.database.get_artifact(
+            session["session_id"], denials[0]["content_ref"]))
+        self.assertEqual(document["outcome"], "denied")
+        self.assertEqual(document["call_id"], "call_9")
+        self.assertIn("no executor", document["blocks"][-1]["text"])
+
+    def test_read_file_dispatches_and_the_run_completes(self):
+        (self.root / "notes.txt").write_text("remember this")
+        task_id = self.submit(tools=[READ_TOOL],
+                              policy={"read_root": str(self.root)})
+        self.serve_turns(read_turn("notes.txt"), TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual((snapshot["run_state"], snapshot["reason_code"]),
+                         ("finished", "inference_completed"))
+        session = self.session(task_id)
+        operation, = session["metadata"]["operations"]
+        self.assertEqual(operation["state"], "succeeded")
+        self.assertTrue(operation["dispatch_record_ref"].startswith("dispatch-"))
+        result = json.loads(self.runtime.store.database.get_artifact(
+            session["session_id"], operation["result_ref"]))
+        self.assertEqual(result["call_id"], "call_r")
+        self.assertEqual(result["blocks"][0]["text"], "remember this")
+        # The model saw the tool result as a normal tool_result item.
+        sent = json.loads(StubProvider.calls[-1][3])
+        result_item = [i for i in sent["input"] if i.get("type") == "function_call_output"]
+        self.assertEqual(json.loads(result_item[0]["output"])[0]["text"],
+                         "remember this")
+
+    def test_paths_outside_the_root_are_denied(self):
+        (self.root / "notes.txt").write_text("remember this")
+        task_id = self.submit(tools=[READ_TOOL],
+                              policy={"read_root": str(self.root)})
+        self.serve_turns(read_turn("../escape.txt"), TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        session = self.session(task_id)
+        operation, = session["metadata"]["operations"]
+        self.assertEqual(operation["state"], "failed")
+        result = json.loads(self.runtime.store.database.get_artifact(
+            session["session_id"], operation["result_ref"]))
+        self.assertEqual(result["outcome"], "denied")
+        self.assertIn("outside", result["blocks"][-1]["text"])
+
+    def test_read_file_without_a_root_is_denied(self):
+        task_id = self.submit(tools=[READ_TOOL])
+        self.serve_turns(read_turn("notes.txt"), TEXT_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        operation, = self.session(task_id)["metadata"]["operations"]
+        result = json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], operation["result_ref"]))
+        self.assertEqual(result["outcome"], "denied")
+        self.assertIn("read_root", result["blocks"][-1]["text"])
+
+    def test_approval_policy_parks_the_proposal(self):
+        task_id = self.submit(tools=[READ_TOOL],
+                              policy={"read_root": str(self.root),
+                                      "requires_approval": ["read_file"]})
+        self.serve(READ_TURN)
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual((snapshot["run_state"], snapshot["reason_code"]),
+                         ("finished", "awaiting_approval"))
+        session = self.session(task_id)
+        operation, = session["metadata"]["operations"]
+        self.assertEqual(operation["state"], "awaiting_approval")
+        self.assertEqual(operation["approval_ref"], "approval-" + operation["operation_id"])
+        self.assertEqual(session["metadata"]["approval_refs"],
+                         [{"id": operation["approval_ref"], "version": 1}])
+
+    def test_repeated_failures_stop_before_the_step_limit(self):
+        task_id = self.submit(tools=[READ_TOOL], max_steps=16,
+                              policy={"read_root": str(self.root)})
+        self.serve(read_turn("missing.txt"))
+        supervise(self.runtime, task_id, base_url=self.base,
+                  credential_root=self.root)
+        snapshot = self.runtime.store.get(task_id)
+        self.assertEqual((snapshot["run_state"], snapshot["reason_code"]),
+                         ("failed", "repeated_failing_proposal"))
         operations = self.session(task_id)["metadata"]["operations"]
-        self.assertEqual([op["state"] for op in operations], ["proposed"])
+        # Eight recorded failures; the eighth carries the stop, no ninth call.
+        self.assertEqual([op["state"] for op in operations], ["failed"] * 8)
+        results = [json.loads(self.runtime.store.database.get_artifact(
+            self.session(task_id)["session_id"], op["result_ref"]))
+            for op in operations]
+        self.assertNotIn("outcome", results[0])  # executions, not denials
+        self.assertIn("read failed", results[0]["blocks"][-1]["text"])
+        self.assertIn("same arguments", results[4]["blocks"][0]["text"])  # notice at 5
 
     def test_usage_limit_pauses_then_fails_and_commits_nothing(self):
         task_id = self.submit()

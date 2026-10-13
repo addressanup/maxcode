@@ -71,6 +71,8 @@ def parser():
                      "default is a minimal coding-agent instruction")
     run.add_argument("--tools", help="Agent fixture: JSON file of tool declarations "
                      "[{\"name\": …, \"description\": …, \"parameters\": {…}}]; '-' reads stdin")
+    run.add_argument("--policy", help="Agent fixture: JSON gate policy "
+                     "{\"read_root\": …, \"requires_approval\": […]}; '-' reads stdin")
     run.add_argument("--max-steps", type=int, default=16,
                      help="Agent fixture: bound committed model turns to 1–64 (default 16)")
     run.add_argument("--lifetime-seconds", type=int, default=30, help="Terminal fixture lifetime, 1–60 seconds")
@@ -251,10 +253,12 @@ def _agent_config(args):
     text = _read_arg_text(None, args.instructions, "instructions")
     instructions = DEFAULT_INSTRUCTIONS if text is None else _arg_json(text, "instructions")
     tools = _arg_json(_read_arg_text(None, args.tools, "tools"), "tools") if args.tools else None
+    policy = _arg_json(_read_arg_text(None, args.policy, "policy"), "policy") if args.policy else {}
     if args.steps != 10 or args.interval_ms != 100 or args.lifetime_seconds != 30:
         raise InvalidSnapshot("--steps, --interval-ms and --lifetime-seconds apply to process fixtures")
     return {"fixture": "agent", "model": args.model, "credential": args.credential,
             "task": task, "instructions": instructions, "tools": tools,
+            "policy": policy,
             "max_steps": args.max_steps, "output_limit": args.output_limit}
 
 

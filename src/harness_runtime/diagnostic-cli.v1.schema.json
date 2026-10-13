@@ -739,6 +739,7 @@
                 "task",
                 "instructions",
                 "tools",
+                "policy",
                 "max_steps",
                 "output_limit"
               ],
@@ -815,6 +816,25 @@
                       }
                     }
                   ]
+                },
+                "policy": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "read_root": {
+                      "type": "string",
+                      "minLength": 2,
+                      "maxLength": 4096
+                    },
+                    "requires_approval": {
+                      "type": "array",
+                      "maxItems": 64,
+                      "items": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  }
                 },
                 "max_steps": {
                   "type": "integer",

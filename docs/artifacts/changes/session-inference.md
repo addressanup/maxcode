@@ -50,6 +50,15 @@ under the state-version and model-epoch compare-and-set.
   gets its dispatch record at `dispatched`, and the result blob lands as
   both `result_ref` and the next `tool` message — which the following
   step projects as a `function_call_output`/`tool_result`.
+- `create` also accepts `policy`: the gate descriptor (`read_root`,
+  `requires_approval`) is pinned as an opaque `resource-policy` record
+  referenced by `metadata.policy_ref`, so the gate's rules are as stable
+  as the tool registry.
+- `record_denial(store, session_id, operation_id, call_id, reason,
+  notice, decision_ref)` commits a policy denial in one step:
+  `proposed → failed` with the denial blob (`outcome: denied`, optional
+  repetition notice block) as result and tool message. Denials are
+  observations, not silences.
 
 ## Verified
 
@@ -71,9 +80,9 @@ under the state-version and model-epoch compare-and-set.
 
 - Runs now own sessions via `harness run --fixture agent`
   (agent-runs.md); sessions are still not created outside a run.
-- `drive` can only advance one turn per call today: proposals stop it,
-  and results arrive via `record_tool_result` from an outside dispatcher.
-  It becomes the real run loop once the policy gate (A2) can feed it.
+- `drive` can only advance one turn per call; the A2 gate
+  (`agent_gate`, see agent-runs.md) feeds it results from
+  `record_tool_result` and `record_denial` between calls.
 - `usage_limit` pauses the loop; `agent_run` turns that into a bounded
   real pause (30 s × 4) before failing honestly.
 - A raced step may dispatch twice before its commit is refused — the

@@ -10,7 +10,7 @@ settles cancelled even mid-pause.
 import json
 import time
 
-from . import session_inference
+from . import agent_gate, session_inference
 
 # A usage-limit pause is a real pause: the run stays running, waits, and the
 # committed session replays on retry. Only bounded retries keep a stuck quota
@@ -67,6 +67,7 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
         instructions=[(item["authority"], item["text"])
                       for item in config["instructions"]],
         model_id=config["model"], tools=config.get("tools"),
+        policy=config.get("policy") or None,
         idempotency_key="agent-session-" + record["run_id"])
     store.bind_agent_session(task_id, owner, session_id, expected_generation=generation)
     store.inference_started(task_id, owner, expected_generation=generation)
@@ -102,7 +103,18 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
             return store.finish_inference(task_id, owner, "failed",
                                           outcome["reason_code"],
                                           expected_generation=generation)
-        reason = ("awaiting_tool_dispatch" if name == "awaiting_dispatch"
-                  else outcome.get("reason_code") or "inference_completed")
-        return store.finish_inference(task_id, owner, "finished", reason,
+        if name == "awaiting_dispatch":
+            gated = agent_gate.gate_and_dispatch(
+                session_store, session_id, run_id=record["run_id"])
+            if gated["stopped"]:
+                return store.finish_inference(task_id, owner, "failed",
+                                              gated["stopped"],
+                                              expected_generation=generation)
+            if gated["pending_approval"]:
+                return store.finish_inference(task_id, owner, "finished",
+                                              "awaiting_approval",
+                                              expected_generation=generation)
+            continue
+        return store.finish_inference(task_id, owner, "finished",
+                                      outcome.get("reason_code") or "inference_completed",
                                       expected_generation=generation)

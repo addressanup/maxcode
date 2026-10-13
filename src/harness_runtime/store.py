@@ -98,7 +98,7 @@ def fixture_config(steps=10, interval_ms=100, output_limit=65536):
 
 
 AGENT_KEYS = {"fixture", "model", "credential", "task", "instructions",
-              "tools", "max_steps", "output_limit"}
+              "tools", "policy", "max_steps", "output_limit"}
 
 
 def agent_config(config):
@@ -134,11 +134,23 @@ def agent_config(config):
                     or type(tool["description"]) is not str
                     or type(tool["parameters"]) is not dict):
                 raise InvalidSnapshot("Tool %d needs name, description and a parameters object" % (index + 1))
+    policy = config["policy"]
+    if type(policy) is not dict or set(policy) - {"read_root", "requires_approval"}:
+        raise InvalidSnapshot("Agent policy may set read_root and requires_approval")
+    if "read_root" in policy:
+        root = policy["read_root"]
+        if type(root) is not str or not root.startswith("/") or len(root) > 4096:
+            raise InvalidSnapshot("policy.read_root must be an absolute path")
+    if "requires_approval" in policy:
+        approvals = policy["requires_approval"]
+        if (type(approvals) is not list or len(approvals) > 64
+                or any(type(name) is not str or not name for name in approvals)):
+            raise InvalidSnapshot("policy.requires_approval lists tool names")
     _integer(config["max_steps"], 1, 64, "Maximum steps")
     _integer(config["output_limit"], 1, 1048576, "Output limit bytes")
     return {"fixture": "agent", "model": config["model"],
             "credential": config["credential"], "task": config["task"],
-            "instructions": instructions, "tools": tools,
+            "instructions": instructions, "tools": tools, "policy": policy,
             "max_steps": config["max_steps"], "output_limit": config["output_limit"]}
 
 

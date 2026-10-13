@@ -13,8 +13,9 @@ fixture broker.
 - `store.agent_config` validates the durable config: pinned `model`
   profile, `cred-…` credential reference, bounded `task` and
   `instructions` (system/developer authority), optional `tools`,
-  `max_steps` and `output_limit`. Agent runs spawn no processes, so
-  `required_limits`, `--sandbox` and workspaces are refused at submit.
+  gate `policy` (`read_root`, `requires_approval`), `max_steps` and
+  `output_limit`. Agent runs spawn no processes, so `required_limits`,
+  `--sandbox` and workspaces are refused at submit.
 - `submit` leaves `session_id` NULL for agent tasks: the column
   references the sessions table, so the row binds only after the owning
   supervisor creates the session. `bind_agent_session` records it under
@@ -30,42 +31,75 @@ fixture broker.
   PID) → loop `drive` → mirror assistant text into bounded run output →
   `finish_inference` maps the verdict to a terminal state.
 - Outcomes: `completed` → finished `inference_completed`;
-  `awaiting_dispatch` → finished `awaiting_tool_dispatch` (proposals are
-  committed; nothing can run them until the A2 gate);
   `stopped` → finished `step_limit`; `paused` `usage_limit` → the run
   stays `running`, waits and retries (30 s × 4, both injectable), then
   fails `usage_limit` honestly; `paused` `authentication_required` and
   other failures → failed with the provider/harness reason code.
+- `agent_gate.gate_and_dispatch` is the A2 tool gate. `awaiting_dispatch`
+  no longer ends the run: every proposed operation crosses the gate, is
+  decided, and the loop drives again once results are recorded.
+  - `policy` is pinned at session create as an opaque `resource-policy`
+    record (`metadata.policy_ref`), like the tool registry.
+  - Decisions: undeclared or unexecutable tools, unsafe paths and a
+    missing `read_root` fail closed — `record_denial` commits
+    `proposed → failed` with a denial observation (`outcome: denied`)
+    that returns to the model as a normal tool result.
+  - `requires_approval` parks the op at `awaiting_approval` with an
+    approval record; the run ends `awaiting_approval` (no approve path
+    yet — it ends honestly rather than waiting).
+  - `read_file` is the only executor: it reads UTF-8 inside the declared
+    `read_root` (≤ 64 KiB); escapes, missing files, oversized files and
+    non-UTF-8 are recorded outcomes. The op walks the full legal chain
+    (authorized → dispatched → running → terminal) with a
+    `dispatch-<run>` record ref, one commit per state.
+  - Repetition control replays recorded proposal history
+    (`harness_agent.repetition`) after each resolved outcome: a notice
+    rides inside the fifth identical proposal's result, and eight
+    consecutive identical failures stop the run —
+    `failed` `repeated_failing_proposal` — before the step limit.
+    Denials count as `denied`, never as failures.
 - Cancellation is the durable store decision polled before every billed
   call and during pause sleeps — a `stopping` run settles `cancelled`
   even mid-pause.
 - CLI: `harness run --fixture agent --model … --credential … --task …`
-  with `--task-file`, `--instructions`, `--tools` (files or `-` for
-  stdin) and `--max-steps`. `doctor` reports `model_calls` and
+  with `--task-file`, `--instructions`, `--tools`, `--policy` (files or
+  `-` for stdin) and `--max-steps`. `doctor` reports `model_calls` and
   `agent_runs`.
 - Schema: `execution_profile` gains `session_inference`, `config` gains
   the agent shape; responses stay `kind: diagnostic`.
 
 ## Verified
 
-- 10 tests (`tests/test_agent_run.py`): config validation; submit binds
+- 15 tests (`tests/test_agent_run.py`): config validation; submit binds
   `session_inference` with no session row; a text turn ends
   `inference_completed` with the committed message, invocation ref and
-  mirrored output and **no** diagnostic checkpoint rows; tool calls end
-  `awaiting_tool_dispatch` with proposals committed; `usage_limit`
-  pauses twice then fails with state_version untouched; durable cancel
-  during a 30 s pause settles `cancelled`; `session_projection` refuses;
-  CLI submit + schema-valid response + supervised completion; CLI
-  rejection of missing fields.
+  mirrored output and **no** diagnostic checkpoint rows; `read_file`
+  dispatches end to end (succeeded op, dispatch ref, content result the
+  model receives as `function_call_output`); paths outside the root,
+  undeclared/unexecutable tools and a missing `read_root` deny; an
+  approval policy parks `awaiting_approval` with its approval record;
+  eight identical read failures stop `repeated_failing_proposal` before
+  the step limit with the notice riding the fifth result;
+  `usage_limit` pauses then fails with state_version untouched; durable
+  cancel during a 30 s pause settles `cancelled`; `session_projection`
+  refuses; CLI submit + schema-valid response + supervised completion;
+  CLI rejection of missing fields.
 
 ## Honest limits
 
 - An interrupted agent run cannot be relaunched (one run per task); its
   session is committed and resumable by a future resume path, but none
   exists yet.
-- `awaiting_tool_dispatch` ends the run rather than waiting for a tool
-  gate — A2 will either dispatch within the run or end it with this
-  reason.
+- `awaiting_approval` ends the run; there is no `harness approve` path
+  to authorize a parked proposal or resume the run — revocation and
+  expiry records are also still ahead (A2).
+- Budgets are only the step limit and read cap; no token or effect
+  budget record exists yet (`budget_ref` stays a `none` placeholder).
+- `read_file` is the only executor — no writes, commands, processes or
+  network tools; the sandbox profiles from F5 are not attached to tool
+  execution yet.
+- Cancellation is checked between billed calls, not between gate
+  commits, so a long proposal batch finishes before the stop lands.
 - Pause tuning (30 s × 4) is a placeholder policy, not a studied one.
 - Assistant text mirrors into output only at committed-turn boundaries;
   no streaming deltas.
@@ -73,4 +107,5 @@ fixture broker.
   config; only in-process tests can redirect `base_url`/credential root.
   There is no durable endpoint override by design — a stored URL would
   receive bearer tokens.
-- The model cannot see the workspace; there is no filesystem for it yet.
+- The model cannot see the workspace; there is no filesystem for it yet
+  (`read_root` is declared per run, not a bound workspace resource).
