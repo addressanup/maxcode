@@ -9,13 +9,16 @@ import base64
 import getpass
 import hashlib
 import json
+import os
 import re
+import sqlite3
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
 from harness_state import (Artifact, Conflict, IdempotencyConflict, IncompatibleStore, IntegrityError,
                            InvalidSnapshot, NotFound, SessionStore)
+from harness_state.store import APPLICATION_ID, DATABASE_VERSION
 from harness_state.validation import canonical_json
 from .git_workspace import _path_within, workspace_request as normalize_workspace_request
 from .resource_limits import ResourceLimitUnavailable, require_limits
@@ -302,15 +305,90 @@ def validate_max_active(value):
     _integer(value, 1, 32, "Maximum active runs")
 
 
+def _pre_migration_backup(path):
+    """Copy the state file before any format upgrade runs (D1 rollback).
+
+    Migrations commit atomically, but they only go forward — the copy is the
+    recovery artifact a rollback restores. The SQLite backup API reads a
+    consistent committed image, WAL included. One backup per source format is
+    kept; an existing file is never overwritten. Returns the backup path.
+    """
+    path = path.absolute()
+    try:
+        source_uri = path.as_uri() + "?mode=ro"
+        probe = sqlite3.connect(source_uri, uri=True)
+    except (sqlite3.Error, ValueError):
+        return None
+    try:
+        try:
+            application = probe.execute("PRAGMA application_id").fetchone()[0]
+            session_version = probe.execute("PRAGMA user_version").fetchone()[0]
+            row = probe.execute(
+                "SELECT name FROM sqlite_master WHERE name = 'runtime_format'").fetchone()
+            format_version = (probe.execute("SELECT version FROM runtime_format").fetchone()[0]
+                              if row else None)
+        except sqlite3.Error:
+            return None
+    finally:
+        probe.close()
+    if type(format_version) is int and format_version < RUNTIME_FORMAT:
+        tag = "format-%d" % format_version
+    elif (format_version is None and application == APPLICATION_ID
+          and type(session_version) is int and 0 < session_version < DATABASE_VERSION):
+        tag = "version-%d" % session_version
+    else:
+        return None
+    backup = path.with_name("%s.pre-%s%s" % (path.stem, tag, path.suffix))
+    temporary = path.with_name("%s.pre-%s.%d.tmp" % (path.stem, tag, os.getpid()))
+    source = sqlite3.connect(source_uri, uri=True)
+    try:
+        destination = sqlite3.connect(str(temporary))
+        try:
+            source.backup(destination)
+        finally:
+            destination.close()
+    except sqlite3.Error:
+        temporary.unlink(missing_ok=True)
+        raise
+    finally:
+        source.close()
+    os.chmod(temporary, 0o600)
+    try:
+        os.link(temporary, backup)
+    except FileExistsError:
+        pass
+    finally:
+        temporary.unlink(missing_ok=True)
+    return backup
+
+
+def _newer_format_error(path, observed):
+    """Format fencing plus the rollback file the upgrade left behind."""
+    path = Path(path)
+    backups = sorted(candidate.name for candidate in
+                     path.parent.glob(path.stem + ".pre-*" + path.suffix))
+    hint = (" Stop every harness process and copy %s over %s to roll back."
+            % (backups[0], path.name) if backups else "")
+    return IncompatibleStore(
+        "Stored runtime format %r is newer than this binary supports (%d).%s"
+        % (observed, RUNTIME_FORMAT, hint))
+
+
 class TaskStore:
     def __init__(self, path, *, read_only=False):
+        if not read_only:
+            _pre_migration_backup(Path(path))
         # Same logical database and transaction implementation as canonical state.
         self.database = SessionStore(path, read_only=read_only)
         self.terminals = Terminals(self)
         if read_only:
             with self.database._transaction() as db:
-                if (db.execute("SELECT name FROM sqlite_master WHERE name = 'runtime_format'").fetchone() is None or
-                        [r[0] for r in db.execute("SELECT version FROM runtime_format")] != [RUNTIME_FORMAT]):
+                if db.execute("SELECT name FROM sqlite_master WHERE name = 'runtime_format'").fetchone() is None:
+                    raise IncompatibleStore("Read-only access requires the current diagnostic runtime format")
+                versions = [r[0] for r in db.execute("SELECT version FROM runtime_format")]
+                if versions != [RUNTIME_FORMAT]:
+                    if len(versions) == 1 and type(versions[0]) is int and versions[0] > RUNTIME_FORMAT:
+                        raise _newer_format_error(path, versions[0])
                     raise IncompatibleStore("Read-only access requires the current diagnostic runtime format")
             return
         with self.database._transaction(write=True) as db:
@@ -388,6 +466,8 @@ class TaskStore:
                     db.execute("UPDATE runtime_format SET version = 14")
                     versions = [14]
                 elif versions != [RUNTIME_FORMAT]:
+                    if len(versions) == 1 and type(versions[0]) is int and versions[0] > RUNTIME_FORMAT:
+                        raise _newer_format_error(path, versions[0])
                     raise IncompatibleStore("Unsupported diagnostic runtime format")
 
     @staticmethod

@@ -427,11 +427,14 @@ def _permission_report(directory):
     except OSError:
         return {"state_directory": {"path": str(directory), "exists": False,
                                     "owner_current": False, "private_mode": False,
-                                    "writable": False}}
+                                    "writable": False, "pre_migration_backups": []}}
+    backups = sorted(candidate.name for candidate in
+                     directory.glob("state.pre-*.sqlite3") if candidate.is_file())
     return {"state_directory": {"path": str(directory), "exists": True,
                                 "owner_current": info.st_uid == os.getuid(),
                                 "private_mode": not info.st_mode & 0o077,
-                                "writable": os.access(directory, os.W_OK)}}
+                                "writable": os.access(directory, os.W_OK),
+                                "pre_migration_backups": backups}}
 
 
 def dispatch(args):

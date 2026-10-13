@@ -621,8 +621,54 @@ os._exit(72)
     def test_unknown_runtime_version_is_rejected(self):
         with self.store.database._transaction(write=True) as db:
             db.execute("UPDATE runtime_format SET version = 999")
-        with self.assertRaises(IncompatibleStore):
+        with self.assertRaises(IncompatibleStore) as raised:
             TaskStore(self.runtime.directory / "state.sqlite3")
+        self.assertNotIn("pre-format", str(raised.exception))
+        backup = self.runtime.directory / "state.pre-format-14.sqlite3"
+        backup.write_bytes(b"")
+        with self.assertRaises(IncompatibleStore) as raised:
+            TaskStore(self.runtime.directory / "state.sqlite3")
+        self.assertIn("state.pre-format-14.sqlite3", str(raised.exception))
+        with self.assertRaises(IncompatibleStore) as raised:
+            TaskStore(self.runtime.directory / "state.sqlite3", read_only=True)
+        self.assertIn("state.pre-format-14.sqlite3", str(raised.exception))
+
+    def test_format_upgrade_writes_a_kept_pre_migration_backup(self):
+        self.submit(key="kept")
+        with self.store.database._transaction(write=True) as db:
+            remove_session_bindings(db)
+            db.execute("UPDATE runtime_format SET version = 5")
+        self.runtime = Runtime(self.directory.name)
+        self.store = self.runtime.store
+        backup = self.runtime.directory / "state.pre-format-5.sqlite3"
+        self.assertEqual(backup.stat().st_mode & 0o777, 0o600)
+        with sqlite3.connect(str(backup)) as db:
+            self.assertEqual(db.execute("SELECT version FROM runtime_format").fetchone()[0], 5)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM runtime_tasks").fetchone()[0], 1)
+            self.assertNotIn("purged", {row[1] for row in
+                                        db.execute("PRAGMA table_info(runtime_tasks)")})
+        self.submit(key="later")
+        with self.store.database._transaction(write=True) as db:
+            remove_session_bindings(db)
+            db.execute("UPDATE runtime_format SET version = 5")
+        self.runtime = Runtime(self.directory.name)
+        self.store = self.runtime.store
+        with sqlite3.connect(str(backup)) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM runtime_tasks").fetchone()[0], 1)
+        self.assertEqual(len(self.store.list_tasks()), 2)
+
+    def test_current_format_and_read_only_opens_write_no_backup(self):
+        self.submit()
+        TaskStore(self.runtime.directory / "state.sqlite3")
+        self.assertEqual(list(self.runtime.directory.glob("state.pre-*")), [])
+        with self.store.database._transaction(write=True) as db:
+            remove_session_bindings(db)
+            db.execute("UPDATE runtime_format SET version = 5")
+        with self.assertRaises(IncompatibleStore):
+            TaskStore(self.runtime.directory / "state.sqlite3", read_only=True)
+        self.assertEqual(list(self.runtime.directory.glob("state.pre-*")), [])
+        self.runtime = Runtime(self.directory.name)
+        self.store = self.runtime.store
 
     def test_private_state_directory_and_files(self):
         code, response = self.cli("doctor")
@@ -645,7 +691,7 @@ os._exit(72)
         self.assertEqual(permissions,
                          {"path": str(self.runtime.directory), "exists": True,
                           "owner_current": True, "private_mode": True,
-                          "writable": True})
+                          "writable": True, "pre_migration_backups": []})
         capabilities = result["capabilities"]
         for name in ("coding_agents", "approval_enforcement", "verification",
                      "model_switching", "context_management", "pause_resume",

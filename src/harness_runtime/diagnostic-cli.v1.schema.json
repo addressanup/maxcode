@@ -2175,7 +2175,8 @@
                     "exists",
                     "owner_current",
                     "private_mode",
-                    "writable"
+                    "writable",
+                    "pre_migration_backups"
                   ],
                   "properties": {
                     "path": {
@@ -2192,6 +2193,12 @@
                     },
                     "writable": {
                       "type": "boolean"
+                    },
+                    "pre_migration_backups": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   }
                 }
