@@ -258,6 +258,81 @@ class ClaudeAdapterTests(unittest.TestCase):
         with self.assertRaises(WorkspaceUnsupported):
             verify(self.runtime, task_id)
 
+    def sleeper_stub(self):
+        return self.stub(
+            "import json,sys,time\n"
+            "if '--version' in sys.argv:\n"
+            "    print('2.1.291 (Claude Code)'); sys.exit(0)\n"
+            "time.sleep(2)\n"
+            "print(json.dumps({'type':'result','is_error':False,"
+            "'result':'done'}))\n")
+
+    def test_owner_loss_interrupts_then_resume_recovers(self):
+        binary = self.sleeper_stub()
+        task_id = self.submit(binary)
+        process = self.runtime.launch(task_id)
+        self.assertIsNotNone(process)
+        try:
+            self.wait_for(task_id, states=("running",))
+            process.kill()
+            process.wait(timeout=PROCESS_TIMEOUT)
+            self.assertEqual(self.runtime.status(task_id)["run_state"],
+                             "interrupted")
+        finally:
+            if process.poll() is None:
+                process.kill()
+        receipt = self.store.resume(task_id, idempotency_key="resume-1")
+        self.assertEqual(receipt["snapshot"]["run_state"], "queued")
+        supervise(self.runtime, task_id)
+        snapshot = self.store.get(task_id)
+        self.assertEqual(snapshot["run_state"], "finished")
+        self.assertEqual(snapshot["reason_code"], "external_agent_completed")
+
+    def test_finished_claude_run_refuses_resume(self):
+        binary = self.stub(
+            "import json,sys\n"
+            "if '--version' in sys.argv:\n"
+            "    print('2.1.291 (Claude Code)'); sys.exit(0)\n"
+            "print(json.dumps({'type':'result','is_error':False,"
+            "'result':'done'}))\n")
+        task_id = self.submit(binary)
+        supervise(self.runtime, task_id)
+        self.assertEqual(self.store.get(task_id)["run_state"], "finished")
+        from harness_state import Conflict
+        with self.assertRaises(Conflict):
+            self.store.resume(task_id, idempotency_key="resume-x")
+
+    def test_cancelled_claude_run_reports_cancellation(self):
+        binary = self.sleeper_stub()
+        task_id = self.submit(binary)
+        process = self.runtime.launch(task_id)
+        self.assertIsNotNone(process)
+        try:
+            self.wait_for(task_id, states=("running",))
+            self.store.cancel(task_id, idempotency_key="cancel-1")
+            snapshot = self.wait_for(task_id)
+        finally:
+            if process.poll() is None:
+                process.kill()
+        self.assertEqual(snapshot["run_state"], "cancelled")
+        self.assertEqual(snapshot["reason_code"],
+                         "fixture_termination_confirmed")
+
+    def test_record_external_result_fences_stale_owners(self):
+        binary = self.stub("import sys\nprint('x')\n")
+        task_id = self.submit(binary)
+        from harness_state import Conflict
+        with self.assertRaises(Conflict):
+            self.store.record_external_result(
+                task_id, "nobody", {"adapter": "claude-code"})
+        supervise(self.runtime, task_id)
+        # After settling, even the real owner token is stale — the run is
+        # no longer active.
+        with self.assertRaises(Conflict):
+            self.store.record_external_result(
+                task_id, "owner", {"adapter": "claude-code"},
+                expected_generation=1)
+
     def test_cli_runs_a_claude_task(self):
         binary = self.stub(
             "import json,sys\n"

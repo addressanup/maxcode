@@ -85,10 +85,11 @@ def supervise(runtime, task_id, *, dedicated_worker=False, base_url=None,
                 failure = None
                 if verdict.get("parse") != "ok":
                     failure = "external_result_unreadable"
-                elif verdict.get("is_error"):
+                elif verdict.get("is_error") or result.returncode != 0:
                     failure = "external_agent_error"
                 runtime.store.finish(task_id, owner, result.returncode,
                                      failure=failure,
+                                     success_reason="external_agent_completed",
                                      expected_generation=record["owner_generation"])
                 return
             else:

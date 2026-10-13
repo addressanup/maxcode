@@ -69,8 +69,28 @@ record the runtime controls.
   `compatible`, `launch_mode: print` and the process `exit_code`.
 - `store.record_external_result` commits the normalized verdict as the
   `external_agent.settled` task event (`payload.adapter`) under owner
-  fencing and expected-generation fencing, in the same transaction as
-  the version bump that diagnostic checkpoints require.
+  fencing and expected-generation fencing.
+- External-agent tasks bind no diagnostic session — the session table
+  is scoped to run-attempt identity (immutable `run_id`), and a
+  resumed attempt carries a new run_id the session cannot take. The
+  canonical record is the settled verdict and the task-control stream;
+  `bind_session` refuses claude tasks. This mirrors the agent
+  treatment: `payload.session` stays absent from their events.
+- Lifecycle: an owner-lost claude run reconciles to `interrupted`
+  (unsettled resources record `unknown`); `harness resume` requeues
+  only an `interrupted` claude run — `--no-session-persistence` means
+  resume is task re-execution under a fresh attempt, not transcript
+  continuation, and a bound worktree is reused as found (an orphaned
+  prior child may have left partial edits). `finished`/`failed` runs
+  refuse resume; retry by submitting again. Cancellation during the
+  run reports `cancelled`/`fixture_termination_confirmed` — a recorded
+  stop outranks an ambiguous adapter verdict.
+- Admission and termination settle per attempt: `process_admit` and
+  run finish check only the current run's resources — a lost attempt's
+  `unknown` children are retained evidence (the owner is gone and the
+  records are never replayed), not permanent blockers. A
+  `linux_subreaper` scope still requires a verified `empty` state: an
+  unknown descendant set refuses admission honestly.
 - The supervisor maps the verdict to an honest settlement: a missing
   binary fails with the discovery `error_code` before launch;
   `parse != "ok"` finishes `failed` `external_result_unreadable`;
@@ -88,7 +108,7 @@ record the runtime controls.
 
 ## Verified
 
-- 14 tests (`tests/test_claude_adapter.py`), green on macOS and
+- 18 tests (`tests/test_claude_adapter.py`), green on macOS and
   Debian: versioned discovery of a stub binary; missing and
   unversionable binaries report instead of raising; the pinned argv
   and minimal environment; result normalization across ok, error and
@@ -102,7 +122,12 @@ record the runtime controls.
   Claude-only flags reject on other fixtures; `doctor` reports the
   adapter with schema-valid output; a workspace-bound stub edit
   verifies, accepts and exports through the shared machinery; and a
-  contract on a workspace-less task refuses verification.
+  contract on a workspace-less task refuses verification; a supervisor
+  killed mid-run reconciles to `interrupted` and a `resume` re-runs the
+  task under a fresh attempt to `finished`; a finished run refuses
+  resume; a mid-run cancel reports `fixture_termination_confirmed`,
+  not an ambiguous verdict; and `record_external_result` rejects both
+  foreign and stale owners.
 
 ## Honest limits
 
@@ -122,6 +147,12 @@ record the runtime controls.
 - External-agent verification needs a bound workspace — a contract on
   a plain (no `--repository`) claude task can never pass because there
   is no Git tree to capture; `verify` refuses rather than faking it.
+- A resumed run may share a bound worktree with an orphaned prior
+  child that owner loss could not kill (F1's `not_recoverable`
+  contract) — the new attempt's records settle normally while the
+  orphan's outcome stays `unknown` forever.
+- Resume is task re-execution, not continuation: it cannot roll back
+  partial worktree edits the dead attempt left behind.
 - Two-platform qualification, the Anthropic Commercial Terms check
   before redistribution and the applicable lifecycle/compatibility
   evidence (AT-01–14/16/19/22) remain open under E1.

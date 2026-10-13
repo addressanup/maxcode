@@ -532,7 +532,11 @@ class TaskStore:
             task_id, run_id, launch_id = _id("task"), _id("run"), _id("launch")
             # Agent sessions are created by their supervisor; the column binds
             # then, because session_id references the sessions table itself.
-            session_id = None if config.get("fixture") == "agent" else _id("session")
+            # External-agent tasks never bind a diagnostic session: their
+            # canonical record is the settled adapter verdict, and a resumed
+            # attempt carries a new run_id the session identity cannot take.
+            session_id = (None if config.get("fixture") in ("agent", "claude")
+                          else _id("session"))
             now = _now()
             workspace = None if workspace_request is None else canonical_json({
                 "workspace_id": _id("workspace"), "state": "requested", "request": workspace_request,
@@ -571,8 +575,11 @@ class TaskStore:
             if receipt is not None:
                 return receipt
             row = self._row(db, task_id)
-            if json.loads(row["config"]).get("fixture") == "agent":
+            fixture = json.loads(row["config"]).get("fixture")
+            if fixture == "agent":
                 raise Conflict("Agent tasks bind their session at run time")
+            if fixture == "claude":
+                raise Conflict("External-agent tasks carry no diagnostic session")
             if row["session_id"] is not None:
                 raise Conflict("Diagnostic task already has a canonical session binding")
             if row["version"] != expected_version:
@@ -844,9 +851,13 @@ class TaskStore:
             row = self._owned(db, task_id, owner, expected_generation=expected_generation)
             resources = json.loads(row["process_resources"])
             scope = json.loads(row["execution_scope"])
+            # Only this attempt's children gate admission: a prior attempt's
+            # `unknown` resources are settled history — their owner is gone and
+            # their records are retained, not replayed or re-killed.
+            attempt = [r for r in resources if r["run_id"] == row["run_id"]]
             if (row["state"] != "starting" or row["process_tracking"] not in ("direct_children", "linux_subreaper") or
                     (scope["mode"] == "linux_subreaper" and scope["state"] != "empty") or
-                    any(r["state"] not in ("exited", "not_started") for r in resources)):
+                    any(r["state"] not in ("exited", "not_started") for r in attempt)):
                 raise Conflict("Process admission requires a starting run with no unsettled child")
             if scope["mode"] == "linux_subreaper":
                 self._scope_write(db, task_id, scope, "active")
@@ -929,9 +940,14 @@ class TaskStore:
     @staticmethod
     def _require_settled_processes(row):
         scope = json.loads(row["execution_scope"])
+        # Only this attempt's children must settle: earlier attempts keep their
+        # `unknown` resources as retained evidence — a lost owner can never be
+        # re-killed, so its records settle as history, not as blockers.
+        attempt = [r for r in json.loads(row["process_resources"])
+                   if r["run_id"] == row["run_id"]]
         if (row["process_tracking"] not in ("direct_children", "linux_subreaper") or
                 (scope["mode"] == "linux_subreaper" and scope["state"] != "empty") or
-                any(r["state"] not in ("exited", "not_started") for r in json.loads(row["process_resources"]))):
+                any(r["state"] not in ("exited", "not_started") for r in attempt)):
             raise Conflict("Run termination cannot be confirmed with unsettled process resources")
 
     def _interrupt_processes(self, db, task_id, row, reason):
@@ -1277,13 +1293,23 @@ class TaskStore:
             if receipt is not None:
                 return receipt
             row = self._row(db, task_id)
-            if json.loads(row["config"]).get("fixture") != "agent":
+            fixture = json.loads(row["config"]).get("fixture")
+            if fixture == "claude":
+                # An external agent has no resumable session — resume
+                # re-executes the task request under a fresh attempt.
+                if row["state"] != "interrupted":
+                    raise Conflict("Only an interrupted external-agent run can be resumed")
+                if row["session_id"] is not None:
+                    # A pre-adapter task bound to a diagnostic session cannot
+                    # take a new run_id without breaking session identity.
+                    raise Conflict("This external-agent run's session binding predates resume support")
+            elif fixture != "agent":
                 raise Conflict("Only agent runs resume against their session")
             if row["state"] not in ("finished", "failed", "interrupted"):
                 raise Conflict("Only a settled agent run can be resumed")
-            if row["session_id"] is None:
+            if fixture == "agent" and row["session_id"] is None:
                 raise Conflict("This settled run has no resumable session state")
-            if row["reason"] not in self.RESUMABLE_REASONS:
+            if fixture == "agent" and row["reason"] not in self.RESUMABLE_REASONS:
                 if row["state"] != "interrupted":
                     raise Conflict("This settled run has no resumable session state")
                 # An interrupted run resumes only when every operation sits
@@ -1338,16 +1364,20 @@ class TaskStore:
                         extra={"adapter": record})
             return self._snapshot(self._row(db, task_id))
 
-    def finish(self, task_id, owner, exit_code, *, failure=None, expected_generation=None):
+    def finish(self, task_id, owner, exit_code, *, failure=None,
+               expected_generation=None, success_reason=None):
         with self.database._transaction(write=True) as db:
             row = self._owned(db, task_id, owner, expected_generation=expected_generation)
             self._require_settled_processes(row)
-            if failure:
-                state, reason = "failed", failure
-            elif row["state"] == "stopping":
+            # A recorded cancellation outranks an ambiguous adapter verdict:
+            # the child was asked to stop; its exit evidence is not an error.
+            if row["state"] == "stopping":
                 state, reason = "cancelled", "fixture_termination_confirmed"
+            elif failure:
+                state, reason = "failed", failure
             elif exit_code == 0:
-                state, reason = "finished", "fixture_exited_verification_unavailable"
+                state = "finished"
+                reason = success_reason or "fixture_exited_verification_unavailable"
             else:
                 state, reason = "failed", "fixture_exit_failure"
             return self._transition(db, task_id, state, reason, "run." + state, exit_code=exit_code)
