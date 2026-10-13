@@ -518,6 +518,79 @@ os._exit(72)
         with self.assertRaises(Conflict):
             self.store.output_after(task, output_cursor(task, 14))
 
+    def test_purge_deletes_retained_content_and_keeps_a_tombstone(self):
+        task = self.submit(steps=2, interval_ms=1)
+        self.launch(task)
+        final = self.wait_for(task, TERMINAL)
+        session_id = final["session"]["session_id"]
+        receipt = self.store.purge(task, idempotency_key="purge-1")
+        tombstone = receipt["snapshot"]
+        self.assertTrue(tombstone["purged"])
+        self.assertEqual(tombstone["task_state"], "purged")
+        self.assertEqual(tombstone["run_id"], final["run_id"])
+        self.assertEqual(tombstone["launch_id"], final["launch_id"])
+        self.assertIsNone(tombstone["session"])
+        self.assertEqual(tombstone["output"],
+                         {"retained_bytes": 0, "observed_bytes": 0, "truncated": False})
+        self.assertNotIn("candidate", tombstone)
+        self.assertNotIn("acceptance", tombstone)
+        self.assertEqual(receipt["purged"]["events"],
+                         final["cursor"]["sequence"])
+        self.assertGreater(receipt["purged"]["output_bytes"], 0)
+        self.assertGreater(receipt["purged"]["snapshots"], 0)
+        with self.store.database._transaction() as db:
+            for table, key, expected in (
+                    ("runtime_events", "task_id", 1),  # the task.purged marker
+                    ("runtime_session_events", "task_id", 0),
+                    ("events", "session_id", 0), ("requests", "session_id", 0),
+                    ("artifacts", "session_id", 0), ("snapshots", "session_id", 0),
+                    ("sessions", "session_id", 0)):
+                owner = task if key == "task_id" else session_id
+                self.assertEqual(db.execute(
+                    "SELECT COUNT(*) FROM %s WHERE %s = ?" % (table, key),
+                    (owner,)).fetchone()[0], expected, table)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+        # The marker event is the tombstone's whole replayable history.
+        events = self.store.events_after(task, control_cursor(task))["events"]
+        self.assertEqual([event["type"] for event in events], ["task.purged"])
+        # An identical retry returns the stored receipt, counts included.
+        self.assertEqual(self.store.purge(task, idempotency_key="purge-1"), receipt)
+        # The surviving key still fences a different request.
+        with self.assertRaises(IdempotencyConflict):
+            self.store.purge(self.submit(key="other"), idempotency_key="purge-1")
+        # A fresh key cannot purge again, and nothing runnable survives.
+        with self.assertRaises(Conflict):
+            self.store.purge(task, idempotency_key="purge-2")
+        with self.assertRaises(Conflict):
+            self.store.resume(task, idempotency_key="resume-purged")
+
+    def test_purge_refuses_a_live_or_missing_task(self):
+        task = self.submit()
+        with self.assertRaises(Conflict):
+            self.store.purge(task, idempotency_key="purge-live")
+        with self.assertRaises(NotFound):
+            self.store.purge("task-missing", idempotency_key="purge-missing")
+        self.store.cancel(task, idempotency_key="cancel-1")
+        receipt = self.store.purge(task, idempotency_key="purge-1")
+        self.assertTrue(receipt["snapshot"]["purged"])
+        self.assertEqual(receipt["snapshot"]["run_state"], "cancelled")
+
+    def test_purge_cli_reports_counts_and_tombstone(self):
+        task = self.submit(steps=1, interval_ms=1)
+        self.launch(task)
+        self.wait_for(task, TERMINAL)
+        code, response = self.cli("purge", task, "--idempotency-key", "purge-cli")
+        self.assertEqual(code, 0, response)
+        self.assertEqual(response["result"]["snapshot"]["task_state"], "purged")
+        self.assertEqual(response["result"]["receipt"]["snapshot"]["task_state"], "purged")
+        self.assertGreaterEqual(response["result"]["receipt"]["purged"]["events"], 1)
+        code, again = self.cli("purge", task, "--idempotency-key", "purge-cli")
+        self.assertEqual(code, 0, again)
+        self.assertEqual(again["result"]["receipt"], response["result"]["receipt"])
+        code, tasks = self.cli("tasks")
+        states = {item["task_id"]: item["task_state"] for item in tasks["result"]["tasks"]}
+        self.assertEqual(states[task], "purged")
+
     def test_wait_timeout_does_not_cancel_and_attach_dispatches_pending_start(self):
         task = self.submit(steps=70, interval_ms=50)
         code, response = self.cli("attach", task, "--wait-seconds", "1")

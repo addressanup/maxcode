@@ -235,6 +235,7 @@ class TerminalStoreTests(unittest.TestCase):
                 db.execute("ALTER TABLE runtime_tasks DROP COLUMN sandbox")
                 db.execute("ALTER TABLE runtime_tasks DROP COLUMN candidate")
                 db.execute("ALTER TABLE runtime_tasks DROP COLUMN acceptance")
+                db.execute("ALTER TABLE runtime_tasks DROP COLUMN purged")
                 db.execute("UPDATE runtime_format SET version = 6")
                 before = {table: [tuple(row) for row in db.execute("SELECT * FROM " + table)]
                           for table in ("runtime_requests", "runtime_events", "snapshots", "artifacts", "events", "requests")}

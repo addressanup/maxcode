@@ -26,7 +26,7 @@ from .terminal_state import Terminals, new_terminal, settle_terminal, terminal_c
 ACTIVE = frozenset(("starting", "running", "stopping"))
 TERMINAL = frozenset(("finished", "failed", "cancelled", "interrupted"))
 PROCESS_FINAL = frozenset(("exited", "not_started", "unknown"))
-RUNTIME_FORMAT = 13
+RUNTIME_FORMAT = 14
 SESSION_COLUMN = "session_id TEXT REFERENCES sessions(session_id) DEFERRABLE INITIALLY DEFERRED"
 SESSION_DDL = (
     "CREATE UNIQUE INDEX runtime_session_identity ON runtime_tasks (session_id)",
@@ -50,7 +50,7 @@ QUEUE_DDL = (
 )
 DDL = (
     "CREATE TABLE runtime_format (version INTEGER NOT NULL)",
-    "INSERT INTO runtime_format VALUES (13)",
+    "INSERT INTO runtime_format VALUES (14)",
     """CREATE TABLE runtime_tasks (
         task_id TEXT PRIMARY KEY, run_id TEXT NOT NULL UNIQUE,
         launch_id TEXT NOT NULL UNIQUE, config TEXT NOT NULL,
@@ -63,7 +63,7 @@ DDL = (
         process_resources TEXT NOT NULL DEFAULT '[]',
         execution_scope TEXT NOT NULL DEFAULT '{"mode":"direct_child","state":"untracked","reason_code":null}',
         %s, terminal TEXT, resource_limits TEXT, sandbox TEXT,
-        candidate TEXT, acceptance TEXT
+        candidate TEXT, acceptance TEXT, purged TEXT
     )""" % SESSION_COLUMN,
     """CREATE TABLE runtime_events (
         task_id TEXT NOT NULL REFERENCES runtime_tasks(task_id),
@@ -338,6 +338,12 @@ class TaskStore:
                     db.execute("ALTER TABLE runtime_tasks ADD COLUMN acceptance TEXT")
                     db.execute("UPDATE runtime_format SET version = 13")
                     versions = [13]
+                if versions == [13]:
+                    # Format-13 code would keep serving a purged task's
+                    # tombstone as live retained state.
+                    db.execute("ALTER TABLE runtime_tasks ADD COLUMN purged TEXT")
+                    db.execute("UPDATE runtime_format SET version = 14")
+                    versions = [14]
                 elif versions != [RUNTIME_FORMAT]:
                     raise IncompatibleStore("Unsupported diagnostic runtime format")
 
@@ -362,6 +368,8 @@ class TaskStore:
                           "failed": "failed"}.get(verification, "needs_verification")
             if verification == "passed" and acceptance_state == "accepted":
                 task_state = "completed"
+        if row["purged"] is not None:
+            task_state = "purged"
         actions = ["status", "attach"]
         if state in ACTIVE or state == "queued":
             actions.append("cancel")
@@ -376,6 +384,7 @@ class TaskStore:
                 else "trusted_counter_fixture"),
             "task_state": task_state, "run_state": state,
             "verification_state": verification, "acceptance_state": acceptance_state,
+            "purged": row["purged"] is not None,
             "state_version": row["version"], "config": json.loads(row["config"]),
             "workspace": json.loads(row["workspace"]) if row["workspace"] else None,
             "owner_token": row["owner"], "supervisor_pid": row["supervisor_pid"],
@@ -1293,6 +1302,8 @@ class TaskStore:
             if receipt is not None:
                 return receipt
             row = self._row(db, task_id)
+            if row["purged"] is not None:
+                raise Conflict("A purged task retains no runnable content")
             fixture = json.loads(row["config"]).get("fixture")
             if fixture == "claude":
                 # An external agent has no resumable session — resume
@@ -1337,6 +1348,79 @@ class TaskStore:
             # invalidates in the same commit, before any dispatch.
             self._invalidate_acceptance(db, task_id, "new_run")
             return self._receipt(db, idempotency_key, digest, self._snapshot(self._row(db, task_id)))
+
+    def purge(self, task_id, *, idempotency_key):
+        """Delete a settled task's retained content; keep only the tombstone.
+
+        O2 accounting: every reference inside the store is deleted with the
+        content it names — events, session documents, artifacts, output —
+        so nothing dangles. `runtime_requests` idempotency keys stay: an
+        expired mutation key must remain recognizable, never recreatable
+        as new work. The task row survives as a tombstone (purged
+        timestamp); run_id/launch_id uniqueness is preserved forever.
+        """
+        request = {"operation": "purge", "task_id": task_id}
+        with self.database._transaction(write=True) as db:
+            digest, receipt = self._request(db, idempotency_key, request)
+            if receipt is not None:
+                return receipt
+            row = self._row(db, task_id)
+            if row["purged"] is not None:
+                raise Conflict("This task is already purged")
+            if row["state"] not in TERMINAL:
+                raise Conflict("Only a settled task can be purged")
+            workspace = json.loads(row["workspace"]) if row["workspace"] else None
+            if workspace is not None:
+                cleanup = workspace.get("cleanup")
+                if cleanup is None or cleanup["state"] != "removed":
+                    raise Conflict("A retained workspace must be cleaned up before purge")
+            counts = {}
+            counts["events"] = db.execute(
+                "SELECT COUNT(*) FROM runtime_events WHERE task_id = ?",
+                (task_id,)).fetchone()[0]
+            counts["output_bytes"] = len(row["output"])
+            session_id = row["session_id"]
+            # Foreign keys are enforced: children delete before parents, and
+            # the tombstone unlinks its session before the session rows go.
+            if session_id is not None:
+                counts["artifacts"] = db.execute(
+                    "SELECT COUNT(*) FROM artifacts WHERE session_id = ?",
+                    (session_id,)).fetchone()[0]
+                counts["snapshots"] = db.execute(
+                    "SELECT COUNT(*) FROM snapshots WHERE session_id = ?",
+                    (session_id,)).fetchone()[0]
+            else:
+                counts.update(artifacts=0, snapshots=0)
+            db.execute("DELETE FROM runtime_session_events WHERE task_id = ?",
+                       (task_id,))
+            db.execute("DELETE FROM runtime_events WHERE task_id = ?", (task_id,))
+            db.execute("UPDATE runtime_tasks SET session_id = NULL WHERE task_id = ?",
+                       (task_id,))
+            if session_id is not None:
+                # requests → events → snapshots → sessions is the reference
+                # chain; children delete first.
+                for table in ("requests", "events", "artifacts", "snapshots",
+                              "sessions"):
+                    db.execute("DELETE FROM %s WHERE session_id = ?" % table,
+                               (session_id,))
+            db.execute("""UPDATE runtime_tasks SET version = version + 1,
+                sequence = 0, owner = NULL, supervisor_pid = NULL,
+                owner_generation = 0, process_pid = NULL,
+                output = X'', output_total = 0, candidate = NULL,
+                acceptance = NULL, process_resources = '[]',
+                terminal = NULL, purged = ?, updated_at = ?
+                WHERE task_id = ?""", (_now(), _now(), task_id))
+            # The deleted history keeps a single marker: attach on the
+            # tombstone replays this event instead of silent emptiness.
+            self._event(db, task_id, "task.purged", extra={"purged": counts})
+            snapshot = self._snapshot(self._row(db, task_id))
+            # The deletion accounting is part of the stored receipt — a replay
+            # reports the same counts rather than re-deriving them.
+            receipt = {"operation_id": _id("control"), "snapshot": snapshot,
+                       "purged": counts}
+            db.execute("INSERT INTO runtime_requests VALUES (?, ?, ?)",
+                       (idempotency_key, digest, canonical_json(receipt)))
+            return receipt
 
     def cancel(self, task_id, *, idempotency_key):
         with self.database._transaction(write=True) as db:

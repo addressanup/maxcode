@@ -407,6 +407,7 @@ The first release supports sequential recorded agent runs, runtime resource owne
 | `harness export <task>` | Write the structured result and selected redacted artifacts without overwriting an existing destination by default. |
 | `harness workspace cleanup <task>` | Preview the workspace removal plan and blockers; make no deletion. |
 | `harness workspace cleanup <task> --apply <plan-id>` | Apply an authorized, still-current plan after rechecking workspace ownership, content revision, retained outputs, and confirmed process shutdown. |
+| `harness purge <task>` | Delete a settled task's retained content — events, output, session snapshots and artifacts, candidate and acceptance records — leaving a tombstone that preserves task/run identity and idempotency history. A retained workspace must be removed first; a purged task never resumes, verifies, accepts, or exports. |
 | `harness auth status` | List credential profiles with provider, mode, store and availability; never prints secret values. |
 | `harness auth add-key --provider <openai\|anthropic>` | Read an API key from stdin or an echo-off prompt and store it under a new profile in the OS credential store or an explicitly chosen protected file. |
 | `harness auth login chatgpt` | Sign in a ChatGPT plan through OpenAI's browser flow with PKCE and a loopback callback; the token set goes to the OS credential store. |

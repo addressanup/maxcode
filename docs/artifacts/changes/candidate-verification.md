@@ -146,11 +146,11 @@ candidate — all under a task-version compare-and-set.
   manifest, not copied — raw artifact export is a separate decision.
 - Checks are limited to argv programs resolvable in the minimal PATH;
   there is no evaluator identity beyond the exact command line.
-- Retention accounting is honest but minimal: nothing in the runtime
-  deletes artifact blobs or candidate records today, so every reference
-  stays resolvable and the manifest's digest index remains the
-  accounting record. A real retention/deletion policy is a separate
-  decision.
+- Retention ends only through `harness purge` (see
+  `task-retention-purge.md`): a settled task's content — including
+  candidate and acceptance records — deletes under foreign-key order
+  while the tombstone and idempotency keys stay. Purged tasks refuse
+  verify/accept/export before any content access.
 - The `accept` decision carries no actor identity beyond "the CLI
   caller" — a multi-user authority model is out of scope for the local
   first release.

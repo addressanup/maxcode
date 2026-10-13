@@ -26,6 +26,7 @@
         "verify",
         "accept",
         "export",
+        "purge",
         "workspace",
         "service",
         "input",
@@ -659,7 +660,8 @@
             "completed",
             "failed",
             "cancelled",
-            "recovering"
+            "recovering",
+            "purged"
           ]
         },
         "run_state": {
@@ -1160,6 +1162,9 @@
         },
         "acceptance": {
           "$ref": "#/$defs/acceptanceRecord"
+        },
+        "purged": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -1172,6 +1177,7 @@
         "run_state",
         "verification_state",
         "acceptance_state",
+        "purged",
         "state_version",
         "config",
         "owner_token",
@@ -1601,6 +1607,34 @@
         },
         "snapshot": {
           "$ref": "#/$defs/snapshot"
+        },
+        "purged": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "events",
+            "output_bytes",
+            "artifacts",
+            "snapshots"
+          ],
+          "properties": {
+            "events": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "output_bytes": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "artifacts": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "snapshots": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
         }
       },
       "required": [
@@ -1699,7 +1733,8 @@
                 10,
                 11,
                 12,
-                13
+                13,
+                14
               ]
             },
             "state_directory": {

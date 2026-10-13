@@ -164,6 +164,11 @@ def parser():
     export.add_argument("task_id")
     export.add_argument("--to", required=True,
                         help="Destination directory; must be absent or empty")
+    purge = sub.add_parser(
+        "purge", help="Delete a settled task's retained content, keeping its tombstone",
+        epilog="Example: harness purge TASK_ID --idempotency-key purge-1")
+    purge.add_argument("task_id")
+    purge.add_argument("--idempotency-key", required=True)
     workspace = sub.add_parser("workspace", help="Inspect a retained Git workspace",
                                epilog="Example: harness workspace inspect TASK_ID")
     workspace_sub = workspace.add_subparsers(dest="workspace_command", required=True, parser_class=Parser)
@@ -526,6 +531,14 @@ def dispatch(args):
         from .verification import export as write_export
         record = write_export(runtime, args.task_id, args.to)
         return None, {"export": record,
+                      "snapshot": runtime.status(args.task_id)}, 0
+    if command == "purge":
+        # Reconcile owner loss first: a dead writer's live state must settle
+        # before retention can end.
+        runtime.status(args.task_id)
+        receipt = runtime.store.purge(args.task_id,
+                                      idempotency_key=args.idempotency_key)
+        return None, {"receipt": receipt,
                       "snapshot": runtime.status(args.task_id)}, 0
     receipt = None
     if command == "run":

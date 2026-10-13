@@ -18,6 +18,7 @@ import jsonschema
 
 from harness_state import Conflict, IdempotencyConflict, InvalidSnapshot, StorageError
 from harness_runtime.control import Runtime, child_environment
+from harness_runtime.verification import verify
 from harness_runtime.git_workspace import Git, GitInterrupted, Workspaces, workspace_request
 from harness_runtime.store import RUNTIME_FORMAT, TaskStore, fixture_config
 from harness_runtime.supervisor import supervise
@@ -462,6 +463,29 @@ supervise(runtime, sys.argv[2])
         self.assertTrue(preview["result"]["cleanup"]["retained"])
         self.assertEqual((path / "file.txt").read_text(), "CLI edit\n")
         assert_session_history(self, self.store, task)
+
+    def test_purge_requires_a_removed_workspace(self):
+        task = self.execute()["task_id"]
+        snapshot = self.store.get(task)
+        self.assertIsNone(snapshot["workspace"].get("cleanup"))
+        with self.assertRaises(Conflict):
+            self.store.purge(task, idempotency_key="purge-blocked")
+        code, preview = self.cli("workspace", "cleanup", task)
+        self.assertEqual(code, 0, preview)
+        self.assertFalse(preview["result"]["cleanup"]["blockers"], preview)
+        code, applied = self.cli("workspace", "cleanup", task, "--apply",
+                                 preview["result"]["cleanup"]["plan_id"])
+        self.assertEqual(code, 0, applied)
+        self.assertEqual(applied["result"]["cleanup_apply"]["state"], "removed")
+        receipt = self.store.purge(task, idempotency_key="purge-ok")
+        self.assertTrue(receipt["snapshot"]["purged"])
+        # The tombstone keeps the workspace plan and its removal record.
+        workspace = receipt["snapshot"]["workspace"]
+        self.assertEqual(workspace["cleanup"]["state"], "removed")
+        self.assertIsNotNone(workspace["plan"])
+        # Retained-content operations refuse the tombstone, not fall through.
+        with self.assertRaises(Conflict):
+            verify(self.runtime, task)
 
     def test_non_repository_and_invalid_base_never_start_fixture(self):
         snapshot = self.execute(repository=self.root)

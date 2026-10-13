@@ -132,6 +132,8 @@ def verify(runtime, task_id):
     # status() reconciles first: a dead writer's task leaves "running"
     # through that path before verification refuses it.
     snapshot = runtime.status(task_id)
+    if snapshot["purged"]:
+        raise Conflict("A purged task retains no verifiable content")
     if snapshot["run_state"] != "finished":
         raise Conflict("Verification requires a settled run")
     contract = snapshot["config"].get("contract")
@@ -192,6 +194,8 @@ def accept(runtime, task_id, candidate_id):
     """
     store = runtime.store
     snapshot = runtime.status(task_id)
+    if snapshot["purged"]:
+        raise Conflict("A purged task retains no acceptable content")
     if snapshot["run_state"] != "finished":
         raise Conflict("Acceptance requires a settled run")
     candidate = snapshot.get("candidate")
@@ -305,6 +309,8 @@ def export(runtime, task_id, destination, *, credential_root=None):
     """
     store = runtime.store
     snapshot = runtime.status(task_id)
+    if snapshot["purged"]:
+        raise Conflict("A purged task retains no exportable content")
     candidate = snapshot.get("candidate")
     acceptance = snapshot.get("acceptance")
     if (candidate is None or acceptance is None
