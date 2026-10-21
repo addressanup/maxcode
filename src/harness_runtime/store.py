@@ -137,24 +137,32 @@ def _contract(contract):
     return contract
 
 
-def claude_config(config):
-    """Validate a Claude Code adapter run request.
+def _external_config(config, fixture):
+    """Validate an external CLI adapter run request.
 
-    The launch mode is pinned by the adapter (print + JSON result); the
+    The launch mode and structured result wire are pinned by each adapter; the
     task carries only the prompt text, an optional explicit binary path,
     a lifetime cap, an output bound and an optional completion contract
     a workspace-bound run verifies against.
     """
     if (type(config) is not dict or set(config) != CLAUDE_KEYS
-            or config["fixture"] != "claude"):
-        raise InvalidSnapshot("Expected a claude fixture configuration")
+            or config["fixture"] != fixture):
+        raise InvalidSnapshot("Expected a %s fixture configuration" % fixture)
     if type(config["task"]) is not str or not 1 <= len(config["task"]) <= 16384:
         raise InvalidSnapshot("External-agent tasks are 1–16384 characters")
     if config["binary"] is not None and type(config["binary"]) is not str:
-        raise InvalidSnapshot("The claude binary path must be a string")
+        raise InvalidSnapshot("The external-agent binary path must be a string")
     _integer(config["timeout_seconds"], 1, 3600, "Timeout seconds")
     _integer(config["output_limit"], 1, 1048576, "Output limit bytes")
     return dict(config, contract=_contract(config["contract"]))
+
+
+def claude_config(config):
+    return _external_config(config, "claude")
+
+
+def codex_config(config):
+    return _external_config(config, "codex")
 
 
 AGENT_KEYS = {"fixture", "model", "credential", "task", "instructions",
@@ -508,7 +516,7 @@ class TaskStore:
             "kind": "diagnostic", "execution_profile": (
                 "trusted_terminal_fixture" if row["terminal"] else
                 "session_inference" if json.loads(row["config"]).get("fixture") == "agent"
-                else "external_agent" if json.loads(row["config"]).get("fixture") == "claude"
+                else "external_agent" if json.loads(row["config"]).get("fixture") in ("claude", "codex")
                 else "trusted_xcode_fixture"
                 if json.loads(row["config"]).get("fixture") == "xcode"
                 else "trusted_counter_fixture"),
@@ -642,6 +650,10 @@ class TaskStore:
             validated = terminal_config(config["lifetime_seconds"], config["output_limit"])
         elif config.get("fixture") == "claude":
             validated = claude_config(config)
+        elif config.get("fixture") == "codex":
+            validated = codex_config(config)
+            if workspace_request is None:
+                raise InvalidSnapshot("Codex runs require --repository for a prepared Git workspace")
         elif config.get("fixture") == "xcode" and set(config) == {"fixture", "output_limit"}:
             validated = xcode_config(config["output_limit"])
         elif set(config) == {"fixture", "steps", "interval_ms", "output_limit"}:
@@ -682,7 +694,7 @@ class TaskStore:
             # External-agent tasks never bind a diagnostic session: their
             # canonical record is the settled adapter verdict, and a resumed
             # attempt carries a new run_id the session identity cannot take.
-            session_id = (None if config.get("fixture") in ("agent", "claude")
+            session_id = (None if config.get("fixture") in ("agent", "claude", "codex")
                           else _id("session"))
             now = _now()
             workspace = None if workspace_request is None else canonical_json({
@@ -725,7 +737,7 @@ class TaskStore:
             fixture = json.loads(row["config"]).get("fixture")
             if fixture == "agent":
                 raise Conflict("Agent tasks bind their session at run time")
-            if fixture == "claude":
+            if fixture in ("claude", "codex"):
                 raise Conflict("External-agent tasks carry no diagnostic session")
             if row["session_id"] is not None:
                 raise Conflict("Diagnostic task already has a canonical session binding")
@@ -1014,7 +1026,7 @@ class TaskStore:
                         "command_digest": command_digest, "state": "launching", "pid": None,
                         "exit_code": None, "reason_code": None, "created_at": _now(), "updated_at": _now()}
             if purpose == "external_agent":
-                if json.loads(row["config"]).get("fixture") != "claude":
+                if json.loads(row["config"]).get("fixture") not in ("claude", "codex"):
                     raise Conflict("External-agent purpose differs from the submitted profile")
             elif purpose in ("fixture", "terminal_fixture"):
                 if (row["terminal"] is not None) != (purpose == "terminal_fixture"):
@@ -1444,7 +1456,7 @@ class TaskStore:
             if row["purged"] is not None:
                 raise Conflict("A purged task retains no runnable content")
             fixture = json.loads(row["config"]).get("fixture")
-            if fixture == "claude":
+            if fixture in ("claude", "codex"):
                 # An external agent has no resumable session — resume
                 # re-executes the task request under a fresh attempt.
                 if row["state"] != "interrupted":

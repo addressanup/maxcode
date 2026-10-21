@@ -1102,6 +1102,54 @@
                   }
                 }
               }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "fixture",
+                "task",
+                "binary",
+                "timeout_seconds",
+                "output_limit",
+                "contract"
+              ],
+              "properties": {
+                "fixture": {
+                  "const": "codex"
+                },
+                "task": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 16384
+                },
+                "binary": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "timeout_seconds": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 3600
+                },
+                "output_limit": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1048576
+                },
+                "contract": {
+                  "oneOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "$ref": "#/$defs/completionContract"
+                    }
+                  ]
+                }
+              }
             }
           ]
         },
@@ -1522,10 +1570,18 @@
                 "policy_ref": {
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["id", "version"],
+                  "required": [
+                    "id",
+                    "version"
+                  ],
                   "properties": {
-                    "id": {"type": "string"},
-                    "version": {"type": "integer", "minimum": 0}
+                    "id": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
                   }
                 },
                 "operation_id": {
@@ -2101,6 +2157,82 @@
                       }
                     }
                   }
+                },
+                "codex-cli": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "adapter",
+                    "tested_version",
+                    "launch_mode",
+                    "enforced",
+                    "not_enforced",
+                    "credentials",
+                    "license",
+                    "discovery"
+                  ],
+                  "properties": {
+                    "adapter": {
+                      "const": "codex-cli"
+                    },
+                    "tested_version": {
+                      "type": "string"
+                    },
+                    "launch_mode": {
+                      "const": "exec"
+                    },
+                    "enforced": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "not_enforced": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "credentials": {
+                      "type": "string"
+                    },
+                    "license": {
+                      "type": "string"
+                    },
+                    "discovery": {
+                      "type": "object",
+                      "additionalProperties": true,
+                      "required": [
+                        "available",
+                        "path",
+                        "version",
+                        "error_code"
+                      ],
+                      "properties": {
+                        "available": {
+                          "type": "boolean"
+                        },
+                        "path": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "version": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "error_code": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      }
+                    }
+                  }
                 }
               }
             },
@@ -2568,46 +2700,75 @@
                   "type": "boolean"
                 },
                 "tasks": {
-                  "type": ["integer", "null"]
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
                 },
                 "workspaces": {
                   "type": "array",
-                  "items": {"type": "string"}
+                  "items": {
+                    "type": "string"
+                  }
                 },
                 "files": {
                   "type": "array",
-                  "items": {"type": "string"}
+                  "items": {
+                    "type": "string"
+                  }
                 },
                 "backups": {
                   "type": "array",
-                  "items": {"type": "string"}
+                  "items": {
+                    "type": "string"
+                  }
                 },
                 "locks": {
                   "type": "array",
-                  "items": {"type": "string"}
+                  "items": {
+                    "type": "string"
+                  }
                 },
                 "foreign": {
                   "type": "array",
-                  "items": {"type": "string"}
+                  "items": {
+                    "type": "string"
+                  }
                 },
                 "service_installed": {
-                  "type": ["boolean", "null"]
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
                 },
                 "credential_profiles": {
-                  "type": ["integer", "null"]
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
                 },
                 "credential_directory": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "blockers": {
                   "type": "array",
                   "items": {
                     "type": "object",
                     "additionalProperties": false,
-                    "required": ["code", "detail"],
+                    "required": [
+                      "code",
+                      "detail"
+                    ],
                     "properties": {
-                      "code": {"type": "string"},
-                      "detail": {"type": "string"}
+                      "code": {
+                        "type": "string"
+                      },
+                      "detail": {
+                        "type": "string"
+                      }
                     }
                   }
                 },
@@ -2615,11 +2776,16 @@
                   "type": "boolean"
                 },
                 "reason": {
-                  "type": ["string", "null"]
+                  "type": [
+                    "string",
+                    "null"
+                  ]
                 },
                 "removed_entries": {
                   "type": "array",
-                  "items": {"type": "string"}
+                  "items": {
+                    "type": "string"
+                  }
                 },
                 "directory_removed": {
                   "type": "boolean"
@@ -2752,7 +2918,10 @@
       "additionalProperties": false,
       "properties": {
         "adapter": {
-          "const": "claude-code"
+          "enum": [
+            "claude-code",
+            "codex-cli"
+          ]
         },
         "version": {
           "type": [
@@ -2767,7 +2936,10 @@
           ]
         },
         "launch_mode": {
-          "const": "print"
+          "enum": [
+            "print",
+            "exec"
+          ]
         },
         "parse": {
           "enum": [
@@ -2812,7 +2984,29 @@
             "null"
           ]
         }
-      }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "adapter": {
+              "const": "claude-code"
+            },
+            "launch_mode": {
+              "const": "print"
+            }
+          }
+        },
+        {
+          "properties": {
+            "adapter": {
+              "const": "codex-cli"
+            },
+            "launch_mode": {
+              "const": "exec"
+            }
+          }
+        }
+      ]
     },
     "acceptanceRecord": {
       "type": "object",

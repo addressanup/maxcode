@@ -7,6 +7,20 @@ profiles, with all exit obligations passing before built-in agents. This
 record maps every matrix row to its covering suites and states honestly
 which cells have evidence and which remain open.
 
+## 21 October 2026 correction
+
+The Linux Git failures below were not solely container limitations. The
+[Linux CI repair](linux-ci-stabilization.md) reproduces an initialization-order
+defect: workspace Git commands were admitted before their requested subreaper
+scope existed. Initializing it first restores the existing crash, adoption,
+terminal and cleanup tests. A fresh Ubuntu 24.04 arm64 systemd container run
+passes 890 tests with 45 expected skips; the native Mac run passes 890 tests
+with 88 skips. The latest two launcher-regression tests are covered by the
+separate 15-test Codex suite; exact-head hosted qualification is still pending.
+The original results and environment diagnoses below are historical; this
+follow-up supersedes their attribution of the Linux failures. Containers
+still do not qualify all native release profiles, and F6 remains open.
+
 ## Evidence hosts
 
 The qualification matrix runs automated tests; each row below names the

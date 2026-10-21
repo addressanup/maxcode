@@ -32,6 +32,15 @@ Platform feasibility can change these estimates.
 | R2 / P2 | Dependency scheduling, teams and cross-agent handoff. | Stable local lifecycle; explicit coordination/ownership design. | XL | Future brief tests conflict prevention, resource limits and provenance-preserving handoff against the proposed coordination benefit. |
 | R3 / P2 | Public extensions and commercial distribution tiers. | Stable adapter contracts; explicit security, packaging and product decisions. | XL | Future brief defines extension trust/compatibility and distribution obligations before code or public promises. |
 
+21 October follow-up: the [Linux CI repair](../artifacts/changes/linux-ci-stabilization.md)
+fixes the scope-before-workspace initialization defect behind the recorded
+Linux failures. The additional opt-in [Codex CLI adapter](../artifacts/changes/codex-cli-adapter.md)
+uses the user's existing Codex sign-in and has live Mac coding and candidate
+verification evidence. Claude Code's own real-binary qualification and the
+remaining F6/release obligations stay open. The built-in ChatGPT plan path
+has live sign-in evidence but is blocked by the required counting endpoint's
+authorization refusal; the Codex adapter is a separate execution profile.
+
 F2's [integration qualification](../artifacts/changes/session-integration-qualification.md)
 closes the declared single-run diagnostic boundary across new-run, projection
 and legacy-binding paths. F3's

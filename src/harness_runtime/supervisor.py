@@ -80,10 +80,13 @@ def supervise(runtime, task_id, *, dedicated_worker=False, base_url=None,
             # child, including the transition from ready workspace to fixture.
             if record["config"]["fixture"] == "terminal":
                 result = TerminalBroker(process_owner, acquired).run_terminal(working_directory)
-            elif record["config"]["fixture"] == "claude":
+            elif record["config"]["fixture"] in ("claude", "codex"):
                 from .claude_adapter import ClaudeBroker
-                result, verdict = ClaudeBroker(process_owner, acquired).run_claude(
-                    working_directory)
+                from .codex_adapter import CodexBroker
+                if record["config"]["fixture"] == "codex":
+                    result, verdict = CodexBroker(process_owner, acquired).run_codex(working_directory)
+                else:
+                    result, verdict = ClaudeBroker(process_owner, acquired).run_claude(working_directory)
                 failure = None
                 if verdict.get("parse") != "ok":
                     failure = "external_result_unreadable"

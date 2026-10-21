@@ -1,6 +1,14 @@
 # Maxcode
 
-Maxcode is a proposed local-first CLI coding harness. The runtime owns tasks and execution state; models provide ephemeral inference through explicit adapters. The current implementation contains **session persistence, a diagnostic task runner, Git workspace provisioning, owned process records, and live-resource brokers for the counter and Git preparation**, written in Python with SQLite. It does not yet run coding agents or call models. A separate `harness_agent` package holds model-free policy primitives for the future built-in agent; nothing calls them yet.
+Maxcode is a local-first CLI coding harness written in Python with SQLite.
+The runtime owns tasks and execution state; models provide inference through
+explicit adapters. The implementation includes persistent sessions,
+supervised built-in and external agents, Git workspaces, policy-controlled
+tools, model switching, context management, and candidate verification,
+acceptance and export. This is a development prototype: platform qualification
+and release acceptance remain incomplete. The
+[current backlog](docs/foundation/feature-backlog.md) distinguishes implemented
+capabilities from release evidence.
 
 The [CLI specification](docs/cli-coding-harness.md) defines the product. The [session architecture](docs/model-independent-session-architecture.md) defines model-independent state, resource ownership, context distillation, and model switching.
 
@@ -34,8 +42,9 @@ diff against its starting commit. Earlier implementation handoffs describe the
 pre-Git workspace and retain their historical evidence. The
 [Foundation tests workflow](.github/workflows/tests.yml) installs the package,
 runs the full suite, and runs the persistence demo on Linux and macOS with Python
-3.11. Hosted CI results become available after the repository is published and
-the workflow runs; local verification is separate evidence.
+3.11. [Hosted results](https://github.com/addressanup/maxcode/actions) and local
+verification are separate evidence; a configured workflow does not establish
+a passing result.
 
 ## Run the foundation
 
@@ -62,6 +71,31 @@ and Xcode tasks for the planned agent evaluation.
 The demo uses synthetic fixture data in a temporary database. It imports a checkpoint, saves a tool result, reopens the database, and verifies the saved bytes. No model calls, project edits, network requests, or live resource recovery occur.
 
 To keep the demo database, use `--database /absolute/path/demo.sqlite3`. The parent directory must exist. Repeating the demo uses the recorded mutation receipts.
+
+## Run a Codex coding task
+
+The opt-in [Codex CLI adapter](docs/artifacts/changes/codex-cli-adapter.md)
+uses the installed `codex-cli 0.163.0` and its existing sign-in. Other versions
+refuse execution pending compatibility evidence. A prepared Git workspace is
+required. Codex runs with its native `workspace-write` sandbox, no approval
+prompts, an ephemeral session and a pinned `gpt-6.1-sol` model. Maxcode supervises
+the process and owns the completion checks; Codex controls its internal tools.
+
+```sh
+codex login status
+.venv/bin/harness run --fixture codex --repository /absolute/path/to/repo \
+  --task 'Fix the reported bug and run the project checks.' \
+  --contract /absolute/path/to/contract.json --idempotency-key codex-task-1
+```
+
+A completion contract declares nonempty checks, for example
+`{"checks":[{"id":"tests","argv":["python3","-m","unittest","discover"]}]}`.
+After execution settles, use `harness diff TASK_ID` and
+`harness verify TASK_ID` to review and check the candidate, then explicitly
+accept that candidate with `harness accept TASK_ID --candidate CANDIDATE_ID`
+and export it with `harness export TASK_ID --to /new/output/directory`.
+Execution alone never accepts the task. See the adapter brief for cancellation,
+interrupted-run re-execution, output limits and unsupported controls.
 
 ## Try the diagnostic runtime
 

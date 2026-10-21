@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import platform
+import shutil
 import sqlite3
 import sys
 import time
@@ -53,7 +54,7 @@ class RequiredLimits(argparse.Action):
 
 
 def parser():
-    root = Parser(description="Diagnostic task runtime; no coding agents or model calls yet.",
+    root = Parser(description="Local coding harness with persistent tasks, supervised agents and verification.",
                   epilog="Example: harness run --fixture counter --idempotency-key demo-1")
     root.add_argument("--version", action="version", version="harness " + VERSION)
     root.add_argument("--state-dir", default=str(Path(os.environ.get("XDG_STATE_HOME", "~/.local/state")) / "maxcode"),
@@ -68,7 +69,7 @@ def parser():
                       help="Adopt a guidance file with digest-bound provenance (repeatable)")
     run = sub.add_parser("run", help="Submit a diagnostic process or a session-driven agent run",
                          epilog="Example: harness run --fixture counter --steps 50 --idempotency-key demo-2")
-    run.add_argument("--fixture", choices=["counter", "terminal", "agent", "claude", "xcode"], required=True)
+    run.add_argument("--fixture", choices=["counter", "terminal", "agent", "claude", "codex", "xcode"], required=True)
     run.add_argument("--steps", type=int, default=10)
     run.add_argument("--interval-ms", type=int, default=100)
     run.add_argument("--model", help="Agent fixture: a pinned model profile such as gpt-6.1-sol")
@@ -90,8 +91,9 @@ def parser():
                      help="Agent fixture: bound committed model turns to 1–64 (default 16)")
     run.add_argument("--lifetime-seconds", type=int, default=30, help="Terminal fixture lifetime, 1–60 seconds")
     run.add_argument("--claude-binary", help="Claude fixture: explicit claude binary path (default: PATH lookup)")
+    run.add_argument("--codex-binary", help="Codex fixture: explicit codex binary path (default: PATH lookup)")
     run.add_argument("--timeout-seconds", type=int, default=600,
-                     help="Claude fixture: bound the run to 1–3600 seconds (default 600)")
+                     help="External-agent fixture: bound the run to 1–3600 seconds (default 600)")
     run.add_argument("--output-limit", type=int, default=65536, help="Retain the first N output bytes")
     run.add_argument("--require-limits", type=parse_required_limits, action=RequiredLimits,
                      help="Mandatory JSON cpu_time_ms, memory_bytes, disk_bytes or processes limits; currently unsupported")
@@ -384,7 +386,7 @@ def _agent_config(args):
             "context": load_context_files(args.context, project)}
 
 
-def _claude_config(args):
+def _external_agent_config(args):
     for flag in ("model", "credential", "instructions", "tools", "policy"):
         if getattr(args, flag):
             raise InvalidSnapshot("--%s applies to the agent fixture" % flag.replace("_", "-"))
@@ -394,17 +396,25 @@ def _claude_config(args):
         raise InvalidSnapshot("--steps, --interval-ms and --lifetime-seconds apply to process fixtures")
     task = _read_arg_text(args.task, args.task_file, "task")
     if task is None:
-        raise InvalidSnapshot("Claude runs need --task or --task-file")
+        raise InvalidSnapshot("External-agent runs need --task or --task-file")
     contract = (_arg_json(_read_arg_text(None, args.contract, "contract"), "contract")
                 if args.contract else None)
-    return {"fixture": "claude", "task": task, "binary": args.claude_binary,
+    binary = args.claude_binary
+    if args.fixture == "codex":
+        # The detached supervisor intentionally has a minimal PATH. Resolve
+        # the user's selected installation while submitting, then recheck its
+        # version inside the supervisor before launch.
+        binary = args.codex_binary or shutil.which("codex")
+        binary = os.path.abspath(binary) if binary else None
+    return {"fixture": args.fixture, "task": task,
+            "binary": binary,
             "timeout_seconds": args.timeout_seconds,
             "output_limit": args.output_limit, "contract": contract}
 
 
 def _xcode_config(args):
     for flag in ("model", "credential", "instructions", "tools", "policy",
-                 "claude_binary", "contract", "context"):
+                 "claude_binary", "codex_binary", "contract", "context"):
         if getattr(args, flag):
             raise InvalidSnapshot("--%s does not apply to the xcode fixture"
                                   % flag.replace("_", "-"))
@@ -534,7 +544,9 @@ def dispatch(args):
         xcode_report = xcode_capability()
         state_dir = state_directory(args.state_dir)
         from .claude_adapter import CAPABILITIES as CLAUDE_CAP, discover
+        from .codex_adapter import CAPABILITIES as CODEX_CAP, discover as discover_codex
         adapter = dict(CLAUDE_CAP, discovery=discover())
+        codex = dict(CODEX_CAP, discovery=discover_codex())
         return None, {
             "version": VERSION, "platform": platform.system(), "python": platform.python_version(),
             "sqlite": sqlite3.sqlite_version, "database_format": DATABASE_VERSION, "diagnostic_runtime_format": RUNTIME_FORMAT,
@@ -545,14 +557,16 @@ def dispatch(args):
             "sandbox": sandbox_report,
             "credentials": credentials,
             "probe": probe_report,
-            "external_adapters": {"claude-code": adapter},
+            "external_adapters": {"claude-code": adapter, "codex-cli": codex},
             "xcode": xcode_report,
             "permissions": _permission_report(state_dir),
             "capabilities": {"counter_fixture": True, "durable_submission": True,
                              "task_control_replay": True, "bounded_output_replay": True,
                              "owned_fixture_cancellation": True, "supervisor_loss_detection": True,
                              "coding_agents": True, "model_calls": True, "agent_runs": True,
-                             "external_agent_adapter": adapter["discovery"]["available"],
+                             "external_agent_adapter": (adapter["discovery"]["available"] or
+                                                        (codex["discovery"]["available"] and
+                                                         codex["discovery"].get("compatible", False))),
                              "pty": terminal["available"],
                              "terminal_fixture": terminal["available"], "bounded_terminal_input": terminal["available"],
                              "security_isolation": False,
@@ -661,15 +675,18 @@ def dispatch(args):
                       "snapshot": runtime.status(args.task_id)}, 0
     receipt = None
     if command == "run":
-        if args.fixture != "claude" and (
-                args.claude_binary or args.timeout_seconds != 600):
-            raise InvalidSnapshot("--claude-binary and --timeout-seconds apply to the claude fixture")
-        if args.contract and args.fixture not in ("agent", "claude"):
-            raise InvalidSnapshot("--contract applies to the agent and claude fixtures")
+        if args.claude_binary and args.fixture != "claude":
+            raise InvalidSnapshot("--claude-binary applies to the claude fixture")
+        if args.codex_binary and args.fixture != "codex":
+            raise InvalidSnapshot("--codex-binary applies to the codex fixture")
+        if args.timeout_seconds != 600 and args.fixture not in ("claude", "codex"):
+            raise InvalidSnapshot("--timeout-seconds applies to external-agent fixtures")
+        if args.contract and args.fixture not in ("agent", "claude", "codex"):
+            raise InvalidSnapshot("--contract applies to agent fixtures")
         if args.context and args.fixture != "agent":
             raise InvalidSnapshot("--context applies to the agent fixture")
         config = (_agent_config(args) if args.fixture == "agent" else
-                  _claude_config(args) if args.fixture == "claude" else
+                  _external_agent_config(args) if args.fixture in ("claude", "codex") else
                   terminal_config(args.lifetime_seconds, args.output_limit) if args.fixture == "terminal" else
                   _xcode_config(args) if args.fixture == "xcode" else
                   fixture_config(args.steps, args.interval_ms, args.output_limit))
