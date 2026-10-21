@@ -48,5 +48,7 @@ lint, type checking (51 files) and the persistence demo. The first full
 Debian run executes 876 tests with 54 skips and only the credentials-doctor
 test failing; after isolating its configuration root, all five credential
 CLI tests pass in that same numeric-user container. A fresh Ubuntu systemd
-run is in progress. Review: solo self-review of initialization order,
+run passes all 877 tests (45 skips), and the subsequent Codex-adapter full
+regression passes 890 tests (45 skips) there and 890 tests (88 skips) on
+the native Mac. Review: solo self-review of initialization order,
 unavailable-scope refusal, unchanged fencing and absence of migrations.

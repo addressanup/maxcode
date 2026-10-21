@@ -61,8 +61,10 @@ stays unchanged. The initial function fails the independent checks, so the
 checks distinguish the repair from its starting point. Explicit candidate
 acceptance and export are pending the user's review. A fresh live retry
 also completes and passes both contract checks plus three additional
-separator cases. Its candidate is `candidate-ea881d9a0778480f838960c13458cac0`,
-tree `255a3a7194638b621c676d60634da89c0007e7c7`, task
+separator cases. After removing the bytecode cache created by that additional
+manual inspection and re-verifying, its source-only candidate is
+`candidate-47378f8219574bdd9b4b2a6048a44b6a`, tree
+`f9fcf0feb6191505da03148e3b19f097b923193f`, task
 `task-fbe2c64beaef4a45853d6c22ee666cc6`.
 Live artifacts: `/tmp/maxcode-live-20261021`.
 
@@ -70,3 +72,8 @@ Solo self-review checked exact version refusal, credential/environment
 scrubbing, terminal-event requirements, failure and interruption semantics,
 workspace-bound verification and backwards-compatible schema additions.
 No independent audit or full release qualification is claimed.
+
+Hosted push and PR workflows for the committed branch could not start any
+steps: GitHub reports recent account payment failures or an insufficient
+spending limit. This is an account-side CI blocker, not a passing hosted
+test result. [PR run](https://github.com/addressanup/maxcode/actions/runs/39577951963).

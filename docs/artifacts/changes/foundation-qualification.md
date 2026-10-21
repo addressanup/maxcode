@@ -16,7 +16,9 @@ scope existed. Initializing it first restores the existing crash, adoption,
 terminal and cleanup tests. A fresh Ubuntu 24.04 arm64 systemd container run
 passes 890 tests with 45 expected skips; the native Mac run passes 890 tests
 with 88 skips. The latest two launcher-regression tests are covered by the
-separate 15-test Codex suite; exact-head hosted qualification is still pending.
+separate 15-test Codex suite. Hosted jobs for the branch are blocked before
+startup by GitHub account billing/spending-limit enforcement; they provide
+no new passing evidence.
 The original results and environment diagnoses below are historical; this
 follow-up supersedes their attribution of the Linux failures. Containers
 still do not qualify all native release profiles, and F6 remains open.
