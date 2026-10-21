@@ -475,6 +475,12 @@ def probe(credential_id, *, base_url=None, root=None):
             payload = json.loads(response.read())
         except ValueError as exc:
             raise ProviderError("The provider sent an unreadable catalog") from exc
-    models = sorted(entry.get("id") for entry in payload.get("data", []) if entry.get("id"))
+    if provider == "openai" and meta["mode"] == "chatgpt_plan":
+        # The plan catalog has its own wire shape and server ordering.
+        models = list(dict.fromkeys(entry["slug"] for entry in payload.get("models", [])
+                                    if entry.get("visibility") == "list" and
+                                    type(entry.get("slug")) is str and entry["slug"]))
+    else:
+        models = sorted(entry.get("id") for entry in payload.get("data", []) if entry.get("id"))
     return {"credential_profile": credential_id, "provider": provider, "reachable": True,
             "models": models, "error": None}

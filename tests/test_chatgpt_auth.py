@@ -93,6 +93,7 @@ class FakeAuthServer(BaseHTTPRequestHandler):
     base = None       # set by test once bound
     challenge = None  # expected code_challenge seen at authorize
     token_overrides = {}
+    claim_overrides = {}
     revoke_status = 200
 
     def do_GET(self):
@@ -149,11 +150,12 @@ class FakeAuthServer(BaseHTTPRequestHandler):
 
     def _issue(self, client_id, refresh, access="access-1"):
         n, e, d = self.rsa
-        authorize = next((c for c in FakeAuthServer.calls if c[1] == "/authorize"), None)
+        authorize = next((c for c in reversed(FakeAuthServer.calls) if c[1] == "/authorize"), None)
         claims = {"iss": self.base, "aud": client_id, "sub": "user-123",
                   "email": "user@example.com", "exp": int(time.time()) + 3600,
                   "iat": int(time.time()),
                   "nonce": self.nonce_override or (authorize[2]["nonce"] if authorize else "n/a")}
+        claims.update(self.claim_overrides)
         token = {"access_token": access, "refresh_token": refresh,
                  "id_token": _sign_jwt(claims, n, e, d), "token_type": "Bearer",
                  "expires_in": 3600, "scope": chatgpt_auth.SCOPES}
@@ -185,6 +187,7 @@ class FakeAuthTest(unittest.TestCase):
         FakeAuthServer.rsa = self.rsa
         FakeAuthServer.challenge = None
         FakeAuthServer.token_overrides = {}
+        FakeAuthServer.claim_overrides = {}
         FakeAuthServer.revoke_status = 200
         FakeAuthServer.nonce_override = None
         self.server = HTTPServer(("127.0.0.1", 0), FakeAuthServer)
@@ -225,6 +228,26 @@ class FakeAuthTest(unittest.TestCase):
 
 
 class LoginTests(FakeAuthTest):
+    def test_id_token_accepts_audience_array_for_this_client(self):
+        for claims in ({"aud": ["oaiapp_issued_1"]},
+                       {"aud": ["another-resource", "oaiapp_issued_1"],
+                        "azp": "oaiapp_issued_1"}):
+            with self.subTest(claims=claims):
+                FakeAuthServer.claim_overrides = claims
+                self.assertEqual(self.login()["client_id"], "oaiapp_issued_1")
+
+    def test_id_token_refuses_wrong_or_malformed_audiences(self):
+        for claims in ({"aud": "another-client"}, {"aud": ["another-client"]},
+                       {"aud": []}, {"aud": None},
+                       {"aud": ["oaiapp_issued_1", 123]},
+                       {"aud": ["oaiapp_issued_1", "another-resource"]},
+                       {"aud": "oaiapp_issued_1", "azp": "another-client"}):
+            with self.subTest(claims=claims):
+                FakeAuthServer.claim_overrides = claims
+                with self.assertRaises(CredentialError):
+                    self.login()
+                self.assertEqual(credentials.status(root=self.root)["profiles"], [])
+
     def test_full_login_stores_a_plan_profile(self):
         profile = self.login()
         self.assertEqual(profile["mode"], "chatgpt_plan")

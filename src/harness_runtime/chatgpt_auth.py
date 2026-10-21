@@ -143,8 +143,16 @@ def _validate_id_token(id_token, *, audience, nonce, now, discovery):
     claims = _decode_segment(segments[1], "ID token claims")
     if claims.get("iss") != discovery.get("issuer", AUTHORITY):
         raise CredentialError("The ID token has the wrong issuer")
-    if claims.get("aud") != audience:
+    audiences = claims.get("aud")
+    if type(audiences) is str:
+        audiences = [audiences]
+    if (type(audiences) is not list or not audiences or
+            any(type(value) is not str for value in audiences) or audience not in audiences):
         raise CredentialError("The ID token names a different client")
+    # OIDC permits an audience array. With multiple audiences the authorized
+    # party must identify this client; any supplied azp must also match it.
+    if ((len(audiences) > 1 or "azp" in claims) and claims.get("azp") != audience):
+        raise CredentialError("The ID token names a different authorized party")
     if type(claims.get("exp")) not in (int, float) or claims["exp"] <= now:
         raise CredentialError("The ID token is expired")
     if claims.get("nonce") != nonce:

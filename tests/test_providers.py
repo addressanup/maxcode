@@ -262,6 +262,21 @@ class AnthropicRequestTests(ProviderTestCase):
 
 
 class ProbeTests(ProviderTestCase):
+    def test_plan_probe_uses_visible_slugs_in_server_order(self):
+        self.route("/v1/models", 200, json.dumps({"models": [
+            {"slug": "gpt-6.1-sol", "visibility": "list"},
+            {"slug": "hidden-model", "visibility": "hide"},
+            {"slug": "gpt-6-astra", "visibility": "list"},
+            {"slug": "gpt-6.1-sol", "visibility": "list"},
+            {"visibility": "list"},
+        ]}).encode())
+        with mock.patch("harness_runtime.providers.describe", return_value={
+                "provider": "openai", "mode": "chatgpt_plan"}), \
+                mock.patch("harness_runtime.providers._credential_secret", return_value=KEY):
+            report = probe("cred-plan", base_url=self.base, root=self.root)
+        self.assertEqual(report["models"], ["gpt-6.1-sol", "gpt-6-astra"])
+        self.assertNotIn(KEY, json.dumps(report))
+
     def test_probe_lists_the_catalog_without_the_key(self):
         self.route("/v1/models", 200, json.dumps(
             {"data": [{"id": "gpt-6.1-sol"}, {"id": "gpt-6-luna"}, {"id": "x"}]}).encode())
