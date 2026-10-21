@@ -283,7 +283,8 @@ class AuthCliTests(unittest.TestCase):
 
     def test_doctor_reports_credentials(self):
         output = io.StringIO()
-        with contextlib.redirect_stdout(output):
+        with contextlib.redirect_stdout(output), \
+                mock.patch.object(credentials, "config_directory", return_value=self.config):
             code = main(["--state-dir", str(self.directory), "doctor"])
         self.assertEqual(code, 0)
         response = json.loads(output.getvalue())

@@ -14,6 +14,7 @@ from unittest.mock import patch
 from harness_state import Conflict, InvalidSnapshot, StorageError
 from harness_runtime.control import Runtime, owner_lock
 from harness_runtime.git_workspace import workspace_request
+from harness_runtime.linux_scope import ScopeUnavailable
 from harness_runtime.processes import ProcessStopped
 from harness_runtime.store import fixture_config
 from harness_runtime.supervisor import supervise
@@ -153,6 +154,22 @@ class SupervisorOwnershipTests(unittest.TestCase):
                     if workspace:
                         self.assertEqual(snapshot["workspace"]["state"], "interrupted")
                     self.assert_reconciled_once(runtime, task)
+
+    def test_unavailable_scope_refuses_before_workspace_preparation(self):
+        runtime, task = self.runtime(workspace=True, scope="linux_subreaper")
+        with patch("harness_runtime.supervisor.LinuxScope", side_effect=ScopeUnavailable("Unavailable kernel")), \
+                patch("harness_runtime.supervisor.Workspaces") as workspaces, \
+                patch("harness_runtime.supervisor.CounterBroker") as fixture:
+            supervise(runtime, task, dedicated_worker=True)
+        workspaces.assert_not_called()
+        fixture.assert_not_called()
+        snapshot = runtime.store.get(task)
+        self.assertEqual(snapshot["run_state"], "failed")
+        self.assertEqual(snapshot["reason_code"], "linux_scope_unavailable")
+        self.assertEqual(snapshot["execution_scope"]["state"], "unsupported")
+        self.assertEqual(snapshot["process_resources"], [])
+        self.assertEqual(snapshot["workspace"]["state"], "requested")
+        self.assertEqual(runtime.store.queue_status()["occupied"], 0)
 
     def owned_scope(self):
         runtime, task = self.runtime(workspace=True, scope="linux_subreaper")

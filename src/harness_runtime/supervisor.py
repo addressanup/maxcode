@@ -37,6 +37,15 @@ def supervise(runtime, task_id, *, dedicated_worker=False, base_url=None,
         old_handlers = {sig: signal.signal(sig, shutdown) for sig in (signal.SIGTERM, signal.SIGINT)}
         workspace = record["workspace"]
         try:
+            # Workspace preparation also spawns owned Git processes. Establish
+            # the requested descendant scope before admitting the first child.
+            if record["execution_scope"]["mode"] == "linux_subreaper":
+                try:
+                    process_owner.scope = LinuxScope(process_owner, dedicated_worker=dedicated_worker)
+                except ScopeUnavailable:
+                    runtime.store.scope_unavailable(task_id, owner, expected_generation=record["owner_generation"])
+                    return
+                process_owner.scope.confirm_empty()
             working_directory = runtime.directory
             if workspace is not None:
                 if workspace["state"] == "ready":
@@ -67,13 +76,6 @@ def supervise(runtime, task_id, *, dedicated_worker=False, base_url=None,
                           credential_root=credential_root,
                           workspace=working_directory if workspace is not None else None)
                 return
-            if record["execution_scope"]["mode"] == "linux_subreaper":
-                try:
-                    process_owner.scope = LinuxScope(process_owner, dedicated_worker=dedicated_worker)
-                except ScopeUnavailable:
-                    runtime.store.scope_unavailable(task_id, owner, expected_generation=record["owner_generation"])
-                    return
-                process_owner.scope.confirm_empty()
             # Admission checks the durable cancellation decision before every
             # child, including the transition from ready workspace to fixture.
             if record["config"]["fixture"] == "terminal":
