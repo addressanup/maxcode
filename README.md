@@ -98,6 +98,7 @@ maxcode mcp                     # inspect configured MCP servers and tools
 maxcode diff                    # inspect latest diff
 maxcode apply                   # verify and apply latest task
 maxcode pr                      # open a GitHub PR with verified test proof
+maxcode update                  # update Maxcode to the latest release
 maxcode doctor                  # human-readable system check
 ```
 

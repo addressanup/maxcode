@@ -118,6 +118,27 @@ class InstallerScriptTests(unittest.TestCase):
             self.assertFalse(install_dir.exists())
             self.assertEqual((state_dir / "sentinel.txt").read_text(encoding="utf-8"), "keep-me")
 
+    def test_maxcode_update_command_uses_local_installer_cleanly(self):
+        import io
+        from unittest import mock
+        from harness_runtime import ux_cli
+
+        calls = []
+
+        def _fake_run(argv, **kwargs):
+            calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0)
+
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch("subprocess.run", side_effect=_fake_run):
+            code = ux_cli.main(["update", "--from", str(ROOT)], out=out, err=err)
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], "sh")
+        self.assertEqual(Path(calls[0][1]), INSTALLER.resolve())
+        self.assertIn("--from", calls[0])
+        self.assertIn(str(ROOT), calls[0])
+
 
 if __name__ == "__main__":
     unittest.main()

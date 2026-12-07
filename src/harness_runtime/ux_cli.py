@@ -35,7 +35,7 @@ from .xcode import capability as xcode_capability
 
 SUBCOMMANDS = frozenset({
     "tasks", "list", "status", "attach", "diff", "apply", "pr", "cancel",
-    "doctor", "models", "mcp", "ui", "tui", "help",
+    "doctor", "models", "mcp", "ui", "tui", "update", "help",
 })
 TERMINAL_STATES = frozenset({"finished", "failed", "cancelled", "interrupted"})
 IGNORED_DIFF_PARTS = frozenset({".git", ".build", ".swiftpm", "__pycache__", "node_modules"})
@@ -1173,6 +1173,54 @@ def run_prompt(
     return 0, task_id
 
 
+def cmd_update(
+    style: _Style,
+    out: TextIO,
+    *,
+    version: Optional[str] = None,
+    ref: str = "main",
+    from_path: Optional[str] = None,
+) -> int:
+    """Self-update the global Maxcode installation via `install.sh`."""
+    import urllib.error
+    import urllib.request
+
+    installer_args: list[str] = []
+    if version:
+        installer_args.extend(["--version", version])
+    elif from_path:
+        installer_args.extend(["--from", from_path])
+    else:
+        installer_args.extend(["--ref", ref])
+
+    local_script: Optional[Path] = None
+    if from_path:
+        candidate = Path(from_path).expanduser().resolve() / "install.sh"
+        if candidate.is_file():
+            local_script = candidate
+
+    with tempfile.TemporaryDirectory(prefix="maxcode-update-") as tmpdir:
+        if local_script is not None:
+            script_path = local_script
+            out.write(style.bold("Updating Maxcode from %s...\n" % from_path))
+        else:
+            url = "https://raw.githubusercontent.com/addressanup/maxcode/%s/install.sh" % ref
+            out.write(style.bold("Fetching latest Maxcode installer (%s)...\n" % (version or ref)))
+            out.flush()
+            try:
+                with urllib.request.urlopen(url, timeout=30) as response:
+                    script_bytes = response.read()
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                raise UxError("Could not download installer from %s: %s" % (url, exc)) from exc
+            script_path = Path(tmpdir) / "install.sh"
+            script_path.write_bytes(script_bytes)
+        out.flush()
+        completed = subprocess.run(["sh", str(script_path), *installer_args], check=False)
+        if completed.returncode != 0:
+            raise UxError("Maxcode update exited with status %d." % completed.returncode)
+    return 0
+
+
 def cmd_doctor(style: _Style, out: TextIO, *, credential_root: Optional[Path] = None) -> int:
     sb = sandbox_capability()
     codex = codex_adapter.discover()
@@ -1389,6 +1437,7 @@ def _print_help(style: _Style, out: TextIO) -> None:
         "  maxcode cancel [ID]          Stop a running task\n"
         "  maxcode models               List ready cloud and local Ollama/MLX models\n"
         "  maxcode mcp                  List configured MCP servers and tools\n"
+        "  maxcode update               Update Maxcode to the latest release from GitHub\n"
         "  maxcode doctor               Check sandbox, Codex, Claude, models, and keys\n\n"
         "Options:\n"
         "  --engine auto|codex|claude|agent   Pick which AI engine to use\n"
@@ -1409,7 +1458,9 @@ def _print_help(style: _Style, out: TextIO) -> None:
         "  --no-mcp                           Skip loading MCP servers from mcp.json\n"
         "  --once                             Print a one-shot snapshot (with `maxcode ui`)\n\n"
         "PR options (with `maxcode pr`):\n"
-        "  --branch NAME / --title TEXT / --base BRANCH / --draft / --dry-run\n"
+        "  --branch NAME / --title TEXT / --base BRANCH / --draft / --dry-run\n\n"
+        "Update options (with `maxcode update`):\n"
+        "  --version X.Y.Z / --ref BRANCH / --from PATH\n"
     )
     out.flush()
 
@@ -1660,6 +1711,9 @@ def _parse_argv(argv: Sequence[str]) -> dict[str, Any]:
         "base": None,
         "draft": False,
         "dry_run": False,
+        "update_version": None,
+        "update_ref": "main",
+        "update_from": None,
         "timeout": 600,
         "force_prompt": None,
         "positionals": [],
@@ -1701,6 +1755,7 @@ def _parse_argv(argv: Sequence[str]) -> dict[str, Any]:
             "--base-url", "--check",
             "--timeout", "--max-retries", "--concurrency", "-j", "--from-file",
             "--branch", "--title", "--base",
+            "--version", "--ref", "--from",
             "-p", "--prompt",
         ):
             if i + 1 >= len(items):
@@ -1723,6 +1778,12 @@ def _parse_argv(argv: Sequence[str]) -> dict[str, Any]:
                 opts["check"] = val
             elif tok == "--from-file":
                 opts["from_file"] = val
+            elif tok == "--version":
+                opts["update_version"] = val
+            elif tok == "--ref":
+                opts["update_ref"] = val
+            elif tok == "--from":
+                opts["update_from"] = val
             elif tok in ("--concurrency", "-j"):
                 try:
                     c = int(val)
@@ -1786,6 +1847,14 @@ def main(
         if pos and pos[0] == "mcp" and opts["force_prompt"] is None:
             maybe_repo = detect_repository(Path(opts["repo"]) if opts["repo"] else None)
             return cmd_mcp(style, out_stream, repo=maybe_repo, config_root=credential_root)
+        if pos and pos[0] == "update" and opts["force_prompt"] is None:
+            return cmd_update(
+                style,
+                out_stream,
+                version=opts["update_version"],
+                ref=opts["update_ref"],
+                from_path=opts["update_from"],
+            )
 
         runtime = Runtime(state_directory(opts["state_dir"], create=True))
 
