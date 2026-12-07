@@ -680,6 +680,38 @@ def create(store, *, task_id, run_id, task_request, instructions, model_id,
     return snapshot
 
 
+def append_user_message(store, session_id, text, *,
+                        source_id="verification-feedback", idempotency_key=None):
+    """Append a user-priority follow-up message to a canonical session."""
+    if type(text) is not str or not text.strip() or len(text) > 16384:
+        raise InvalidSnapshot("Follow-up message must be 1-16384 characters of text")
+    snapshot = store.get(session_id)
+    if snapshot["schema_version"] != 1:
+        raise InvalidSnapshot("Only canonical sessions accept follow-up messages")
+    if _pending(snapshot):
+        raise Conflict("Cannot append a follow-up message while operations are pending")
+    sequence = snapshot["conversation"]["through_sequence"] + 1
+    content = _artifact("artifact-message-%04d" % sequence, TEXT, text)
+    document = dict(snapshot)
+    document["state_version"] = snapshot["state_version"] + 1
+    conversation = dict(snapshot["conversation"])
+    conversation["through_sequence"] = sequence
+    conversation["messages"] = snapshot["conversation"]["messages"] + [{
+        "message_id": "message-%04d" % sequence, "event_sequence": sequence,
+        "role": "user", "trust": "user_instruction",
+        "source_ref": {"id": source_id, "version": 1},
+        "content_ref": content.reference, "operation_ids": []}]
+    document["conversation"] = conversation
+    receipt = store.commit(
+        document,
+        expected_version=snapshot["state_version"],
+        expected_epoch=snapshot["model_epoch"],
+        idempotency_key=idempotency_key or ("user-msg-%s-%d" % (session_id, sequence)),
+        artifacts=[content],
+    )
+    return receipt.snapshot
+
+
 def _operation_id(sequence, call_id):
     return "operation-" + hashlib.sha256(
         ("%d:%s" % (sequence, call_id)).encode("utf-8")).hexdigest()[:16]

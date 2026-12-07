@@ -1500,6 +1500,83 @@ class TaskStore:
             self._invalidate_acceptance(db, task_id, "new_run")
             return self._receipt(db, idempotency_key, digest, self._snapshot(self._row(db, task_id)))
 
+    RETRY_FEEDBACK_MARKER = "\n\n--- Verification failure feedback ---\n"
+
+    def retry_for_fix(self, task_id, feedback, *, idempotency_key):
+        """Requeue a finished task whose verification failed, reusing its worktree.
+
+        Preserves all prior edits in the bound workspace and keeps `base_revision`
+        unchanged so the final diff covers every fix from the original base.
+        """
+        if type(feedback) is not str or not feedback.strip() or len(feedback) > 8192:
+            raise InvalidSnapshot("Retry feedback must be 1-8192 characters of text")
+        clean_feedback = feedback.strip()
+        request = {"operation": "retry_for_fix", "task_id": task_id, "feedback": clean_feedback}
+        # First check replay / eligibility cleanly before appending any session message.
+        with self.database._transaction(write=False) as db:
+            _, existing = self._request(db, idempotency_key, request)
+            if existing is not None:
+                return existing
+            row = self._row(db, task_id)
+            if row["purged"] is not None:
+                raise Conflict("A purged task retains no runnable content")
+            config = json.loads(row["config"])
+            fixture = config.get("fixture")
+            if fixture not in ("claude", "codex", "agent"):
+                raise Conflict("Only agent, claude, or codex tasks support verification retry")
+            if row["state"] != "finished":
+                raise Conflict("Verification retry requires a finished task")
+            candidate = json.loads(row["candidate"]) if row["candidate"] else None
+            if candidate is None or candidate.get("verification_state") == "passed":
+                raise Conflict("Verification retry requires a failed verification candidate")
+            session_id = row["session_id"]
+
+        if fixture == "agent":
+            if session_id is None:
+                raise Conflict("This agent task has no session to continue")
+            from .session_inference import append_user_message
+            append_user_message(
+                self.database,
+                session_id,
+                clean_feedback,
+                source_id="verification-feedback",
+                idempotency_key="retry-feedback-" + idempotency_key,
+            )
+
+        with self.database._transaction(write=True) as db:
+            digest, receipt = self._request(db, idempotency_key, request)
+            if receipt is not None:
+                return receipt
+            row = self._row(db, task_id)
+            if row["purged"] is not None:
+                raise Conflict("A purged task retains no runnable content")
+            if row["state"] != "finished":
+                raise Conflict("Verification retry requires a finished task")
+            candidate = json.loads(row["candidate"]) if row["candidate"] else None
+            if candidate is None or candidate.get("verification_state") == "passed":
+                raise Conflict("Verification retry requires a failed verification candidate")
+            config = json.loads(row["config"])
+            fixture = config.get("fixture")
+            if fixture in ("claude", "codex"):
+                original_task = config["task"].split(self.RETRY_FEEDBACK_MARKER, 1)[0]
+                budget = 16384 - len(self.RETRY_FEEDBACK_MARKER) - len(clean_feedback)
+                if budget < 64:
+                    raise InvalidSnapshot("Combined task and retry feedback exceeds 16384 characters")
+                updated_task = original_task[:budget] + self.RETRY_FEEDBACK_MARKER + clean_feedback
+                config = dict(config, task=updated_task)
+            run_id = _id("run")
+            db.execute("""UPDATE runtime_tasks SET version = version + 1,
+                config = ?, state = 'queued', reason = 'resume_queued', run_id = ?, launch_id = ?,
+                owner = NULL, supervisor_pid = NULL, owner_generation = 0,
+                process_pid = NULL, exit_code = NULL, candidate = NULL
+                WHERE task_id = ?""",
+                       (canonical_json(config), run_id, _id("launch"), task_id))
+            self._event(db, task_id, "run.resume", extra={"resume": {
+                "from_run_id": row["run_id"], "to_run_id": run_id,
+                "from_reason": row["reason"]}})
+            self._invalidate_acceptance(db, task_id, "new_run")
+            return self._receipt(db, idempotency_key, digest, self._snapshot(self._row(db, task_id)))
+
     def purge(self, task_id, *, idempotency_key):
         """Delete a settled task's retained content; keep only the tombstone.
 

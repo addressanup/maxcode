@@ -9,6 +9,7 @@ sandboxing, verification, and explicit patch acceptance.
 import base64
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -30,7 +31,7 @@ from .store import agent_config, claude_config, codex_config
 from .xcode import capability as xcode_capability
 
 SUBCOMMANDS = frozenset({
-    "tasks", "list", "status", "attach", "diff", "apply", "cancel", "doctor", "help",
+    "tasks", "list", "status", "attach", "diff", "apply", "pr", "cancel", "doctor", "help",
 })
 TERMINAL_STATES = frozenset({"finished", "failed", "cancelled", "interrupted"})
 IGNORED_DIFF_PARTS = frozenset({".git", ".build", ".swiftpm", "__pycache__", "node_modules"})
@@ -448,12 +449,13 @@ def _stream_until_settled(
     style: _Style,
     out: TextIO,
     poll_seconds: float = 0.25,
-) -> tuple[dict[str, Any], bool]:
-    """Stream task output until settled. Returns (snapshot, detached_by_user)."""
+    start_offset: int = 0,
+) -> tuple[dict[str, Any], bool, int]:
+    """Stream task output until settled. Returns (snapshot, detached_by_user, next_offset)."""
     snapshot = runtime.status(task_id)
     fixture = str((snapshot.get("config") or {}).get("fixture") or "agent")
     renderer = _OutputRenderer(fixture, style, out)
-    offset = 0
+    offset = start_offset
     try:
         while True:
             page = runtime.store.output_after(
@@ -489,9 +491,9 @@ def _stream_until_settled(
             % (_short_id(task_id), _short_id(task_id))
         ))
         out.flush()
-        return runtime.status(task_id), True
+        return runtime.status(task_id), True, offset
     renderer.finish()
-    return snapshot, False
+    return snapshot, False, offset
 
 
 def _build_submission_config(
@@ -661,6 +663,215 @@ def apply_task(
     return 0
 
 
+def _slugify(text: str, *, max_len: int = 36) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
+    slug = slug[:max_len].strip("-")
+    return slug or "changes"
+
+
+def _default_pr_title(prompt_text: str) -> str:
+    cleaned = prompt_text.split("\n\n--- Verification failure feedback ---\n", 1)[0].strip()
+    first_line = cleaned.splitlines()[0].strip() if cleaned else "Maxcode verified changes"
+    return first_line if len(first_line) <= 72 else first_line[:69].rstrip() + "..."
+
+
+def _build_pr_body(
+    snapshot: dict[str, Any],
+    changed_files: Sequence[str],
+    candidate: Optional[dict[str, Any]],
+) -> str:
+    config = snapshot.get("config") or {}
+    raw_prompt = str(config.get("task") or "").split("\n\n--- Verification failure feedback ---\n", 1)[0].strip()
+    engine = str(config.get("fixture") or "unknown")
+    lines = [
+        "## Summary",
+        "",
+        raw_prompt or "Changes prepared by Maxcode.",
+        "",
+        "- **Task ID:** `%s`" % snapshot["task_id"],
+        "- **Engine:** `%s`" % engine,
+        "- **Base revision:** `%s`" % ((snapshot.get("workspace") or {}).get("plan", {}).get("base_revision") or "unknown")[:12],
+        "",
+        "## Changed files (%d)" % len(changed_files),
+        "",
+    ]
+    for name in changed_files:
+        lines.append("- `%s`" % name)
+    lines.append("")
+    lines.append("## Verification proof")
+    lines.append("")
+    if candidate is not None and candidate.get("checks"):
+        lines.append("| Check | Command | Result | Time |")
+        lines.append("|---|---|---|---|")
+        for check in candidate["checks"]:
+            cmd = " ".join(str(p) for p in check.get("argv") or ())
+            elapsed = "%.1fs" % ((check.get("elapsed_ms") or 0) / 1000.0)
+            outcome = check.get("outcome") or "unknown"
+            badge = "PASS" if outcome == "passed" else outcome.upper()
+            lines.append("| `%s` | `%s` | **%s** | %s |" % (check["check_id"], cmd, badge, elapsed))
+        lines.append("")
+        lines.append(
+            "Verified candidate `%s` (tree `%s`)."
+            % (candidate["candidate_id"], str(candidate.get("tree") or "")[:12])
+        )
+    else:
+        lines.append("_No automated check contract was configured for this task (`--no-check`)._")
+    lines.append("")
+    lines.append("_Prepared locally by [Maxcode](https://github.com/addressanup/maxcode) in an isolated Git worktree._")
+    return "\n".join(lines) + "\n"
+
+
+def pr_task(
+    runtime: Runtime,
+    task_id: str,
+    *,
+    style: _Style,
+    out: TextIO,
+    branch: Optional[str] = None,
+    title: Optional[str] = None,
+    base: Optional[str] = None,
+    draft: bool = False,
+    dry_run: bool = False,
+    credential_root: Optional[Path] = None,
+) -> int:
+    """Create a branch in a clean temp worktree, commit verified changes, and open a PR."""
+    snapshot = runtime.status(task_id)
+    if snapshot["run_state"] != "finished":
+        raise UxError("Task %s is %s, not finished." % (_short_id(task_id), snapshot["run_state"]))
+    info = _workspace_diff_info(runtime, task_id)
+    if not info["tracked_files"] and not info["untracked_files"]:
+        raise UxError("Task %s has no file changes to open a PR with." % _short_id(task_id))
+
+    contract = (snapshot.get("config") or {}).get("contract")
+    candidate: Optional[dict[str, Any]] = None
+    untracked_for_apply: list[str] = []
+    if contract and contract.get("checks"):
+        candidate = snapshot.get("candidate")
+        if not candidate or candidate.get("verification_state") != "passed":
+            out.write(style.dim("Running verification checks before opening PR...\n"))
+            out.flush()
+            candidate = verification.verify(runtime, task_id)
+        if candidate is None or candidate.get("verification_state") != "passed":
+            raise UxError("Verification checks failed — refusing to open a PR.")
+        verification.accept(runtime, task_id, candidate["candidate_id"])
+        with tempfile.TemporaryDirectory(prefix="maxcode-pr-export-") as export_tmp:
+            export_dir = Path(export_tmp) / "bundle"
+            verification.export(runtime, task_id, export_dir, credential_root=credential_root)
+            patch_bytes = (export_dir / "candidate.patch").read_bytes()
+    else:
+        patch_bytes = info["patch_bytes"]
+        untracked_for_apply = list(info["untracked_files"])
+
+    raw_prompt = str((snapshot.get("config") or {}).get("task") or "")
+    pr_title = title or _default_pr_title(raw_prompt)
+    pr_branch = branch or ("maxcode/%s-%s" % (_slugify(pr_title), _short_id(task_id)))
+    changed_files = sorted(set(info["tracked_files"]) | set(info["untracked_files"]))
+    pr_body = _build_pr_body(snapshot, changed_files, candidate)
+    repo = info["repository"]
+
+    if not dry_run and not shutil.which("gh"):
+        raise UxError("GitHub CLI (`gh`) is required to open PRs. Install `gh` or run with --dry-run.")
+
+    with tempfile.TemporaryDirectory(prefix="maxcode-pr-wt-") as tmpdir:
+        wt_path = Path(tmpdir) / "worktree"
+        body_path = Path(tmpdir) / "pr-body.md"
+        body_path.write_text(pr_body, encoding="utf-8")
+
+        add_wt = subprocess.run(
+            ["git", "-C", str(repo), "worktree", "add", "-b", pr_branch, str(wt_path), info["base_revision"]],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False,
+        )
+        if add_wt.returncode != 0:
+            raise UxError("Could not create PR branch %s: %s" % (pr_branch, add_wt.stderr.strip()))
+        try:
+            applied = _apply_patch_to_repo(
+                wt_path, patch_bytes, untracked_files=untracked_for_apply, worktree=info["worktree"]
+            )
+            add_res = subprocess.run(
+                ["git", "-C", str(wt_path), "add", "--all"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False,
+            )
+            if add_res.returncode != 0:
+                raise UxError("git add failed in PR worktree: %s" % add_res.stderr.strip())
+            commit_res = subprocess.run(
+                [
+                    "git", "-C", str(wt_path),
+                    "-c", "commit.gpgSign=false",
+                    "commit", "-m", pr_title,
+                ],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False,
+            )
+            if commit_res.returncode != 0:
+                raise UxError("git commit failed in PR worktree: %s" % (commit_res.stderr.strip() or commit_res.stdout.strip()))
+
+            if dry_run:
+                out.write(style.bold("PR Dry Run (nothing pushed)\n"))
+                out.write("  Branch: %s\n" % pr_branch)
+                out.write("  Title:  %s\n" % pr_title)
+                out.write("  Files:  %d (%s)\n\n" % (len(applied), ", ".join(applied)))
+                out.write(pr_body)
+                out.flush()
+                return 0
+
+            push_res = subprocess.run(
+                ["git", "-C", str(wt_path), "push", "-u", "origin", pr_branch],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False,
+            )
+            if push_res.returncode != 0:
+                raise UxError("git push failed: %s" % push_res.stderr.strip())
+
+            gh_cmd = [
+                "gh", "pr", "create",
+                "--head", pr_branch,
+                "--title", pr_title,
+                "--body-file", str(body_path),
+            ]
+            if base:
+                gh_cmd += ["--base", base]
+            if draft:
+                gh_cmd.append("--draft")
+            gh_res = subprocess.run(
+                gh_cmd, cwd=str(wt_path),
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, check=False,
+            )
+            if gh_res.returncode != 0:
+                raise UxError("gh pr create failed: %s" % (gh_res.stderr.strip() or gh_res.stdout.strip()))
+            pr_url = gh_res.stdout.strip()
+            out.write(style.green("✓ Opened verified PR: %s\n" % pr_url))
+            out.flush()
+            return 0
+        finally:
+            subprocess.run(
+                ["git", "-C", str(repo), "worktree", "remove", "--force", str(wt_path)],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            )
+            if dry_run:
+                subprocess.run(
+                    ["git", "-C", str(repo), "branch", "-D", pr_branch],
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+                )
+
+
+def _format_failure_feedback(candidate: dict[str, Any], attempt: int, max_attempts: int) -> str:
+    parts = [
+        "Verification failed on attempt %d of %d. Your earlier edits are still in this workspace. "
+        "Fix the failing checks below without breaking passing tests:" % (attempt, max_attempts)
+    ]
+    for check in candidate.get("checks") or []:
+        if check.get("outcome") == "passed":
+            continue
+        cmd = " ".join(str(p) for p in check.get("argv") or ())
+        classification = check.get("classification")
+        cls_note = " [%s]" % classification if classification else ""
+        tail = (check.get("output_tail") or "").strip()[-1500:]
+        parts.append(
+            "\nCheck `%s` (`%s`) -> %s (exit %s)%s:\n%s"
+            % (check.get("check_id"), cmd, check.get("outcome"), check.get("exit_code"), cls_note, tail)
+        )
+    text = "\n".join(parts).strip()
+    return text[:7800]
+
+
 def run_prompt(
     runtime: Runtime,
     repo: Path,
@@ -672,14 +883,20 @@ def run_prompt(
     detach: bool = False,
     auto_yes: bool = False,
     no_apply: bool = False,
+    until_pass: bool = False,
+    max_retries: int = 3,
     timeout_seconds: int = 600,
     style: _Style,
     out: TextIO,
     prompt_fn: Callable[[str], str] = input,
     credential_root: Optional[Path] = None,
 ) -> tuple[int, str]:
-    """Submit a task, stream progress, verify, and offer to apply changes."""
+    """Submit a task, stream progress, verify (retrying under --until-pass), and offer apply/PR."""
     contract = build_contract(check_argv)
+    if until_pass and contract is None:
+        raise UxError(
+            "--until-pass needs a test check command (none auto-detected for this repo; pass --check \"CMD\")."
+        )
     config = _build_submission_config(
         engine_info, prompt, contract, timeout_seconds=timeout_seconds
     )
@@ -693,9 +910,10 @@ def run_prompt(
     supervisor_proc = runtime.launch(task_id)
 
     check_note = " | check: %s" % " ".join(check_argv) if check_argv else ""
+    retry_note = " | until-pass (max %d retries)" % max_retries if until_pass else ""
     out.write(
         style.bold("maxcode")
-        + style.dim(" [%s] %s%s\n" % (_short_id(task_id), engine_info["label"], check_note))
+        + style.dim(" [%s] %s%s%s\n" % (_short_id(task_id), engine_info["label"], check_note, retry_note))
     )
     out.flush()
 
@@ -705,55 +923,86 @@ def run_prompt(
         out.flush()
         return 0, task_id
 
-    snapshot, detached = _stream_until_settled(runtime, task_id, style=style, out=out)
-    if detached:
-        return 0, task_id
-    if supervisor_proc is not None:
-        try:
-            supervisor_proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
+    max_attempts = 1 + (max_retries if until_pass else 0)
+    stream_offset = 0
+    checks_passed = True
+    info: Optional[dict[str, Any]] = None
+    changed: list[str] = []
 
-    if snapshot["run_state"] != "finished":
-        reason = snapshot.get("reason_code") or snapshot["run_state"]
-        out.write(style.red("\n✗ Task %s ended: %s\n" % (_short_id(task_id), reason)))
-        out.flush()
-        return 1, task_id
+    for attempt in range(1, max_attempts + 1):
+        snapshot, detached, stream_offset = _stream_until_settled(
+            runtime, task_id, style=style, out=out, start_offset=stream_offset
+        )
+        if detached:
+            return 0, task_id
+        if supervisor_proc is not None:
+            try:
+                supervisor_proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
 
-    info = _workspace_diff_info(runtime, task_id)
-    changed = sorted(set(info["tracked_files"]) | set(info["untracked_files"]))
+        if snapshot["run_state"] != "finished":
+            reason = snapshot.get("reason_code") or snapshot["run_state"]
+            out.write(style.red("\n✗ Task %s ended: %s\n" % (_short_id(task_id), reason)))
+            out.flush()
+            return 1, task_id
+
+        info = _workspace_diff_info(runtime, task_id)
+        changed = sorted(set(info["tracked_files"]) | set(info["untracked_files"]))
+        if not changed and not contract:
+            out.write(style.dim("\nNo files were changed.\n"))
+            out.flush()
+            return 0, task_id
+
+        if changed:
+            out.write("\n" + style.bold("Changed files (%d):\n" % len(changed)))
+            for name in changed:
+                out.write("  • %s\n" % name)
+            out.flush()
+
+        checks_passed = True
+        if contract:
+            out.write(style.dim("Running checks (attempt %d/%d)...\n" % (attempt, max_attempts)))
+            out.flush()
+            candidate = verification.verify(runtime, task_id)
+            checks_passed = candidate["verification_state"] == "passed"
+            for check in candidate.get("checks") or []:
+                elapsed = (check.get("elapsed_ms") or 0) / 1000.0
+                if check["outcome"] == "passed":
+                    out.write(style.green("  ✓ %s passed (%.1fs)\n" % (check["check_id"], elapsed)))
+                else:
+                    out.write(style.red("  ✗ %s %s (exit %s)\n" % (
+                        check["check_id"], check["outcome"], check.get("exit_code"))))
+                    tail = (check.get("output_tail") or "").strip()
+                    if tail:
+                        out.write(style.dim("    " + tail.splitlines()[-1][:140] + "\n"))
+            out.flush()
+
+            if not checks_passed and attempt < max_attempts:
+                feedback = _format_failure_feedback(candidate, attempt, max_attempts)
+                out.write(style.yellow(
+                    "\n↻ Checks failed (attempt %d/%d) — sending failure output back to %s...\n"
+                    % (attempt, max_attempts, engine_info["engine"])
+                ))
+                out.flush()
+                runtime.store.retry_for_fix(
+                    task_id,
+                    feedback,
+                    idempotency_key="ux-retry-%s-%d-%s" % (task_id, attempt, uuid.uuid4().hex[:6]),
+                )
+                supervisor_proc = runtime.launch(task_id)
+                continue
+        break
+
     if not changed:
         out.write(style.dim("\nNo files were changed.\n"))
         out.flush()
-        return 0, task_id
-
-    out.write("\n" + style.bold("Changed files (%d):\n" % len(changed)))
-    for name in changed:
-        out.write("  • %s\n" % name)
-    out.flush()
-
-    checks_passed = True
-    if contract:
-        out.write(style.dim("Running checks...\n"))
-        out.flush()
-        candidate = verification.verify(runtime, task_id)
-        checks_passed = candidate["verification_state"] == "passed"
-        for check in candidate.get("checks") or []:
-            elapsed = (check.get("elapsed_ms") or 0) / 1000.0
-            if check["outcome"] == "passed":
-                out.write(style.green("  ✓ %s passed (%.1fs)\n" % (check["check_id"], elapsed)))
-            else:
-                out.write(style.red("  ✗ %s %s (exit %s)\n" % (
-                    check["check_id"], check["outcome"], check.get("exit_code"))))
-                tail = (check.get("output_tail") or "").strip()
-                if tail:
-                    out.write(style.dim("    " + tail.splitlines()[-1][:140] + "\n"))
-        out.flush()
+        return (0 if checks_passed else 1), task_id
 
     if no_apply:
         out.write(style.dim(
-            "Inspect with `maxcode diff %s` or apply with `maxcode apply %s`.\n"
-            % (_short_id(task_id), _short_id(task_id))
+            "Inspect with `maxcode diff %s`, apply with `maxcode apply %s`, or open a PR with `maxcode pr %s`.\n"
+            % (_short_id(task_id), _short_id(task_id), _short_id(task_id))
         ))
         out.flush()
         return (0 if checks_passed else 1), task_id
@@ -766,34 +1015,37 @@ def run_prompt(
         out.flush()
         return 1, task_id
 
-    should_apply = auto_yes
+    action = "y" if auto_yes else ""
     if not auto_yes:
         if getattr(sys.stdin, "isatty", lambda: False)() or prompt_fn is not input:
             try:
-                answer = prompt_fn("Apply changes to %s? [y/N/d(iff)] " % repo.name).strip().lower()
+                answer = prompt_fn("Apply changes to %s? [y/N/d(iff)/p(r)] " % repo.name).strip().lower()
             except (EOFError, KeyboardInterrupt):
                 answer = "n"
-            if answer in ("d", "diff"):
+            if answer in ("d", "diff") and info is not None:
                 out.write("\n" + _format_diff_color(info["patch_text"], style))
                 out.flush()
                 try:
-                    answer = prompt_fn("Apply changes to %s? [y/N] " % repo.name).strip().lower()
+                    answer = prompt_fn("Apply changes to %s? [y/N/p(r)] " % repo.name).strip().lower()
                 except (EOFError, KeyboardInterrupt):
                     answer = "n"
-            should_apply = answer in ("y", "yes")
+            action = answer
         else:
             out.write(style.dim(
-                "Run `maxcode apply %s` to apply these changes (or pass --yes).\n"
-                % _short_id(task_id)
+                "Run `maxcode apply %s` or `maxcode pr %s` (or pass --yes).\n"
+                % (_short_id(task_id), _short_id(task_id))
             ))
             out.flush()
             return 0, task_id
 
-    if should_apply:
+    if action in ("y", "yes"):
         return apply_task(runtime, task_id, style=style, out=out, credential_root=credential_root), task_id
+    if action in ("p", "pr"):
+        return pr_task(runtime, task_id, style=style, out=out, credential_root=credential_root), task_id
 
     out.write(style.dim(
-        "Kept safely in worktree. Run `maxcode apply %s` anytime to apply.\n" % _short_id(task_id)
+        "Kept safely in worktree. Run `maxcode apply %s` or `maxcode pr %s` anytime.\n"
+        % (_short_id(task_id), _short_id(task_id))
     ))
     out.flush()
     return 0, task_id
@@ -905,22 +1157,28 @@ def _print_help(style: _Style, out: TextIO) -> None:
         style.bold("maxcode") + " — safe local coding assistant\n\n"
         "Usage:\n"
         '  maxcode                      Start interactive mode in this repo\n'
-        '  maxcode "fix the bug"        Run a task, verify, and offer to apply\n'
+        '  maxcode "fix the bug"        Run a task, verify, and offer to apply or PR\n'
+        '  maxcode --until-pass "fix"   Keep iterating automatically until tests pass\n'
         "  maxcode tasks                List recent tasks\n"
         "  maxcode status [ID]          Show status (defaults to latest task)\n"
         "  maxcode attach [ID]          Reconnect to a running task\n"
         "  maxcode diff [ID]            Show changes from a task\n"
         "  maxcode apply [ID]           Verify and apply changes to your repo\n"
+        "  maxcode pr [ID]              Open a GitHub PR with verified test proof\n"
         "  maxcode cancel [ID]          Stop a running task\n"
         "  maxcode doctor               Check sandbox, Codex, Claude, and keys\n\n"
         "Options:\n"
         "  --engine auto|codex|claude|agent   Pick which AI engine to use\n"
         "  --check \"CMD\" / --no-check         Set or disable test verification\n"
+        "  --until-pass                       Auto-retry with test failures until green\n"
+        "  --max-retries N                    Max auto-fix retries (default: 3)\n"
         "  --repo PATH                        Target Git repo (default: current dir)\n"
         "  --yes / -y                         Auto-apply when checks pass\n"
         "  --no-apply                         Keep changes in worktree without asking\n"
         "  --detach                           Run in background and return immediately\n"
-        "  --sandbox                          Add Maxcode's outer OS sandbox\n"
+        "  --sandbox                          Add Maxcode's outer OS sandbox\n\n"
+        "PR options (with `maxcode pr`):\n"
+        "  --branch NAME / --title TEXT / --base BRANCH / --draft / --dry-run\n"
     )
     out.flush()
 
@@ -933,6 +1191,8 @@ def interactive_loop(
     model: Optional[str],
     check_argv: Optional[list[str]],
     sandbox_required: bool,
+    until_pass: bool = False,
+    max_retries: int = 3,
     style: _Style,
     out: TextIO,
     prompt_fn: Callable[[str], str] = input,
@@ -946,15 +1206,18 @@ def interactive_loop(
 
     engine_info = resolve_engine(engine_pref, credential_root=credential_root, model=model)
     active_check = list(check_argv) if check_argv else None
+    autofix_enabled = until_pass
+    autofix_retries = max_retries
     last_task_id: Optional[str] = None
 
     def _banner() -> None:
         check_label = " ".join(active_check) if active_check else "none"
+        autofix_label = " | autofix: %d" % autofix_retries if autofix_enabled else ""
         out.write(
             "\n"
             + style.bold("maxcode")
             + " — %s " % repo.name
-            + style.dim("(%s | check: %s)\n" % (engine_info["label"], check_label))
+            + style.dim("(%s | check: %s%s)\n" % (engine_info["label"], check_label, autofix_label))
         )
         out.write(style.dim("Type a coding task, or /help for commands. Ctrl+D to exit.\n\n"))
         out.flush()
@@ -980,7 +1243,9 @@ def interactive_loop(
                 "  /attach [id]       Reconnect to a running task\n"
                 "  /diff [id]         Show diff for last or named task\n"
                 "  /apply [id]        Verify and apply changes to this repo\n"
+                "  /pr [id]           Open a GitHub PR with verified test proof\n"
                 "  /cancel [id]       Stop a running task\n"
+                "  /autofix [on|off|N] Toggle auto-fix retries until checks pass\n"
                 "  /engine [name]     Switch engine (auto, codex, claude, agent)\n"
                 "  /check [cmd|off]   Set check command, 'auto', or 'off'\n"
                 "  /doctor            Check local machine setup\n"
@@ -997,6 +1262,22 @@ def interactive_loop(
                     cmd_tasks(runtime, style, out)
                 elif cmd == "/doctor":
                     cmd_doctor(style, out, credential_root=credential_root)
+                elif cmd == "/autofix":
+                    if not arg:
+                        out.write("Autofix: %s (max retries: %d)\n" % (
+                            "on" if autofix_enabled else "off", autofix_retries))
+                    elif arg in ("on", "true"):
+                        autofix_enabled = True
+                        out.write("Autofix enabled (up to %d retries).\n" % autofix_retries)
+                    elif arg in ("off", "false", "0"):
+                        autofix_enabled = False
+                        out.write("Autofix disabled.\n")
+                    elif arg.isdigit() and 1 <= int(arg) <= 10:
+                        autofix_enabled = True
+                        autofix_retries = int(arg)
+                        out.write("Autofix enabled (up to %d retries).\n" % autofix_retries)
+                    else:
+                        out.write(style.yellow("Usage: /autofix on|off|1..10\n"))
                 elif cmd == "/engine":
                     if not arg:
                         out.write("Current engine: %s\n" % engine_info["label"])
@@ -1027,6 +1308,9 @@ def interactive_loop(
                 elif cmd == "/apply":
                     tid = resolve_task_id(runtime, arg or last_task_id)
                     apply_task(runtime, tid, style=style, out=out, credential_root=credential_root)
+                elif cmd == "/pr":
+                    tid = resolve_task_id(runtime, arg or last_task_id)
+                    pr_task(runtime, tid, style=style, out=out, credential_root=credential_root)
                 elif cmd == "/cancel":
                     tid = resolve_task_id(runtime, arg or last_task_id)
                     cmd_cancel(runtime, tid, style, out)
@@ -1042,6 +1326,8 @@ def interactive_loop(
                 engine_info,
                 check_argv=active_check,
                 sandbox_required=sandbox_required,
+                until_pass=autofix_enabled,
+                max_retries=autofix_retries,
                 style=style,
                 out=out,
                 prompt_fn=prompt_fn,
@@ -1066,6 +1352,13 @@ def _parse_argv(argv: Sequence[str]) -> dict[str, Any]:
         "no_apply": False,
         "detach": False,
         "sandbox": False,
+        "until_pass": False,
+        "max_retries": 3,
+        "branch": None,
+        "title": None,
+        "base": None,
+        "draft": False,
+        "dry_run": False,
         "timeout": 600,
         "force_prompt": None,
         "positionals": [],
@@ -1090,7 +1383,17 @@ def _parse_argv(argv: Sequence[str]) -> dict[str, Any]:
             opts["detach"] = True
         elif tok == "--sandbox":
             opts["sandbox"] = True
-        elif tok in ("--state-dir", "--repo", "--engine", "--model", "--check", "--timeout", "-p", "--prompt"):
+        elif tok == "--until-pass":
+            opts["until_pass"] = True
+        elif tok == "--draft":
+            opts["draft"] = True
+        elif tok == "--dry-run":
+            opts["dry_run"] = True
+        elif tok in (
+            "--state-dir", "--repo", "--engine", "--model", "--check",
+            "--timeout", "--max-retries", "--branch", "--title", "--base",
+            "-p", "--prompt",
+        ):
             if i + 1 >= len(items):
                 raise UxError("Option %s requires a value." % tok)
             val = items[i + 1]
@@ -1105,6 +1408,22 @@ def _parse_argv(argv: Sequence[str]) -> dict[str, Any]:
                 opts["model"] = val
             elif tok == "--check":
                 opts["check"] = val
+            elif tok == "--branch":
+                opts["branch"] = val
+            elif tok == "--title":
+                opts["title"] = val
+            elif tok == "--base":
+                opts["base"] = val
+            elif tok == "--max-retries":
+                try:
+                    n = int(val)
+                except ValueError:
+                    raise UxError("--max-retries must be an integer from 0 to 10.")
+                if not 0 <= n <= 10:
+                    raise UxError("--max-retries must be between 0 and 10.")
+                opts["max_retries"] = n
+                if n > 0:
+                    opts["until_pass"] = True
             elif tok == "--timeout":
                 try:
                     opts["timeout"] = int(val)
@@ -1157,6 +1476,19 @@ def main(
                 return cmd_diff(runtime, tid, style, out_stream)
             if cmd == "apply":
                 return apply_task(runtime, tid, style=style, out=out_stream, credential_root=credential_root)
+            if cmd == "pr":
+                return pr_task(
+                    runtime,
+                    tid,
+                    style=style,
+                    out=out_stream,
+                    branch=opts["branch"],
+                    title=opts["title"],
+                    base=opts["base"],
+                    draft=opts["draft"],
+                    dry_run=opts["dry_run"],
+                    credential_root=credential_root,
+                )
             if cmd == "cancel":
                 return cmd_cancel(runtime, tid, style, out_stream)
 
@@ -1191,6 +1523,8 @@ def main(
                 detach=opts["detach"],
                 auto_yes=opts["yes"],
                 no_apply=opts["no_apply"],
+                until_pass=opts["until_pass"],
+                max_retries=opts["max_retries"],
                 timeout_seconds=opts["timeout"],
                 style=style,
                 out=out_stream,
@@ -1206,6 +1540,8 @@ def main(
             model=opts["model"],
             check_argv=check_argv,
             sandbox_required=opts["sandbox"],
+            until_pass=opts["until_pass"],
+            max_retries=opts["max_retries"],
             style=style,
             out=out_stream,
             prompt_fn=prompt_fn,

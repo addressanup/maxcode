@@ -87,11 +87,13 @@ changes, and asks before applying them to your working tree:
 
 ```sh
 cd /path/to/your-repo
-maxcode                       # interactive prompt
-maxcode "fix the login bug"   # one-shot task
-maxcode diff                  # inspect latest diff
-maxcode apply                 # verify and apply latest task
-maxcode doctor                # human-readable system check
+maxcode                         # interactive prompt
+maxcode "fix the login bug"     # one-shot task
+maxcode --until-pass "fix bug"  # auto-retry with test failures until green
+maxcode diff                    # inspect latest diff
+maxcode apply                   # verify and apply latest task
+maxcode pr                      # open a GitHub PR with verified test proof
+maxcode doctor                  # human-readable system check
 ```
 
 To uninstall the app without touching your repos or saved state:
