@@ -20,9 +20,9 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence, TextIO
 
-from harness_state import StateError
+from harness_state import NotFound, StateError
 
-from . import VERSION, claude_adapter, codex_adapter, credentials, verification
+from . import VERSION, claude_adapter, codex_adapter, credentials, providers, verification
 from .control import Runtime, state_directory
 from .eval_runner import ALLOWED_COMMANDS, STRUCTURED_TOOLS
 from .git_workspace import Git, Workspaces, workspace_request
@@ -32,7 +32,7 @@ from .store import agent_config, claude_config, codex_config
 from .xcode import capability as xcode_capability
 
 SUBCOMMANDS = frozenset({
-    "tasks", "list", "status", "attach", "diff", "apply", "pr", "cancel", "doctor", "help",
+    "tasks", "list", "status", "attach", "diff", "apply", "pr", "cancel", "doctor", "models", "help",
 })
 TERMINAL_STATES = frozenset({"finished", "failed", "cancelled", "interrupted"})
 IGNORED_DIFF_PARTS = frozenset({".git", ".build", ".swiftpm", "__pycache__", "node_modules"})
@@ -155,6 +155,7 @@ def resolve_engine(
     *,
     credential_root: Optional[Path] = None,
     model: Optional[str] = None,
+    base_url: Optional[str] = None,
 ) -> dict[str, Any]:
     """Select an available coding engine (`codex`, `claude`, or built-in `agent`)."""
     if preferred not in ("auto", "codex", "claude", "agent"):
@@ -180,38 +181,64 @@ def resolve_engine(
             }
         return None
 
+    def _resolve_model_agent(model_id: str) -> dict[str, Any]:
+        try:
+            prof = providers.profile(model_id)
+        except NotFound:
+            raise UxError(
+                "Unknown model %r. Run `maxcode models` to see supported cloud and local models."
+                % model_id
+            )
+        provider_name = str(prof["provider"])
+        if provider_name == "ollama":
+            target_url = base_url or prof.get("default_base_url")
+            cred = credentials.ensure_local_profile(base_url=target_url, root=credential_root)
+            return {
+                "engine": "agent",
+                "model": model_id,
+                "credential": cred["id"],
+                "label": "agent (%s)" % model_id,
+            }
+        try:
+            status = credentials.status(root=credential_root)
+        except Exception:
+            status = {"profiles": []}
+        match = next(
+            (
+                p for p in status.get("profiles") or []
+                if p.get("available")
+                and p.get("provider") == provider_name
+                and p.get("mode") in prof["credential_modes"]
+                and p.get("mode") == "api_key"
+            ),
+            None,
+        )
+        if match is None:
+            raise UxError(
+                "No saved %s API key found for %s. Add one with: harness auth add-key --provider %s"
+                % (provider_name, model_id, provider_name)
+            )
+        return {
+            "engine": "agent",
+            "model": model_id,
+            "credential": match["id"],
+            "label": "agent (%s)" % model_id,
+        }
+
     def _try_agent() -> Optional[dict[str, Any]]:
+        if model:
+            return _resolve_model_agent(model)
         try:
             status = credentials.status(root=credential_root)
         except Exception:
             return None
-        api_profiles = [
-            p for p in status.get("profiles") or []
-            if p.get("available") and p.get("mode") == "api_key"
-        ]
-        if model == "gpt-6.1-sol":
-            match = next((p for p in api_profiles if p["provider"] == "openai"), None)
-            if match:
-                return {
-                    "engine": "agent",
-                    "model": "gpt-6.1-sol",
-                    "credential": match["id"],
-                    "label": "agent (gpt-6.1-sol)",
-                }
-            return None
-        if model == "claude-haiku-5-5":
-            match = next((p for p in api_profiles if p["provider"] == "anthropic"), None)
-            if match:
-                return {
-                    "engine": "agent",
-                    "model": "claude-haiku-5-5",
-                    "credential": match["id"],
-                    "label": "agent (claude-haiku-5-5)",
-                }
-            return None
+        profiles = [p for p in status.get("profiles") or [] if p.get("available")]
+        api_profiles = [p for p in profiles if p.get("mode") == "api_key"]
         for provider_name, default_model in (
             ("anthropic", "claude-haiku-5-5"),
+            ("gemini", "gemini-2.5-flash"),
             ("openai", "gpt-6.1-sol"),
+            ("openrouter", "openrouter-auto"),
         ):
             match = next((p for p in api_profiles if p["provider"] == provider_name), None)
             if match:
@@ -221,7 +248,25 @@ def resolve_engine(
                     "credential": match["id"],
                     "label": "agent (%s)" % default_model,
                 }
+        local_match = next(
+            (p for p in profiles if p.get("provider") == "ollama" and p.get("mode") == "local"),
+            None,
+        )
+        if local_match:
+            discovered = providers.discover_local_models(timeout=0.5)
+            local_models = discovered.get("models") or []
+            chosen_model = "ollama/" + local_models[0] if local_models else None
+            if chosen_model:
+                return {
+                    "engine": "agent",
+                    "model": chosen_model,
+                    "credential": local_match["id"],
+                    "label": "agent (%s)" % chosen_model,
+                }
         return None
+
+    if model and preferred == "auto":
+        return _resolve_model_agent(model)
 
     if preferred == "codex":
         found = codex_adapter.discover()
@@ -244,8 +289,9 @@ def resolve_engine(
         res = _try_agent()
         if res is None:
             raise UxError(
-                "No usable OpenAI or Anthropic API key profile is saved. "
-                "Add one with: harness auth add-key --provider anthropic"
+                "No usable API key or local Ollama/MLX model is configured.\n"
+                "  • Add an API key: harness auth add-key --provider gemini|anthropic|openai|openrouter\n"
+                "  • Or pick a local model: maxcode --model ollama/qwen2.5-coder:14b \"your task\""
             )
         return res
 
@@ -257,7 +303,8 @@ def resolve_engine(
         "No ready AI engine found.\n"
         "  • Sign in to Codex CLI (codex login)\n"
         "  • Or install Claude Code (claude)\n"
-        "  • Or add an API key (harness auth add-key --provider anthropic)"
+        "  • Or add an API key (harness auth add-key --provider gemini|anthropic|openai|openrouter)\n"
+        "  • Or run a local model (maxcode --model ollama/qwen2.5-coder:14b \"your task\")"
     )
 
 
@@ -892,6 +939,7 @@ def run_prompt(
     pr_dry_run: bool = False,
     until_pass: bool = False,
     max_retries: int = 3,
+    fallback_engine: Optional[dict[str, Any]] = None,
     timeout_seconds: int = 600,
     style: _Style,
     out: TextIO,
@@ -987,16 +1035,36 @@ def run_prompt(
 
             if not checks_passed and attempt < max_attempts:
                 feedback = _format_failure_feedback(candidate, attempt, max_attempts)
-                out.write(style.yellow(
-                    "\n↻ Checks failed (attempt %d/%d) — sending failure output back to %s...\n"
-                    % (attempt, max_attempts, engine_info["engine"])
-                ))
+                escalating = (
+                    attempt == 1
+                    and fallback_engine is not None
+                    and engine_info["engine"] == "agent"
+                    and fallback_engine.get("model")
+                    and fallback_engine.get("model") != engine_info.get("model")
+                )
+                if escalating and fallback_engine is not None:
+                    out.write(style.yellow(
+                        "\n↻ Checks failed (attempt %d/%d) — escalating model %s → %s...\n"
+                        % (attempt, max_attempts, engine_info.get("model"), fallback_engine["model"])
+                    ))
+                else:
+                    out.write(style.yellow(
+                        "\n↻ Checks failed (attempt %d/%d) — sending failure output back to %s...\n"
+                        % (attempt, max_attempts, engine_info["engine"])
+                    ))
                 out.flush()
                 runtime.store.retry_for_fix(
                     task_id,
                     feedback,
                     idempotency_key="ux-retry-%s-%d-%s" % (task_id, attempt, uuid.uuid4().hex[:6]),
                 )
+                if escalating and fallback_engine is not None:
+                    runtime.store.swap_model(
+                        task_id,
+                        fallback_engine["model"],
+                        credential=fallback_engine["credential"],
+                        idempotency_key="ux-escalate-%s-%s" % (task_id, uuid.uuid4().hex[:6]),
+                    )
                 supervisor_proc = runtime.launch(task_id)
                 continue
         break
@@ -1107,11 +1175,70 @@ def cmd_doctor(style: _Style, out: TextIO, *, credential_root: Optional[Path] = 
     else:
         out.write("  %s Saved credentials: none\n" % style.dim("○"))
 
+    ollama = providers.discover_local_models(timeout=0.75)
+    if ollama["reachable"]:
+        count = len(ollama["models"])
+        out.write("  %s Local Ollama (%s): %d model(s) ready\n" % (
+            style.green("✓"), ollama["base_url"], count))
+    else:
+        out.write("  %s Local Ollama: not running (%s)\n" % (style.dim("○"), ollama["base_url"]))
+
+    mlx = providers.discover_local_models(providers.MLX_BASE_URL, timeout=0.5)
+    if mlx["reachable"]:
+        out.write("  %s Local MLX (%s): %d model(s) ready\n" % (
+            style.green("✓"), mlx["base_url"], len(mlx["models"])))
+
     if sys.platform == "darwin":
         if xc.get("available"):
             out.write("  %s Xcode: %s\n" % (style.green("✓"), xc.get("xcode_version") or "ready"))
         else:
             out.write("  %s Xcode: %s\n" % (style.yellow("!"), xc.get("reason_code") or "unavailable"))
+    out.flush()
+    return 0
+
+
+def cmd_models(style: _Style, out: TextIO, *, credential_root: Optional[Path] = None) -> int:
+    try:
+        creds = credentials.status(root=credential_root)
+    except Exception:
+        creds = {"profiles": []}
+    ready_providers = {
+        p["provider"]
+        for p in creds.get("profiles") or []
+        if p.get("available") and p.get("mode") in ("api_key", "local")
+    }
+
+    out.write(style.bold("Cloud models\n"))
+    for model_id, prof in providers.PROFILES.items():
+        prov = prof["provider"]
+        if prov in ready_providers:
+            badge = style.green("✓ ready")
+        else:
+            badge = style.dim("○ add key: harness auth add-key --provider %s" % prov)
+        out.write("  %-22s  %-10s  %s\n" % (style.bold(model_id), prov, badge))
+
+    out.write("\n" + style.bold("Open prefixes (pass with --model)\n"))
+    or_badge = (
+        style.green("✓ ready")
+        if "openrouter" in ready_providers
+        else style.dim("○ add key: harness auth add-key --provider openrouter")
+    )
+    out.write("  %-22s  %-10s  %s\n" % (style.bold("openrouter/<id>"), "openrouter", or_badge))
+    out.write("  %-22s  %-10s  %s\n" % (
+        style.bold("ollama/<model>"), "local", style.dim("no API key needed (default :11434)")))
+    out.write("  %-22s  %-10s  %s\n" % (
+        style.bold("mlx/<model>"), "local", style.dim("Apple Silicon MLX server (default :8080)")))
+
+    ollama = providers.discover_local_models(timeout=0.75)
+    mlx = providers.discover_local_models(providers.MLX_BASE_URL, timeout=0.5)
+    if ollama["reachable"] or mlx["reachable"]:
+        out.write("\n" + style.bold("Detected local models\n"))
+        for name in ollama["models"]:
+            out.write("  %s ollama/%s\n" % (style.green("✓"), name))
+        for name in mlx["models"]:
+            out.write("  %s mlx/%s\n" % (style.green("✓"), name))
+        if not ollama["models"] and not mlx["models"]:
+            out.write(style.dim("  Server reachable, no models pulled yet.\n"))
     out.flush()
     return 0
 
@@ -1188,9 +1315,13 @@ def _print_help(style: _Style, out: TextIO) -> None:
         "  maxcode apply [ID]           Verify and apply changes to your repo\n"
         "  maxcode pr [ID]              Open a GitHub PR with verified test proof\n"
         "  maxcode cancel [ID]          Stop a running task\n"
-        "  maxcode doctor               Check sandbox, Codex, Claude, and keys\n\n"
+        "  maxcode models               List ready cloud and local Ollama/MLX models\n"
+        "  maxcode doctor               Check sandbox, Codex, Claude, models, and keys\n\n"
         "Options:\n"
         "  --engine auto|codex|claude|agent   Pick which AI engine to use\n"
+        "  --model ID                         Model (gemini-2.5-pro, openrouter/..., ollama/..., mlx/...)\n"
+        "  --fallback-model ID                Escalate to a stronger model on --until-pass retry\n"
+        "  --base-url URL                     Custom local Ollama/MLX server URL\n"
         "  --check \"CMD\" / --no-check         Set or disable test verification\n"
         "  --until-pass                       Auto-retry with test failures until green\n"
         "  --max-retries N                    Max auto-fix retries (default: 3)\n"
@@ -1214,6 +1345,8 @@ def interactive_loop(
     *,
     engine_pref: str,
     model: Optional[str],
+    fallback_model: Optional[str] = None,
+    base_url: Optional[str] = None,
     check_argv: Optional[list[str]],
     sandbox_required: bool,
     until_pass: bool = False,
@@ -1229,7 +1362,14 @@ def interactive_loop(
     except ImportError:
         pass
 
-    engine_info = resolve_engine(engine_pref, credential_root=credential_root, model=model)
+    engine_info = resolve_engine(
+        engine_pref, credential_root=credential_root, model=model, base_url=base_url
+    )
+    fallback_info = (
+        resolve_engine("agent", credential_root=credential_root, model=fallback_model, base_url=base_url)
+        if fallback_model
+        else None
+    )
     active_check = list(check_argv) if check_argv else None
     autofix_enabled = until_pass
     autofix_retries = max_retries
@@ -1272,6 +1412,8 @@ def interactive_loop(
                 "  /cancel [id]       Stop a running task\n"
                 "  /autofix [on|off|N] Toggle auto-fix retries until checks pass\n"
                 "  /parallel a ;; b   Run multiple tasks in parallel worktrees\n"
+                "  /models            List available cloud and local models\n"
+                "  /model <id>        Switch to a specific model (e.g. gemini-2.5-pro, ollama/...)\n"
                 "  /engine [name]     Switch engine (auto, codex, claude, agent)\n"
                 "  /check [cmd|off]   Set check command, 'auto', or 'off'\n"
                 "  /doctor            Check local machine setup\n"
@@ -1288,6 +1430,16 @@ def interactive_loop(
                     cmd_tasks(runtime, style, out)
                 elif cmd == "/doctor":
                     cmd_doctor(style, out, credential_root=credential_root)
+                elif cmd == "/models":
+                    cmd_models(style, out, credential_root=credential_root)
+                elif cmd == "/model":
+                    if not arg:
+                        out.write("Current engine: %s\n" % engine_info["label"])
+                    else:
+                        engine_info = resolve_engine(
+                            "agent", credential_root=credential_root, model=arg, base_url=base_url
+                        )
+                        out.write("Switched to %s\n" % engine_info["label"])
                 elif cmd == "/autofix":
                     if not arg:
                         out.write("Autofix: %s (max retries: %d)\n" % (
@@ -1354,6 +1506,7 @@ def interactive_loop(
                             sandbox_required=sandbox_required,
                             until_pass=autofix_enabled,
                             max_retries=autofix_retries,
+                            fallback_engine=fallback_info,
                             style=style,
                             out=out,
                             prompt_fn=prompt_fn,
@@ -1375,6 +1528,7 @@ def interactive_loop(
                 sandbox_required=sandbox_required,
                 until_pass=autofix_enabled,
                 max_retries=autofix_retries,
+                fallback_engine=fallback_info,
                 style=style,
                 out=out,
                 prompt_fn=prompt_fn,
@@ -1393,6 +1547,8 @@ def _parse_argv(argv: Sequence[str]) -> dict[str, Any]:
         "repo": None,
         "engine": "auto",
         "model": None,
+        "fallback_model": None,
+        "base_url": None,
         "check": None,
         "no_check": False,
         "yes": False,
@@ -1442,7 +1598,8 @@ def _parse_argv(argv: Sequence[str]) -> dict[str, Any]:
         elif tok == "--dry-run":
             opts["dry_run"] = True
         elif tok in (
-            "--state-dir", "--repo", "--engine", "--model", "--check",
+            "--state-dir", "--repo", "--engine", "--model", "--fallback-model",
+            "--base-url", "--check",
             "--timeout", "--max-retries", "--concurrency", "-j", "--from-file",
             "--branch", "--title", "--base",
             "-p", "--prompt",
@@ -1459,6 +1616,10 @@ def _parse_argv(argv: Sequence[str]) -> dict[str, Any]:
                 opts["engine"] = val
             elif tok == "--model":
                 opts["model"] = val
+            elif tok == "--fallback-model":
+                opts["fallback_model"] = val
+            elif tok == "--base-url":
+                opts["base_url"] = val
             elif tok == "--check":
                 opts["check"] = val
             elif tok == "--from-file":
@@ -1521,6 +1682,8 @@ def main(
             return 0
         if pos and pos[0] == "doctor" and opts["force_prompt"] is None:
             return cmd_doctor(style, out_stream, credential_root=credential_root)
+        if pos and pos[0] == "models" and opts["force_prompt"] is None:
+            return cmd_models(style, out_stream, credential_root=credential_root)
 
         runtime = Runtime(state_directory(opts["state_dir"], create=True))
 
@@ -1573,7 +1736,20 @@ def main(
             if opts["from_file"]:
                 prompts = load_prompts_from_file(Path(opts["from_file"])) + prompts
             engine_info = resolve_engine(
-                opts["engine"], credential_root=credential_root, model=opts["model"]
+                opts["engine"],
+                credential_root=credential_root,
+                model=opts["model"],
+                base_url=opts["base_url"],
+            )
+            fallback_info = (
+                resolve_engine(
+                    "agent",
+                    credential_root=credential_root,
+                    model=opts["fallback_model"],
+                    base_url=opts["base_url"],
+                )
+                if opts["fallback_model"]
+                else None
             )
             code, _ = run_parallel(
                 runtime,
@@ -1585,6 +1761,7 @@ def main(
                 sandbox_required=opts["sandbox"],
                 until_pass=opts["until_pass"],
                 max_retries=opts["max_retries"],
+                fallback_engine=fallback_info,
                 timeout_seconds=opts["timeout"],
                 detach=opts["detach"],
                 auto_yes=opts["yes"],
@@ -1606,7 +1783,20 @@ def main(
 
         if prompt_text:
             engine_info = resolve_engine(
-                opts["engine"], credential_root=credential_root, model=opts["model"]
+                opts["engine"],
+                credential_root=credential_root,
+                model=opts["model"],
+                base_url=opts["base_url"],
+            )
+            fallback_info = (
+                resolve_engine(
+                    "agent",
+                    credential_root=credential_root,
+                    model=opts["fallback_model"],
+                    base_url=opts["base_url"],
+                )
+                if opts["fallback_model"]
+                else None
             )
             code, _ = run_prompt(
                 runtime,
@@ -1626,6 +1816,7 @@ def main(
                 pr_dry_run=opts["dry_run"],
                 until_pass=opts["until_pass"],
                 max_retries=opts["max_retries"],
+                fallback_engine=fallback_info,
                 timeout_seconds=opts["timeout"],
                 style=style,
                 out=out_stream,
@@ -1639,6 +1830,8 @@ def main(
             repo,
             engine_pref=opts["engine"],
             model=opts["model"],
+            fallback_model=opts["fallback_model"],
+            base_url=opts["base_url"],
             check_argv=check_argv,
             sandbox_required=opts["sandbox"],
             until_pass=opts["until_pass"],

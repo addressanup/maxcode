@@ -91,6 +91,8 @@ maxcode                         # interactive prompt
 maxcode "fix the login bug"     # one-shot task
 maxcode --until-pass "fix bug"  # auto-retry with test failures until green
 maxcode parallel "a" "b" "c"    # run multiple tasks in parallel worktrees
+maxcode --model ollama/qwen2.5-coder:14b --fallback-model gemini-2.5-pro --until-pass "fix bug"
+maxcode models                  # list ready cloud and local Ollama/MLX models
 maxcode diff                    # inspect latest diff
 maxcode apply                   # verify and apply latest task
 maxcode pr                      # open a GitHub PR with verified test proof

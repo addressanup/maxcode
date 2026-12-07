@@ -30,9 +30,11 @@ assistant turn.
 import contextlib
 import contextvars
 import json
+import os
 import urllib.error
+import urllib.parse
 import urllib.request
-from typing import Optional
+from typing import Any, Optional
 
 from harness_state import InvalidSnapshot, NotFound, StateError
 from .credentials import CredentialUnavailable, describe, read_secret
@@ -40,7 +42,12 @@ from .credentials import CredentialUnavailable, describe, read_secret
 REQUEST_TIMEOUT_SECONDS = 120
 OPENAI_BASE_URL = "https://api.openai.com"
 ANTHROPIC_BASE_URL = "https://api.anthropic.com"
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com"
+OPENROUTER_BASE_URL = "https://openrouter.ai/api"
+OLLAMA_BASE_URL = "http://127.0.0.1:11434"
+MLX_BASE_URL = "http://127.0.0.1:8080"
 ANTHROPIC_VERSION = "2023-06-01"
+VALID_PROVIDERS = ("openai", "anthropic", "gemini", "openrouter", "ollama")
 
 
 class ProviderError(StateError):
@@ -102,12 +109,33 @@ PROFILES = {
         reasoning_efforts=("low", "medium", "high"), default_effort="medium",
         harness_configuration={"context": _context_policy(96_000),
                                "plan": {"enabled": True}}),
+    "gemini-2.5-pro": ModelProfile(
+        id="gemini-2.5-pro", provider="gemini", api="gemini", model="gemini-2.5-pro",
+        usable_window_tokens=1_000_000, output_limit_tokens=65_536,
+        counting="gemini_count_tokens", credential_modes=("api_key",),
+        reasoning_efforts=("low", "medium", "high"), default_effort="medium",
+        harness_configuration={"context": _context_policy(256_000),
+                               "plan": {"enabled": True}}),
+    "gemini-2.5-flash": ModelProfile(
+        id="gemini-2.5-flash", provider="gemini", api="gemini", model="gemini-2.5-flash",
+        usable_window_tokens=1_000_000, output_limit_tokens=65_536,
+        counting="gemini_count_tokens", credential_modes=("api_key",),
+        reasoning_efforts=("low", "medium", "high"), default_effort="medium",
+        harness_configuration={"context": _context_policy(256_000),
+                               "plan": {"enabled": True}}),
+    "openrouter-auto": ModelProfile(
+        id="openrouter-auto", provider="openrouter", api="chat_completions", model="openrouter/auto",
+        usable_window_tokens=128_000, output_limit_tokens=16_384,
+        counting="estimate", credential_modes=("api_key",),
+        reasoning_efforts=("low", "medium", "high"), default_effort="medium",
+        harness_configuration={"context": _context_policy(128_000),
+                               "plan": {"enabled": True}}),
 }
 
 _CONTEXT_MARKERS = ("context_length", "context window", "maximum context", "too many tokens",
                     "prompt is too long", "input is too long")
 _USAGE_MARKERS = ("usage_limit", "usage limit", "insufficient_quota", "plan_limit",
-                  "rate_limit", "rate limit", "too many requests", "quota")
+                  "rate_limit", "rate limit", "too many requests", "quota", "resource_exhausted")
 
 
 _PROFILE_OVERRIDES: contextvars.ContextVar[Optional[dict[str, ModelProfile]]] = (
@@ -115,14 +143,57 @@ _PROFILE_OVERRIDES: contextvars.ContextVar[Optional[dict[str, ModelProfile]]] = 
 )
 
 
+def _dynamic_profile(model_id):
+    """Build a profile for open dynamic model prefixes (openrouter/, ollama/, mlx/)."""
+    if type(model_id) is not str or any(ch.isspace() for ch in model_id):
+        return None
+    if model_id.startswith("openrouter/"):
+        slug = model_id[len("openrouter/"):]
+        if not slug:
+            return None
+        return ModelProfile(
+            id=model_id, provider="openrouter", api="chat_completions", model=slug,
+            usable_window_tokens=128_000, output_limit_tokens=16_384,
+            counting="estimate", credential_modes=("api_key",),
+            reasoning_efforts=("low", "medium", "high"), default_effort="medium",
+            harness_configuration={"context": _context_policy(128_000),
+                                   "plan": {"enabled": True}})
+    if model_id.startswith("ollama/"):
+        name = model_id[len("ollama/"):]
+        if not name:
+            return None
+        return ModelProfile(
+            id=model_id, provider="ollama", api="chat_completions", model=name,
+            usable_window_tokens=65_536, output_limit_tokens=8_192,
+            counting="estimate", credential_modes=("local", "api_key"),
+            reasoning_efforts=("low", "medium", "high"), default_effort="medium",
+            harness_configuration={"context": _context_policy(65_536),
+                                   "plan": {"enabled": True}})
+    if model_id.startswith("mlx/"):
+        name = model_id[len("mlx/"):]
+        if not name:
+            return None
+        return ModelProfile(
+            id=model_id, provider="ollama", api="chat_completions", model=name,
+            default_base_url=MLX_BASE_URL,
+            usable_window_tokens=65_536, output_limit_tokens=8_192,
+            counting="estimate", credential_modes=("local", "api_key"),
+            reasoning_efforts=("low", "medium", "high"), default_effort="medium",
+            harness_configuration={"context": _context_policy(65_536),
+                                   "plan": {"enabled": True}})
+    return None
+
+
 def profile(model_id):
     overrides = _PROFILE_OVERRIDES.get()
     if overrides and model_id in overrides:
         return overrides[model_id]
-    try:
+    if model_id in PROFILES:
         return PROFILES[model_id]
-    except KeyError:
-        raise NotFound("Unknown model profile: %s" % model_id)
+    dynamic = _dynamic_profile(model_id)
+    if dynamic is not None:
+        return dynamic
+    raise NotFound("Unknown model profile: %s" % model_id)
 
 
 @contextlib.contextmanager
@@ -183,7 +254,7 @@ def validate_invocation(invocation):
         kind = item.get("type")
         role = item.get("role")
         if kind == "opaque":
-            if item.get("provider") not in ("openai", "anthropic") or "blob" not in item:
+            if item.get("provider") not in VALID_PROVIDERS or "blob" not in item:
                 raise InvalidSnapshot("Opaque item needs an originating provider and blob")
             continue
         if kind == "tool_result":
@@ -195,7 +266,7 @@ def validate_invocation(invocation):
                 if type(block) is not dict:
                     raise InvalidSnapshot("Invocation content blocks must be objects")
                 if block.get("type") == "opaque":
-                    if block.get("provider") not in ("openai", "anthropic") or "blob" not in block:
+                    if block.get("provider") not in VALID_PROVIDERS or "blob" not in block:
                         raise InvalidSnapshot("Opaque block needs an originating provider and blob")
                 elif block.get("type") == "tool_call":
                     if (type(block.get("id")) is not str
@@ -303,12 +374,197 @@ def _anthropic_body(profile_, invocation, mode):
     return body
 
 
+def _gemini_sanitize_schema(schema):
+    """Strip JSON Schema keywords that Gemini's functionDeclarations reject."""
+    if type(schema) is not dict:
+        return schema
+    allowed = ("type", "description", "enum", "properties", "required", "items", "format", "nullable")
+    cleaned = {}
+    for key in allowed:
+        if key not in schema:
+            continue
+        val = schema[key]
+        if key == "properties" and type(val) is dict:
+            cleaned[key] = {k: _gemini_sanitize_schema(v) for k, v in val.items()}
+        elif key == "items" and type(val) is dict:
+            cleaned[key] = _gemini_sanitize_schema(val)
+        else:
+            cleaned[key] = val
+    return cleaned
+
+
+def _gemini_body(profile_, invocation, *, include_config=True):
+    contents: list[dict[str, Any]] = []
+    call_names: dict[str, str] = {}
+
+    def _append_turn(role, parts):
+        if not parts:
+            return
+        if contents and contents[-1]["role"] == role:
+            contents[-1]["parts"].extend(parts)
+        else:
+            contents.append({"role": role, "parts": list(parts)})
+
+    for item in invocation.get("items") or []:
+        if item.get("type") == "opaque":
+            if item["provider"] != "gemini":
+                raise InvalidSnapshot("A foreign continuation cannot go to Gemini")
+            continue
+        if item.get("type") == "tool_result":
+            name = call_names.get(item["call_id"], item["call_id"])
+            text = "\n".join(
+                block.get("text", "") for block in item["content"]
+                if type(block) is dict and block.get("type") == "text"
+            )
+            _append_turn("user", [{"functionResponse": {"name": name, "response": {"result": text}}}])
+            continue
+        role = "model" if item["role"] == "assistant" else "user"
+        parts = []
+        for block in item["content"]:
+            kind = block.get("type")
+            if kind == "text":
+                parts.append({"text": block["text"]})
+            elif kind == "tool_call":
+                call_names[block["id"]] = block["name"]
+                args = block["input"] if type(block["input"]) is dict else {"value": block["input"]}
+                parts.append({"functionCall": {"name": block["name"], "args": args}})
+            elif kind == "opaque":
+                if block["provider"] != "gemini":
+                    raise InvalidSnapshot("A foreign continuation cannot go to Gemini")
+                if type(block["blob"]) is dict:
+                    parts.append(block["blob"])
+            else:
+                raise InvalidSnapshot("Unsupported invocation content block")
+        _append_turn(role, parts)
+
+    body: dict[str, Any] = {"contents": contents}
+    if invocation.get("instructions"):
+        body["systemInstruction"] = {"parts": [{"text": invocation["instructions"]}]}
+    if invocation.get("tools"):
+        body["tools"] = [{
+            "functionDeclarations": [
+                {
+                    "name": tool["name"],
+                    "description": tool["description"],
+                    "parameters": _gemini_sanitize_schema(tool["parameters"]),
+                }
+                for tool in invocation["tools"]
+            ]
+        }]
+    if include_config:
+        body["generationConfig"] = {"maxOutputTokens": profile_["output_limit_tokens"]}
+    return body
+
+
+def _chat_completions_body(profile_, invocation):
+    """Render canonical invocation for OpenAI-compatible Chat Completions (OpenRouter, Ollama, MLX)."""
+    messages: list[dict[str, Any]] = []
+    if invocation.get("instructions"):
+        messages.append({"role": "system", "content": invocation["instructions"]})
+    for item in invocation.get("items") or []:
+        if item.get("type") == "opaque":
+            if item["provider"] != profile_["provider"]:
+                raise InvalidSnapshot("A foreign continuation cannot go to %s" % profile_["provider"])
+            continue
+        if item.get("type") == "tool_result":
+            text = "\n".join(
+                block.get("text", "") for block in item["content"]
+                if type(block) is dict and block.get("type") == "text"
+            )
+            messages.append({"role": "tool", "tool_call_id": item["call_id"], "content": text})
+            continue
+        texts: list[str] = []
+        tool_calls: list[dict[str, Any]] = []
+        for block in item["content"]:
+            kind = block.get("type")
+            if kind == "text":
+                texts.append(block["text"])
+            elif kind == "tool_call":
+                tool_calls.append({
+                    "id": block["id"],
+                    "type": "function",
+                    "function": {
+                        "name": block["name"],
+                        "arguments": json.dumps(block["input"], sort_keys=True),
+                    },
+                })
+            elif kind == "opaque":
+                if block["provider"] != profile_["provider"]:
+                    raise InvalidSnapshot("A foreign continuation cannot go to %s" % profile_["provider"])
+            else:
+                raise InvalidSnapshot("Unsupported invocation content block")
+        entry: dict[str, Any] = {"role": item["role"], "content": "\n".join(texts)}
+        if tool_calls and item["role"] == "assistant":
+            entry["tool_calls"] = tool_calls
+        messages.append(entry)
+    body: dict[str, Any] = {
+        "model": profile_["model"],
+        "messages": messages,
+        "max_tokens": profile_["output_limit_tokens"],
+        "stream": False,
+    }
+    if invocation.get("tools"):
+        body["tools"] = [
+            {
+                "type": "function",
+                "function": {
+                    "name": tool["name"],
+                    "description": tool["description"],
+                    "parameters": tool["parameters"],
+                },
+            }
+            for tool in invocation["tools"]
+        ]
+    return body
+
+
+def _estimate_tokens(invocation):
+    """Conservative local token estimate for providers without a count endpoint."""
+    raw = json.dumps(invocation, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return max(1, (len(raw) + 2) // 3)
+
+
+def _default_base_url(provider, profile_=None, stored_base_url=None):
+    if stored_base_url:
+        return stored_base_url.rstrip("/")
+    if profile_ and profile_.get("default_base_url"):
+        return str(profile_["default_base_url"]).rstrip("/")
+    if provider == "openai":
+        return OPENAI_BASE_URL
+    if provider == "anthropic":
+        return ANTHROPIC_BASE_URL
+    if provider == "gemini":
+        return GEMINI_BASE_URL
+    if provider == "openrouter":
+        return OPENROUTER_BASE_URL
+    if provider == "ollama":
+        env_host = (os.environ.get("OLLAMA_HOST") or "").strip()
+        if env_host:
+            if not env_host.startswith(("http://", "https://")):
+                env_host = "http://" + env_host
+            return env_host.rstrip("/")
+        return OLLAMA_BASE_URL
+    raise InvalidSnapshot("Unknown provider: %s" % provider)
+
+
 def _headers(profile_, secret, mode):
-    if profile_["provider"] == "openai":
+    provider = profile_["provider"]
+    if provider == "openai":
         return {"authorization": "Bearer " + secret, "content-type": "application/json",
                 "accept": "text/event-stream"}
-    return {"x-api-key": secret, "anthropic-version": ANTHROPIC_VERSION,
-            "content-type": "application/json"}
+    if provider == "anthropic":
+        return {"x-api-key": secret, "anthropic-version": ANTHROPIC_VERSION,
+                "content-type": "application/json"}
+    if provider == "gemini":
+        return {"x-goog-api-key": secret, "content-type": "application/json"}
+    if provider == "openrouter":
+        return {"authorization": "Bearer " + secret, "content-type": "application/json",
+                "HTTP-Referer": "https://github.com/addressanup/maxcode",
+                "X-Title": "Maxcode"}
+    headers = {"content-type": "application/json"}
+    if secret:
+        headers["authorization"] = "Bearer " + secret
+    return headers
 
 
 def _classify_error(status, payload):
@@ -331,7 +587,11 @@ def _raise_http(status, body):
         payload = None
     detail = ""
     if type(payload) is dict:
-        detail = str(payload.get("error", {}).get("message") or payload.get("error", {}).get("type") or "")
+        err = payload.get("error")
+        if type(err) is dict:
+            detail = str(err.get("message") or err.get("type") or "")
+        elif err is not None:
+            detail = str(err)
     raise ProviderError("Provider request failed (%s%s)" % (status, ": " + detail[:160] if detail else ""),
                         reason=_classify_error(status, payload), status=status)
 
@@ -434,6 +694,132 @@ def _anthropic_result(profile_, response):
                       "output_tokens": usage.get("output_tokens")}}
 
 
+def _gemini_result(profile_, response):
+    try:
+        payload = json.loads(response.read())
+    except ValueError as exc:
+        raise ProviderError("The provider sent an unreadable response") from exc
+    if payload.get("error"):
+        detail = (payload.get("error") or {}).get("message", "the request failed")
+        raise ProviderError("Provider request failed: %s" % str(detail)[:160])
+    candidates = payload.get("candidates") or []
+    if not candidates:
+        raise ProviderError("Gemini returned no candidates")
+    first = candidates[0]
+    blocks: list[dict[str, Any]] = []
+    has_tool_call = False
+    for index, part in enumerate((first.get("content") or {}).get("parts") or []):
+        if "text" in part and not part.get("thought"):
+            blocks.append({"type": "text", "text": str(part.get("text") or "")})
+        elif "functionCall" in part:
+            call = part["functionCall"] or {}
+            has_tool_call = True
+            blocks.append({
+                "type": "tool_call",
+                "id": str(call.get("id") or ("call_gemini_%d" % index)),
+                "name": call.get("name"),
+                "arguments": json.dumps(call.get("args") or {}, sort_keys=True),
+            })
+        else:
+            blocks.append({"type": "opaque", "provider": "gemini", "blob": part})
+    finish = first.get("finishReason") or "STOP"
+    if has_tool_call:
+        stop = "tool_calls"
+    else:
+        stop = {
+            "STOP": "end",
+            "MAX_TOKENS": "max_output",
+            "SAFETY": "refusal",
+            "RECITATION": "refusal",
+            "PROHIBITED_CONTENT": "refusal",
+        }.get(finish, "end")
+    usage = payload.get("usageMetadata") or {}
+    return {
+        "provider": "gemini",
+        "model": payload.get("modelVersion", profile_["model"]),
+        "request_id": payload.get("responseId"),
+        "stop_reason": stop,
+        "blocks": blocks,
+        "usage": {
+            "input_tokens": usage.get("promptTokenCount"),
+            "cached_input_tokens": usage.get("cachedContentTokenCount", 0),
+            "output_tokens": usage.get("candidatesTokenCount"),
+        },
+    }
+
+
+def _chat_completions_result(profile_, response):
+    try:
+        payload = json.loads(response.read())
+    except ValueError as exc:
+        raise ProviderError("The provider sent an unreadable response") from exc
+    if payload.get("error"):
+        err = payload["error"]
+        detail = err.get("message", str(err)) if type(err) is dict else str(err)
+        raise ProviderError("Provider request failed: %s" % detail[:160])
+    choices = payload.get("choices") or []
+    if not choices:
+        raise ProviderError("The provider returned no choices")
+    choice = choices[0]
+    message = choice.get("message") or {}
+    blocks: list[dict[str, Any]] = []
+    content = message.get("content")
+    if type(content) is str and content:
+        blocks.append({"type": "text", "text": content})
+    elif type(content) is list:
+        for part in content:
+            if type(part) is dict and part.get("type") == "text" and part.get("text"):
+                blocks.append({"type": "text", "text": str(part["text"])})
+    tool_calls = message.get("tool_calls") or []
+    for index, call in enumerate(tool_calls):
+        fn = call.get("function") or {}
+        raw_args = fn.get("arguments", "{}")
+        if type(raw_args) is not str:
+            raw_args = json.dumps(raw_args, sort_keys=True)
+        blocks.append({
+            "type": "tool_call",
+            "id": str(call.get("id") or ("call_%d" % index)),
+            "name": fn.get("name"),
+            "arguments": raw_args,
+        })
+    finish = choice.get("finish_reason") or "stop"
+    if tool_calls:
+        stop = "tool_calls"
+    else:
+        stop = {
+            "stop": "end",
+            "tool_calls": "tool_calls",
+            "function_call": "tool_calls",
+            "length": "max_output",
+            "content_filter": "refusal",
+        }.get(finish, "end")
+    usage = payload.get("usage") or {}
+    prompt_details = usage.get("prompt_tokens_details") or {}
+    return {
+        "provider": profile_["provider"],
+        "model": payload.get("model", profile_["model"]),
+        "request_id": payload.get("id"),
+        "stop_reason": stop,
+        "blocks": blocks,
+        "usage": {
+            "input_tokens": usage.get("prompt_tokens"),
+            "cached_input_tokens": prompt_details.get("cached_tokens", 0),
+            "output_tokens": usage.get("completion_tokens"),
+        },
+    }
+
+
+def _stored_base_url(credential_id, mode, root):
+    if mode != "local":
+        return None
+    try:
+        item = read_secret(credential_id, root=root)
+    except Exception:
+        return None
+    url = item.get("base_url")
+    return url if type(url) is str and url else None
+
+
 def _resolve(model_id, credential_id, mode, root):
     profile_ = profile(model_id)
     meta = describe(credential_id, root=root)
@@ -444,16 +830,19 @@ def _resolve(model_id, credential_id, mode, root):
     if mode not in profile_["credential_modes"]:
         raise InvalidSnapshot("Credential mode %s is not allowed for %s" % (mode, model_id))
     secret = _credential_secret(credential_id, mode, root)
-    return profile_, mode, secret
+    stored_base_url = _stored_base_url(credential_id, mode, root)
+    return profile_, mode, secret, stored_base_url
 
 
 def _credential_secret(credential_id, mode, root):
-    """The bearer value for this profile: API key or fresh plan access token."""
+    """The bearer value for this profile: API key, plan token, or local marker."""
     if mode == "chatgpt_plan":
         from .chatgpt_auth import fresh_access_token
         secret = fresh_access_token(credential_id, root=root)
     else:
         secret = read_secret(credential_id, root=root).get("secret")
+    if mode == "local":
+        return secret if type(secret) is str else ""
     if type(secret) is not str or not secret:
         raise CredentialUnavailable("The stored credential has no secret")
     return secret
@@ -463,43 +852,75 @@ def complete(model_id, invocation, credential_id, *, mode=None, base_url=None, r
     """Dispatch one canonical invocation to the provider; returns the result.
 
     The credential is read at dispatch and held only in memory. `mode` is the
-    credential profile's mode (api_key today; chatgpt_plan when login lands).
+    credential profile's mode (`api_key`, `chatgpt_plan`, or `local`).
     """
     validate_invocation(invocation)
-    profile_, mode, secret = _resolve(model_id, credential_id, mode, root)
-    if profile_["api"] == "responses":
+    profile_, mode, secret, stored_base_url = _resolve(model_id, credential_id, mode, root)
+    base = (base_url.rstrip("/") if base_url
+            else _default_base_url(profile_["provider"], profile_, stored_base_url))
+    api = profile_["api"]
+    if api == "responses":
         body = _openai_call_body(profile_, invocation, mode)
-        url = (base_url or OPENAI_BASE_URL) + "/v1/responses"
+        url = base + "/v1/responses"
         with _post(url, _headers(profile_, secret, mode), body) as response:
             result = _openai_result(profile_, response)
-    else:
+    elif api == "messages":
         body = _anthropic_body(profile_, invocation, mode)
-        url = (base_url or ANTHROPIC_BASE_URL) + "/v1/messages"
+        url = base + "/v1/messages"
         with _post(url, _headers(profile_, secret, mode), body) as response:
             result = _anthropic_result(profile_, response)
+    elif api == "gemini":
+        body = _gemini_body(profile_, invocation, include_config=True)
+        model_seg = urllib.parse.quote(profile_["model"], safe="")
+        url = "%s/v1beta/models/%s:generateContent" % (base, model_seg)
+        with _post(url, _headers(profile_, secret, mode), body) as response:
+            result = _gemini_result(profile_, response)
+    elif api == "chat_completions":
+        body = _chat_completions_body(profile_, invocation)
+        url = base + "/v1/chat/completions"
+        with _post(url, _headers(profile_, secret, mode), body) as response:
+            result = _chat_completions_result(profile_, response)
+    else:
+        raise InvalidSnapshot("Unsupported provider API: %s" % api)
     result["model_profile"] = model_id
     result["credential_mode"] = mode
     return result
 
 
 def count_tokens(model_id, invocation, credential_id, *, mode=None, base_url=None, root=None):
-    """Count the rendered request with the profile's counting endpoint."""
+    """Count the rendered request with the profile's counting endpoint or local estimator."""
     validate_invocation(invocation)
-    profile_, mode, secret = _resolve(model_id, credential_id, mode, root)
-    if profile_["api"] == "responses":
+    profile_, mode, secret, stored_base_url = _resolve(model_id, credential_id, mode, root)
+    if profile_["counting"] == "estimate":
+        # Validate body translation so cross-provider continuation errors still fail closed.
+        _chat_completions_body(profile_, invocation)
+        return _estimate_tokens(invocation)
+    base = (base_url.rstrip("/") if base_url
+            else _default_base_url(profile_["provider"], profile_, stored_base_url))
+    api = profile_["api"]
+    if api == "responses":
         body = _openai_body(profile_, invocation, mode)
-        url = (base_url or OPENAI_BASE_URL) + "/v1/responses/input_tokens"
-    else:
+        url = base + "/v1/responses/input_tokens"
+        field = "input_tokens"
+    elif api == "messages":
         body = _anthropic_body(profile_, invocation, mode)
-        url = (base_url or ANTHROPIC_BASE_URL) + "/v1/messages/count_tokens"
+        url = base + "/v1/messages/count_tokens"
+        field = "input_tokens"
+    elif api == "gemini":
+        body = _gemini_body(profile_, invocation, include_config=False)
+        model_seg = urllib.parse.quote(profile_["model"], safe="")
+        url = "%s/v1beta/models/%s:countTokens" % (base, model_seg)
+        field = "totalTokens"
+    else:
+        return _estimate_tokens(invocation)
     with _post(url, _headers(profile_, secret, mode), body) as response:
         try:
             payload = json.loads(response.read())
         except ValueError as exc:
             raise ProviderError("The provider sent an unreadable count") from exc
-    count = payload.get("input_tokens")
+    count = payload.get(field)
     if type(count) is not int:
-        raise ProviderError("The provider count has no input_tokens")
+        raise ProviderError("The provider count has no %s" % field)
     return count
 
 
@@ -522,20 +943,75 @@ def probe(credential_id, *, base_url=None, root=None):
     meta = describe(credential_id, root=root)
     provider = meta["provider"]
     secret = _credential_secret(credential_id, meta["mode"], root)
-    base = base_url or (OPENAI_BASE_URL if provider == "openai" else ANTHROPIC_BASE_URL)
-    headers = {"authorization": "Bearer " + secret} if provider == "openai" else {
-        "x-api-key": secret, "anthropic-version": ANTHROPIC_VERSION}
-    with _get(base + "/v1/models", headers) as response:
-        try:
+    stored_base_url = _stored_base_url(credential_id, meta["mode"], root)
+    base = (base_url.rstrip("/") if base_url
+            else _default_base_url(provider, None, stored_base_url))
+    if provider == "openai":
+        headers = {"authorization": "Bearer " + secret}
+        url = base + "/v1/models"
+    elif provider == "anthropic":
+        headers = {"x-api-key": secret, "anthropic-version": ANTHROPIC_VERSION}
+        url = base + "/v1/models"
+    elif provider == "gemini":
+        headers = {"x-goog-api-key": secret}
+        url = base + "/v1beta/models"
+    elif provider == "openrouter":
+        headers = {"authorization": "Bearer " + secret}
+        url = base + "/v1/models"
+    else:
+        headers = {"authorization": "Bearer " + secret} if secret else {}
+        url = base + "/v1/models"
+
+    try:
+        with _get(url, headers) as response:
             payload = json.loads(response.read())
-        except ValueError as exc:
-            raise ProviderError("The provider sent an unreadable catalog") from exc
+    except ProviderError:
+        if provider == "ollama":
+            with _get(base + "/api/tags", headers) as response:
+                try:
+                    payload = json.loads(response.read())
+                except ValueError as exc:
+                    raise ProviderError("The provider sent an unreadable catalog") from exc
+        else:
+            raise
+    except ValueError as exc:
+        raise ProviderError("The provider sent an unreadable catalog") from exc
+
     if provider == "openai" and meta["mode"] == "chatgpt_plan":
-        # The plan catalog has its own wire shape and server ordering.
         models = list(dict.fromkeys(entry["slug"] for entry in payload.get("models", [])
                                     if entry.get("visibility") == "list" and
                                     type(entry.get("slug")) is str and entry["slug"]))
+    elif provider == "gemini":
+        models = sorted(
+            str(entry["name"])[len("models/"):] if str(entry["name"]).startswith("models/")
+            else str(entry["name"])
+            for entry in payload.get("models", [])
+            if type(entry) is dict and entry.get("name")
+        )
+    elif provider == "ollama" and "models" in payload and "data" not in payload:
+        models = sorted(
+            str(entry["name"]) for entry in payload.get("models", [])
+            if type(entry) is dict and entry.get("name")
+        )
     else:
         models = sorted(entry.get("id") for entry in payload.get("data", []) if entry.get("id"))
     return {"credential_profile": credential_id, "provider": provider, "reachable": True,
             "models": models, "error": None}
+
+
+def discover_local_models(base_url=None, *, timeout=1.5):
+    """Best-effort fast probe of a local Ollama or MLX OpenAI-compatible server."""
+    base = (base_url.rstrip("/") if base_url else _default_base_url("ollama"))
+    for path, key, subkey in (("/v1/models", "data", "id"), ("/api/tags", "models", "name")):
+        try:
+            with _get(base + path, {}, timeout=timeout) as response:
+                payload = json.loads(response.read())
+            entries = payload.get(key) or []
+            names = sorted(
+                str(entry[subkey]) for entry in entries
+                if type(entry) is dict and entry.get(subkey)
+            )
+            return {"reachable": True, "base_url": base, "models": names}
+        except (ProviderError, ValueError):
+            continue
+    return {"reachable": False, "base_url": base, "models": []}

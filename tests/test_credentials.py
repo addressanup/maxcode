@@ -185,7 +185,7 @@ class ProfileIndexTests(unittest.TestCase):
             with self.subTest(bad=bad[:12]), self.assertRaises(InvalidSnapshot):
                 add_key("openai", bad, store="file", root=self.root)
         with self.assertRaises(InvalidSnapshot):
-            add_key("gemini", KEY, store="file", root=self.root)
+            add_key("unknown-provider", KEY, store="file", root=self.root)
 
     def test_read_secret_and_availability_tracking(self):
         profile = add_key("openai", KEY, store="file", root=self.root)
@@ -256,7 +256,7 @@ class AuthCliTests(unittest.TestCase):
         self.assertEqual((code, response["error"]["code"]), (2, "not_found"))
 
     def test_add_key_validation_and_store_refusal(self):
-        for extra in (["--provider", "gemini"], ["--provider", "openai", "--store", "vault"]):
+        for extra in (["--provider", "unknown-provider"], ["--provider", "openai", "--store", "vault"]):
             with self.subTest(extra=extra):
                 code, response = self.invoke("auth", "add-key", *extra, stdin_text=KEY)
                 self.assertEqual(code, 2)

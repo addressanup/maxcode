@@ -147,6 +147,7 @@ def run_parallel(
     sandbox_required: bool = False,
     until_pass: bool = False,
     max_retries: int = 3,
+    fallback_engine: Optional[Dict[str, Any]] = None,
     timeout_seconds: int = 600,
     detach: bool = False,
     auto_yes: bool = False,
@@ -361,6 +362,20 @@ def run_parallel(
                             idempotency_key="ux-par-retry-%s-%d-%s"
                             % (slot["task_id"], slot["attempt"], uuid.uuid4().hex[:6]),
                         )
+                        if (
+                            slot["attempt"] == 1
+                            and fallback_engine is not None
+                            and engine_info["engine"] == "agent"
+                            and fallback_engine.get("model")
+                            and fallback_engine.get("model") != engine_info.get("model")
+                        ):
+                            runtime.store.swap_model(
+                                slot["task_id"],
+                                fallback_engine["model"],
+                                credential=fallback_engine["credential"],
+                                idempotency_key="ux-par-escalate-%s-%s"
+                                % (slot["task_id"], uuid.uuid4().hex[:6]),
+                            )
                         slot["attempt"] += 1
                         slot["state"] = "retrying"
                         slot["proc"] = runtime.launch(slot["task_id"])

@@ -2545,6 +2545,7 @@
                   "enum": [
                     "status",
                     "add-key",
+                    "add-local",
                     "logout",
                     "login"
                   ]
@@ -5093,13 +5094,17 @@
         "provider": {
           "enum": [
             "openai",
-            "anthropic"
+            "anthropic",
+            "gemini",
+            "openrouter",
+            "ollama"
           ]
         },
         "mode": {
           "enum": [
             "api_key",
-            "chatgpt_plan"
+            "chatgpt_plan",
+            "local"
           ]
         },
         "store": {
@@ -5187,15 +5192,16 @@
           "minimum": 0
         },
         "model_profile": {
-          "enum": [
-            "gpt-6.1-sol",
-            "claude-haiku-5-5"
-          ]
+          "type": "string",
+          "minLength": 1
         },
         "provider": {
           "enum": [
             "openai",
-            "anthropic"
+            "anthropic",
+            "gemini",
+            "openrouter",
+            "ollama"
           ]
         },
         "credential_profile": {
@@ -5205,7 +5211,8 @@
         "credential_mode": {
           "enum": [
             "api_key",
-            "chatgpt_plan"
+            "chatgpt_plan",
+            "local"
           ]
         },
         "counted_input_tokens": {
@@ -5256,7 +5263,10 @@
         "provider": {
           "enum": [
             "openai",
-            "anthropic"
+            "anthropic",
+            "gemini",
+            "openrouter",
+            "ollama"
           ]
         },
         "reachable": {

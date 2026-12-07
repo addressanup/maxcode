@@ -21,8 +21,14 @@ from harness_state import InvalidSnapshot, NotFound, StateError
 from .sandbox import config_directory
 
 INDEX_NAME = "credential-profiles.json"
-PROVIDERS = ("openai", "anthropic")
-ENVIRONMENT_KEYS = {"openai": "OPENAI_API_KEY", "anthropic": "ANTHROPIC_API_KEY"}
+PROVIDERS = ("openai", "anthropic", "gemini", "openrouter", "ollama")
+ENVIRONMENT_KEYS = {
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "gemini": "GEMINI_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
+    "ollama": "OLLAMA_HOST",
+}
 STORES = ("keychain", "secret-service", "file")
 SERVICE = "maxcode"
 SECRET_TOOL = "secret-tool"
@@ -409,7 +415,7 @@ def _validate_key(secret):
 def add_key(provider, secret, *, label=None, store="auto", root=None, run=subprocess.run):
     """Store one API key as a new profile and return its public description."""
     if provider not in PROVIDERS:
-        raise InvalidSnapshot("Provider must be openai or anthropic")
+        raise InvalidSnapshot("Provider must be one of: %s" % ", ".join(PROVIDERS))
     key = _validate_key(secret)
     kind, target = _choose_store(store, root=root)
     profile_id = "cred-" + str(uuid.uuid4())
@@ -426,6 +432,51 @@ def add_key(provider, secret, *, label=None, store="auto", root=None, run=subpro
         target.remove(profile_id)
         raise
     return profile
+
+
+def add_local(provider="ollama", *, base_url=None, label=None, store="file", root=None):
+    """Store a local OpenAI-compatible model endpoint (Ollama, MLX, LM Studio)."""
+    if provider != "ollama":
+        raise InvalidSnapshot("Local endpoints currently use provider 'ollama'")
+    cleaned_url = None
+    if base_url is not None:
+        if type(base_url) is not str or not base_url.strip():
+            raise InvalidSnapshot("Local base URL must be a non-empty http(s) URL")
+        cleaned_url = base_url.strip().rstrip("/")
+        if not cleaned_url.startswith(("http://", "https://")):
+            raise InvalidSnapshot("Local base URL must start with http:// or https://")
+    kind, target = _choose_store(store, root=root)
+    profile_id = "cred-" + str(uuid.uuid4())
+    item = {"kind": "local", "secret": "ollama"}
+    if cleaned_url is not None:
+        item["base_url"] = cleaned_url
+    target.put(profile_id, item)
+    now = _now()
+    profile = {"id": profile_id, "provider": provider, "mode": "local", "store": kind,
+               "label": label or None, "display": cleaned_url or "local",
+               "created_at": now, "updated_at": now}
+    document = _load_index(root)
+    document["profiles"][profile_id] = profile
+    try:
+        _save_index(document, root)
+    except BaseException:
+        target.remove(profile_id)
+        raise
+    return profile
+
+
+def ensure_local_profile(*, base_url=None, root=None):
+    """Reuse an available local Ollama/MLX profile (matching base_url) or create one."""
+    cleaned = base_url.strip().rstrip("/") if isinstance(base_url, str) and base_url.strip() else None
+    wanted_display = cleaned or "local"
+    current = status(root=root)
+    for profile in current.get("profiles") or []:
+        if (profile.get("provider") == "ollama"
+                and profile.get("mode") == "local"
+                and profile.get("available")
+                and (profile.get("display") or "local") == wanted_display):
+            return profile
+    return add_local("ollama", base_url=cleaned, label="local", store="file", root=root)
 
 
 def _public(profile, available):

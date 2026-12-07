@@ -16,7 +16,8 @@ from harness_state.store import DATABASE_VERSION
 
 from . import VERSION
 from .control import Runtime, state_directory
-from .credentials import (CredentialUnavailable, add_key, describe as credential_describe,
+from .credentials import (PROVIDERS, CredentialUnavailable, add_key, add_local,
+                          describe as credential_describe,
                           remove as remove_credential, status as credential_status)
 from .inference import admit as infer_admit
 from .providers import ProviderError, probe as providers_probe
@@ -251,10 +252,16 @@ def parser():
     add_key_parser = auth_sub.add_parser(
         "add-key", help="Read an API key from stdin and store it under a new credential profile",
         epilog="The key comes from a pipe or an echo-off prompt, never an argument")
-    add_key_parser.add_argument("--provider", choices=["openai", "anthropic"], required=True)
+    add_key_parser.add_argument("--provider", choices=list(PROVIDERS), required=True)
     add_key_parser.add_argument("--label", help="A display label for the profile")
     add_key_parser.add_argument("--store", choices=["auto", "keychain", "secret-service", "file"], default="auto",
                                 help="auto uses this platform's OS store; file keeps the key in a protected 0600 file")
+    add_local_parser = auth_sub.add_parser(
+        "add-local", help="Register a local OpenAI-compatible model endpoint (Ollama, MLX, LM Studio)")
+    add_local_parser.add_argument("--provider", choices=["ollama"], default="ollama")
+    add_local_parser.add_argument("--base-url", help="Base URL, e.g. http://127.0.0.1:11434 or http://127.0.0.1:8080")
+    add_local_parser.add_argument("--label", help="A display label for the profile")
+    add_local_parser.add_argument("--store", choices=["auto", "keychain", "secret-service", "file"], default="file")
     logout = auth_sub.add_parser("logout", help="Remove one credential profile and its stored secret")
     logout.add_argument("profile", help="The cred-… profile ID from auth status")
     login = auth_sub.add_parser(
@@ -270,7 +277,9 @@ def parser():
                            epilog="Example: harness infer --model gpt-6.1-sol --credential cred-… "
                                   "--invocation request.json performs one real call; API keys are "
                                   "billed and ChatGPT plan calls count against plan quota")
-    infer.add_argument("--model", required=True, help="A pinned model profile: gpt-6.1-sol or claude-haiku-5-5")
+    infer.add_argument(
+        "--model", required=True,
+        help="Model profile: gpt-6.1-sol, claude-haiku-5-5, gemini-2.5-pro, gemini-2.5-flash, openrouter/<id>, ollama/<id>, or mlx/<id>")
     infer.add_argument("--credential", required=True, help="The cred-… profile from auth status")
     infer.add_argument("--invocation",
                        help="Canonical invocation JSON file; '-' or omitted reads stdin")
@@ -506,6 +515,9 @@ def dispatch(args):
                 secret = sys.stdin.read()
             profile = add_key(args.provider, secret, label=args.label, store=args.store)
             return None, {"auth": {"operation": "add-key", "profile": profile}}, 0
+        if args.auth_command == "add-local":
+            profile = add_local(args.provider, base_url=args.base_url, label=args.label, store=args.store)
+            return None, {"auth": {"operation": "add-local", "profile": profile}}, 0
         if args.auth_command == "login":
             return _auth_login(args)
         removed = _auth_logout(args.profile)
