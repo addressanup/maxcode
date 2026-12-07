@@ -132,6 +132,13 @@ class FileStore:
             raise CredentialError("Credential item is missing required fields")
         return item
 
+    def exists(self, profile_id):
+        try:
+            self.get(profile_id)
+            return True
+        except (NotFound, CredentialError):
+            return False
+
     def remove(self, profile_id):
         try:
             self._path(profile_id).unlink()
@@ -195,6 +202,13 @@ class SecretServiceStore:
         except ValueError as exc:
             raise CredentialError("The stored credential is not valid JSON") from exc
         return item
+
+    def exists(self, profile_id):
+        try:
+            self.get(profile_id)
+            return True
+        except (NotFound, CredentialError):
+            return False
 
     def remove(self, profile_id):
         result = _secret_tool(["clear", *self._attributes(profile_id)], run=self._run)
@@ -329,6 +343,22 @@ class KeychainStore:
             return json.loads(raw.decode("utf-8"))
         except ValueError as exc:
             raise CredentialError("The stored credential is not valid JSON") from exc
+
+    def exists(self, profile_id):
+        """Check whether the item exists via attributes only (never reads secret or triggers GUI prompts)."""
+        keep: list = []
+        result = ctypes.c_void_p()
+        try:
+            base = self._base(profile_id, keep)
+            query = self._dictionary(
+                base + [(self._constant("kSecReturnAttributes").value,
+                         self._constant("kCFBooleanTrue", "core_foundation").value),
+                        (self._constant("kSecMatchLimit").value, self._constant("kSecMatchLimitOne").value)])
+            keep.append(query)
+            status = self._security.SecItemCopyMatching(query, ctypes.byref(result))
+        finally:
+            self._release(keep + [result.value] if result.value else keep)
+        return status == 0
 
     def remove(self, profile_id):
         keep: list = []
@@ -502,8 +532,12 @@ def status(*, root=None, run=subprocess.run):
     for profile_id in sorted(document["profiles"]):
         profile = document["profiles"][profile_id]
         try:
-            _store(profile["store"], root=root, run=run).get(profile_id)
-            available = True
+            store = _store(profile["store"], root=root, run=run)
+            if hasattr(store, "exists"):
+                available = bool(store.exists(profile_id))
+            else:
+                store.get(profile_id)
+                available = True
         except (NotFound, CredentialError):
             available = False
         profiles.append(_public(profile, available))
