@@ -41,7 +41,7 @@ class CodexAdapterTests(unittest.TestCase):
         git.run(self.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                 "-c", "commit.gpgSign=false", "commit", "-qm", "initial")
 
-    def stub(self, *, events=SUCCESS, before="", version="0.163.0", exit_code=0):
+    def stub(self, *, events=SUCCESS, before="", version="0.173.0", exit_code=0):
         path = self.root / "codex"
         path.write_text("#!" + sys.executable + "\nimport json,sys,time\n"
                         "if '--version' in sys.argv:\n"
@@ -76,7 +76,7 @@ class CodexAdapterTests(unittest.TestCase):
     def test_version_discovery_and_missing_binary(self):
         found = discover(self.stub())
         self.assertTrue(found["compatible"])
-        self.assertEqual(found["version"], "0.163.0")
+        self.assertEqual(found["version"], "0.173.0")
         self.assertEqual(discover(str(self.root / "missing"))["error_code"],
                          "codex_version_probe_failed")
 
@@ -142,7 +142,7 @@ class CodexAdapterTests(unittest.TestCase):
                 self.store = self.runtime.store
 
     def test_missing_or_untested_binary_never_launches_external_agent(self):
-        task = self.submit(self.stub(version="0.164.0"))
+        task = self.submit(self.stub(version="0.174.0"))
         supervise(self.runtime, task)
         snapshot = self.store.get(task)
         self.assertEqual(snapshot["reason_code"], "codex_version_unsupported")

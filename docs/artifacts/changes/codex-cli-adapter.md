@@ -77,3 +77,15 @@ Hosted push and PR workflows for the committed branch could not start any
 steps: GitHub reports recent account payment failures or an insufficient
 spending limit. This is an account-side CI blocker, not a passing hosted
 test result. [PR run](https://github.com/addressanup/maxcode/actions/runs/39577951963).
+
+## 7 December 2026 update to `codex-cli 0.173.0`
+
+Updated `TESTED_VERSION` from `0.163.0` to `0.173.0` and separated stderr from
+stdout during `--version` discovery so benign CLI warnings cannot break version
+parsing. Confirmed all pinned `codex exec` flags remain supported on `0.173.0`.
+Verified live on macOS with the user's saved ChatGPT subscription sign-in on an
+isolated temporary copy of `evals/macos-native/tasks/semver-ordering`:
+Maxcode supervised the run to `external_agent_completed` (exit 0), `harness
+verify` passed the contract checks (`candidate-356e7728f0e845fbb0f23b794b40a847`),
+all 10 Swift tests including hidden SemVer 2.0.0 rule-11 checks passed, and the
+source repository remained untouched.

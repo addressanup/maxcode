@@ -12,7 +12,7 @@ from .claude_adapter import environment as _external_environment
 from .processes import ProcessStopped
 
 ADAPTER_ID = "codex-cli"
-TESTED_VERSION = "0.163.0"
+TESTED_VERSION = "0.173.0"
 MODEL = "gpt-6.1-sol"
 PINNED_FLAGS = (
     "--ignore-user-config", "--ignore-rules", "--ephemeral",
@@ -50,7 +50,7 @@ def discover(binary=None):
                 "error_code": "codex_binary_not_found"}
     try:
         result = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 env=environment(path), timeout=5, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return {"available": False, "path": path, "version": None,

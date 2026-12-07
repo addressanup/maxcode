@@ -75,7 +75,7 @@ To keep the demo database, use `--database /absolute/path/demo.sqlite3`. The par
 ## Run a Codex coding task
 
 The opt-in [Codex CLI adapter](docs/artifacts/changes/codex-cli-adapter.md)
-uses the installed `codex-cli 0.163.0` and its existing sign-in. Other versions
+uses the installed `codex-cli 0.173.0` and its existing sign-in. Other versions
 refuse execution pending compatibility evidence. A prepared Git workspace is
 required. Codex runs with its native `workspace-write` sandbox, no approval
 prompts, an ephemeral session and a pinned `gpt-6.1-sol` model. Maxcode supervises
