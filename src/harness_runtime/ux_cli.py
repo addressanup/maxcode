@@ -30,10 +30,12 @@ from .git_workspace import Git, Workspaces, workspace_request
 from .parallel import load_prompts_from_file, run_parallel
 from .sandbox import capability as sandbox_capability
 from .store import agent_config, claude_config, codex_config
+from .tui import launch_tui
 from .xcode import capability as xcode_capability
 
 SUBCOMMANDS = frozenset({
-    "tasks", "list", "status", "attach", "diff", "apply", "pr", "cancel", "doctor", "models", "mcp", "help",
+    "tasks", "list", "status", "attach", "diff", "apply", "pr", "cancel",
+    "doctor", "models", "mcp", "ui", "tui", "help",
 })
 TERMINAL_STATES = frozenset({"finished", "failed", "cancelled", "interrupted"})
 IGNORED_DIFF_PARTS = frozenset({".git", ".build", ".swiftpm", "__pycache__", "node_modules"})
@@ -1377,6 +1379,7 @@ def _print_help(style: _Style, out: TextIO) -> None:
         '  maxcode "fix the bug"        Run a task, verify, and offer to apply or PR\n'
         '  maxcode --until-pass "fix"   Keep iterating automatically until tests pass\n'
         '  maxcode parallel "a" "b"     Run multiple tasks at once in isolated worktrees\n'
+        "  maxcode ui                   Open the live Terminal UI (tasks, diffs, approvals, cost)\n"
         "  maxcode tasks                List recent tasks\n"
         "  maxcode status [ID]          Show status (defaults to latest task)\n"
         "  maxcode attach [ID]          Reconnect to a running task\n"
@@ -1403,7 +1406,8 @@ def _print_help(style: _Style, out: TextIO) -> None:
         "  --no-apply                         Keep changes in worktree without asking\n"
         "  --detach                           Run in background and return immediately\n"
         "  --sandbox                          Add Maxcode's outer OS sandbox\n"
-        "  --no-mcp                           Skip loading MCP servers from mcp.json\n\n"
+        "  --no-mcp                           Skip loading MCP servers from mcp.json\n"
+        "  --once                             Print a one-shot snapshot (with `maxcode ui`)\n\n"
         "PR options (with `maxcode pr`):\n"
         "  --branch NAME / --title TEXT / --base BRANCH / --draft / --dry-run\n"
     )
@@ -1476,6 +1480,7 @@ def interactive_loop(
         if line in ("/help", "help"):
             out.write(
                 "  /tasks             List recent tasks\n"
+                "  /ui                Open the live Terminal UI dashboard\n"
                 "  /status [id]       Show status of last or named task\n"
                 "  /attach [id]       Reconnect to a running task\n"
                 "  /diff [id]         Show diff for last or named task\n"
@@ -1501,6 +1506,17 @@ def interactive_loop(
                 arg = parts[1].strip() if len(parts) > 1 else None
                 if cmd in ("/tasks", "/list"):
                     cmd_tasks(runtime, style, out)
+                elif cmd in ("/ui", "/tui"):
+                    launch_tui(
+                        runtime,
+                        repo=repo,
+                        engine_info=engine_info,
+                        check_argv=active_check,
+                        sandbox_required=sandbox_required,
+                        enable_mcp=enable_mcp,
+                        credential_root=credential_root,
+                        out=out,
+                    )
                 elif cmd == "/doctor":
                     cmd_doctor(style, out, credential_root=credential_root)
                 elif cmd == "/models":
@@ -1633,6 +1649,7 @@ def _parse_argv(argv: Sequence[str]) -> dict[str, Any]:
         "detach": False,
         "sandbox": False,
         "no_mcp": False,
+        "once": False,
         "until_pass": False,
         "max_retries": 3,
         "concurrency": 3,
@@ -1669,6 +1686,8 @@ def _parse_argv(argv: Sequence[str]) -> dict[str, Any]:
             opts["sandbox"] = True
         elif tok == "--no-mcp":
             opts["no_mcp"] = True
+        elif tok == "--once":
+            opts["once"] = True
         elif tok == "--until-pass":
             opts["until_pass"] = True
         elif tok == "--pr":
@@ -1775,6 +1794,34 @@ def main(
             arg = pos[1] if len(pos) > 1 else None
             if cmd in ("tasks", "list"):
                 return cmd_tasks(runtime, style, out_stream)
+            if cmd in ("ui", "tui"):
+                maybe_repo = detect_repository(Path(opts["repo"]) if opts["repo"] else None)
+                ui_check: Optional[list[str]] = None
+                if maybe_repo is not None and not opts["no_check"]:
+                    ui_check = (
+                        parse_check_command(opts["check"])
+                        if opts["check"]
+                        else detect_check_command(maybe_repo)
+                    )
+                ui_engine: Optional[dict[str, Any]] = None
+                if opts["model"] or opts["engine"] != "auto":
+                    ui_engine = resolve_engine(
+                        opts["engine"],
+                        credential_root=credential_root,
+                        model=opts["model"],
+                        base_url=opts["base_url"],
+                    )
+                return launch_tui(
+                    runtime,
+                    repo=maybe_repo,
+                    engine_info=ui_engine,
+                    check_argv=ui_check,
+                    sandbox_required=opts["sandbox"],
+                    enable_mcp=not opts["no_mcp"],
+                    credential_root=credential_root,
+                    once=opts["once"],
+                    out=out_stream,
+                )
             tid = resolve_task_id(runtime, arg)
             if cmd == "status":
                 return cmd_status(runtime, tid, style, out_stream)

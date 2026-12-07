@@ -18,6 +18,7 @@
 !pilot/
 !pilot/**
 !install.sh
+!LICENSE
 !README.md
 **/__pycache__/
 **/*.pyc
