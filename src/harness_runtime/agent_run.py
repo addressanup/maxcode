@@ -13,7 +13,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import agent_gate, session_inference
+from . import agent_gate, mcp_client, session_inference
 
 # A usage-limit pause is a real pause: the run stays running, waits, and the
 # committed session replays on retry. Only bounded retries keep a stuck quota
@@ -121,6 +121,7 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
     # the attempt that spawned them, and every exit path reaps them.
     process_dir = Path(tempfile.mkdtemp(prefix="maxcode-processes-"))
     processes = {"dir": process_dir, "by_handle": {}}
+    mcp_pool = mcp_client.McpPool(workspace=workspace)
 
     def cancelled():
         return _cancelled(store, task_id, stopping)
@@ -215,7 +216,8 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
                     gated = agent_gate.gate_and_dispatch(
                         session_store, session_id, run_id=record["run_id"],
                         decisions=lambda: store.approval_decisions(task_id),
-                        cancelled=cancelled, processes=processes)
+                        cancelled=cancelled, processes=processes,
+                        mcp_pool=mcp_pool)
                     if gated["cancelled"]:
                         return store.finish(task_id, owner, None,
                                             expected_generation=generation)
@@ -248,5 +250,6 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
                                           outcome.get("reason_code") or "inference_completed",
                                           expected_generation=generation)
     finally:
+        mcp_pool.close_all()
         agent_gate.reap_processes(processes)
         shutil.rmtree(process_dir, ignore_errors=True)

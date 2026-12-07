@@ -148,6 +148,7 @@ def run_parallel(
     until_pass: bool = False,
     max_retries: int = 3,
     fallback_engine: Optional[Dict[str, Any]] = None,
+    enable_mcp: bool = True,
     timeout_seconds: int = 600,
     detach: bool = False,
     auto_yes: bool = False,
@@ -194,7 +195,13 @@ def run_parallel(
     slots: List[Dict[str, Any]] = []
     for idx, prompt in enumerate(clean_prompts, 1):
         config = _build_submission_config(
-            engine_info, prompt, contract, timeout_seconds=timeout_seconds
+            engine_info,
+            prompt,
+            contract,
+            timeout_seconds=timeout_seconds,
+            repo=repo,
+            enable_mcp=enable_mcp,
+            config_root=credential_root,
         )
         receipt = runtime.store.submit(
             config,

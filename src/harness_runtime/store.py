@@ -212,9 +212,9 @@ def agent_config(config, workspace=False):
     if type(policy) is not dict or set(policy) - {
             "read_root", "write_root", "command_root", "requires_approval",
             "budget", "allowed_commands", "command_timeout_seconds", "network",
-            "approval_expiry_seconds"}:
+            "approval_expiry_seconds", "mcp_servers", "mcp_tools"}:
         raise InvalidSnapshot(
-            "Agent policy may set roots, requires_approval, budget and command rules")
+            "Agent policy may set roots, requires_approval, budget, command and MCP rules")
     for key in ("read_root", "write_root", "command_root"):
         if key in policy:
             root = policy[key]
@@ -267,6 +267,38 @@ def agent_config(config, workspace=False):
     if "approval_expiry_seconds" in policy:
         _integer(policy["approval_expiry_seconds"], 1, 86400,
                  "policy.approval_expiry_seconds")
+    if "mcp_servers" in policy:
+        servers = policy["mcp_servers"]
+        if type(servers) is not dict or len(servers) > 16:
+            raise InvalidSnapshot("policy.mcp_servers maps at most 16 server configs")
+        for srv_name, spec in servers.items():
+            if (type(srv_name) is not str or not srv_name or len(srv_name) > 48
+                    or type(spec) is not dict
+                    or set(spec) - {"command", "env", "cwd", "timeout_seconds"}):
+                raise InvalidSnapshot("policy.mcp_servers.%s is invalid" % srv_name)
+            cmd = spec.get("command")
+            if (type(cmd) is not list or not 1 <= len(cmd) <= 32
+                    or any(type(p) is not str or not p for p in cmd)):
+                raise InvalidSnapshot("policy.mcp_servers.%s needs a command argv list" % srv_name)
+            if "env" in spec:
+                env_map = spec["env"]
+                if (type(env_map) is not dict
+                        or any(type(k) is not str or type(v) is not str for k, v in env_map.items())):
+                    raise InvalidSnapshot("policy.mcp_servers.%s.env must map strings to strings" % srv_name)
+            if "timeout_seconds" in spec:
+                _integer(spec["timeout_seconds"], 1, 300, "policy.mcp_servers.%s.timeout_seconds" % srv_name)
+            if "cwd" in spec and (type(spec["cwd"]) is not str or not spec["cwd"]):
+                raise InvalidSnapshot("policy.mcp_servers.%s.cwd must be a non-empty string" % srv_name)
+    if "mcp_tools" in policy:
+        tool_map = policy["mcp_tools"]
+        if type(tool_map) is not dict or len(tool_map) > 64:
+            raise InvalidSnapshot("policy.mcp_tools maps at most 64 tool entries")
+        for tname, target in tool_map.items():
+            if (type(tname) is not str or not tname.startswith("mcp__")
+                    or type(target) is not dict or set(target) != {"server", "tool"}
+                    or type(target["server"]) is not str or not target["server"]
+                    or type(target["tool"]) is not str or not target["tool"]):
+                raise InvalidSnapshot("policy.mcp_tools.%s must specify server and tool" % tname)
     guidance = config["guidance"]
     if type(guidance) is not list or len(guidance) > 32:
         raise InvalidSnapshot("guidance lists at most 32 adopted records")

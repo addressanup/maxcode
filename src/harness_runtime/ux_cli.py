@@ -22,7 +22,8 @@ from typing import Any, Callable, Optional, Sequence, TextIO
 
 from harness_state import NotFound, StateError
 
-from . import VERSION, claude_adapter, codex_adapter, credentials, providers, verification
+from . import VERSION, claude_adapter, codex_adapter, credentials, mcp_client, providers, verification
+from .agent_gate import CODE_INTELLIGENCE_TOOLS
 from .control import Runtime, state_directory
 from .eval_runner import ALLOWED_COMMANDS, STRUCTURED_TOOLS
 from .git_workspace import Git, Workspaces, workspace_request
@@ -32,7 +33,7 @@ from .store import agent_config, claude_config, codex_config
 from .xcode import capability as xcode_capability
 
 SUBCOMMANDS = frozenset({
-    "tasks", "list", "status", "attach", "diff", "apply", "pr", "cancel", "doctor", "models", "help",
+    "tasks", "list", "status", "attach", "diff", "apply", "pr", "cancel", "doctor", "models", "mcp", "help",
 })
 TERMINAL_STATES = frozenset({"finished", "failed", "cancelled", "interrupted"})
 IGNORED_DIFF_PARTS = frozenset({".git", ".build", ".swiftpm", "__pycache__", "node_modules"})
@@ -550,6 +551,9 @@ def _build_submission_config(
     contract: Optional[dict[str, Any]],
     *,
     timeout_seconds: int = 600,
+    repo: Optional[Path] = None,
+    enable_mcp: bool = True,
+    config_root: Optional[Path] = None,
 ) -> dict[str, Any]:
     engine = engine_info["engine"]
     if engine == "codex":
@@ -570,6 +574,30 @@ def _build_submission_config(
             "output_limit": 65536,
             "contract": contract,
         })
+    tools = [dict(t) for t in (*STRUCTURED_TOOLS, *CODE_INTELLIGENCE_TOOLS)]
+    policy: dict[str, Any] = {
+        "allowed_commands": ALLOWED_COMMANDS,
+        "command_timeout_seconds": 120,
+        "network": False,
+        "budget": {"max_seconds": timeout_seconds},
+    }
+    if enable_mcp:
+        try:
+            servers = mcp_client.load_mcp_config(repo=repo, config_root=config_root)
+        except mcp_client.McpError as exc:
+            raise UxError(str(exc)) from exc
+        if servers:
+            budget_slots = max(0, 64 - len(tools))
+            mcp_defs, mcp_map, _ = mcp_client.discover_tools(
+                servers, workspace=repo, max_tools=budget_slots
+            )
+            if mcp_defs:
+                tools.extend(mcp_defs)
+                used_servers = {entry["server"] for entry in mcp_map.values()}
+                policy["mcp_servers"] = {
+                    name: servers[name] for name in sorted(used_servers) if name in servers
+                }
+                policy["mcp_tools"] = mcp_map
     return agent_config(
         {
             "fixture": "agent",
@@ -581,18 +609,14 @@ def _build_submission_config(
                     "authority": "system",
                     "text": (
                         "You are a coding assistant editing a local Git workspace. "
-                        "Inspect files, make minimal focused edits, run tests when "
-                        "available, and summarize what you changed."
+                        "Use search_code, glob_files, code_outline, read_file, edit_file, "
+                        "write_file, run_command, and any available MCP tools to inspect "
+                        "code, make minimal focused edits, run tests, and summarize changes."
                     ),
                 }
             ],
-            "tools": [dict(t) for t in STRUCTURED_TOOLS],
-            "policy": {
-                "allowed_commands": ALLOWED_COMMANDS,
-                "command_timeout_seconds": 120,
-                "network": False,
-                "budget": {"max_seconds": timeout_seconds},
-            },
+            "tools": tools,
+            "policy": policy,
             "contract": contract,
             "max_steps": 32,
             "output_limit": 65536,
@@ -940,6 +964,7 @@ def run_prompt(
     until_pass: bool = False,
     max_retries: int = 3,
     fallback_engine: Optional[dict[str, Any]] = None,
+    enable_mcp: bool = True,
     timeout_seconds: int = 600,
     style: _Style,
     out: TextIO,
@@ -953,7 +978,13 @@ def run_prompt(
             "--until-pass needs a test check command (none auto-detected for this repo; pass --check \"CMD\")."
         )
     config = _build_submission_config(
-        engine_info, prompt, contract, timeout_seconds=timeout_seconds
+        engine_info,
+        prompt,
+        contract,
+        timeout_seconds=timeout_seconds,
+        repo=repo,
+        enable_mcp=enable_mcp,
+        config_root=credential_root,
     )
     receipt = runtime.store.submit(
         config,
@@ -1243,6 +1274,44 @@ def cmd_models(style: _Style, out: TextIO, *, credential_root: Optional[Path] = 
     return 0
 
 
+def cmd_mcp(
+    style: _Style,
+    out: TextIO,
+    *,
+    repo: Optional[Path] = None,
+    config_root: Optional[Path] = None,
+) -> int:
+    try:
+        servers = mcp_client.load_mcp_config(repo=repo, config_root=config_root)
+    except mcp_client.McpError as exc:
+        raise UxError(str(exc)) from exc
+    if not servers:
+        out.write(style.bold("MCP Servers\n"))
+        out.write("  No MCP servers configured yet.\n\n")
+        out.write(style.dim(
+            "Add `.maxcode/mcp.json` in your repo (or `mcp.json` in your Maxcode config dir):\n"
+            '  {\n'
+            '    "mcpServers": {\n'
+            '      "docs": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "."] }\n'
+            '    }\n'
+            '  }\n'
+        ))
+        out.flush()
+        return 0
+    _, _, report = mcp_client.discover_tools(servers, workspace=repo)
+    out.write(style.bold("MCP Servers (%d)\n" % len(report)))
+    for entry in report:
+        if entry["reachable"]:
+            tools = entry["tools"]
+            out.write("  %s %s — %d tool(s)\n" % (style.green("✓"), style.bold(entry["server"]), len(tools)))
+            for name in tools:
+                out.write("      • %s\n" % name)
+        else:
+            out.write("  %s %s — %s\n" % (style.red("✗"), style.bold(entry["server"]), entry["error"]))
+    out.flush()
+    return 0
+
+
 def cmd_tasks(runtime: Runtime, style: _Style, out: TextIO, *, limit: int = 15) -> int:
     tasks = runtime.store.list_tasks(limit=limit)
     if not tasks:
@@ -1316,6 +1385,7 @@ def _print_help(style: _Style, out: TextIO) -> None:
         "  maxcode pr [ID]              Open a GitHub PR with verified test proof\n"
         "  maxcode cancel [ID]          Stop a running task\n"
         "  maxcode models               List ready cloud and local Ollama/MLX models\n"
+        "  maxcode mcp                  List configured MCP servers and tools\n"
         "  maxcode doctor               Check sandbox, Codex, Claude, models, and keys\n\n"
         "Options:\n"
         "  --engine auto|codex|claude|agent   Pick which AI engine to use\n"
@@ -1332,7 +1402,8 @@ def _print_help(style: _Style, out: TextIO) -> None:
         "  --pr                               Open verified GitHub PR(s) when passing\n"
         "  --no-apply                         Keep changes in worktree without asking\n"
         "  --detach                           Run in background and return immediately\n"
-        "  --sandbox                          Add Maxcode's outer OS sandbox\n\n"
+        "  --sandbox                          Add Maxcode's outer OS sandbox\n"
+        "  --no-mcp                           Skip loading MCP servers from mcp.json\n\n"
         "PR options (with `maxcode pr`):\n"
         "  --branch NAME / --title TEXT / --base BRANCH / --draft / --dry-run\n"
     )
@@ -1349,6 +1420,7 @@ def interactive_loop(
     base_url: Optional[str] = None,
     check_argv: Optional[list[str]],
     sandbox_required: bool,
+    enable_mcp: bool = True,
     until_pass: bool = False,
     max_retries: int = 3,
     style: _Style,
@@ -1414,6 +1486,7 @@ def interactive_loop(
                 "  /parallel a ;; b   Run multiple tasks in parallel worktrees\n"
                 "  /models            List available cloud and local models\n"
                 "  /model <id>        Switch to a specific model (e.g. gemini-2.5-pro, ollama/...)\n"
+                "  /mcp               Inspect configured MCP servers and tools\n"
                 "  /engine [name]     Switch engine (auto, codex, claude, agent)\n"
                 "  /check [cmd|off]   Set check command, 'auto', or 'off'\n"
                 "  /doctor            Check local machine setup\n"
@@ -1432,6 +1505,8 @@ def interactive_loop(
                     cmd_doctor(style, out, credential_root=credential_root)
                 elif cmd == "/models":
                     cmd_models(style, out, credential_root=credential_root)
+                elif cmd == "/mcp":
+                    cmd_mcp(style, out, repo=repo, config_root=credential_root)
                 elif cmd == "/model":
                     if not arg:
                         out.write("Current engine: %s\n" % engine_info["label"])
@@ -1507,6 +1582,7 @@ def interactive_loop(
                             until_pass=autofix_enabled,
                             max_retries=autofix_retries,
                             fallback_engine=fallback_info,
+                            enable_mcp=enable_mcp,
                             style=style,
                             out=out,
                             prompt_fn=prompt_fn,
@@ -1529,6 +1605,7 @@ def interactive_loop(
                 until_pass=autofix_enabled,
                 max_retries=autofix_retries,
                 fallback_engine=fallback_info,
+                enable_mcp=enable_mcp,
                 style=style,
                 out=out,
                 prompt_fn=prompt_fn,
@@ -1555,6 +1632,7 @@ def _parse_argv(argv: Sequence[str]) -> dict[str, Any]:
         "no_apply": False,
         "detach": False,
         "sandbox": False,
+        "no_mcp": False,
         "until_pass": False,
         "max_retries": 3,
         "concurrency": 3,
@@ -1589,6 +1667,8 @@ def _parse_argv(argv: Sequence[str]) -> dict[str, Any]:
             opts["detach"] = True
         elif tok == "--sandbox":
             opts["sandbox"] = True
+        elif tok == "--no-mcp":
+            opts["no_mcp"] = True
         elif tok == "--until-pass":
             opts["until_pass"] = True
         elif tok == "--pr":
@@ -1684,6 +1764,9 @@ def main(
             return cmd_doctor(style, out_stream, credential_root=credential_root)
         if pos and pos[0] == "models" and opts["force_prompt"] is None:
             return cmd_models(style, out_stream, credential_root=credential_root)
+        if pos and pos[0] == "mcp" and opts["force_prompt"] is None:
+            maybe_repo = detect_repository(Path(opts["repo"]) if opts["repo"] else None)
+            return cmd_mcp(style, out_stream, repo=maybe_repo, config_root=credential_root)
 
         runtime = Runtime(state_directory(opts["state_dir"], create=True))
 
@@ -1762,6 +1845,7 @@ def main(
                 until_pass=opts["until_pass"],
                 max_retries=opts["max_retries"],
                 fallback_engine=fallback_info,
+                enable_mcp=not opts["no_mcp"],
                 timeout_seconds=opts["timeout"],
                 detach=opts["detach"],
                 auto_yes=opts["yes"],
@@ -1817,6 +1901,7 @@ def main(
                 until_pass=opts["until_pass"],
                 max_retries=opts["max_retries"],
                 fallback_engine=fallback_info,
+                enable_mcp=not opts["no_mcp"],
                 timeout_seconds=opts["timeout"],
                 style=style,
                 out=out_stream,
@@ -1834,6 +1919,7 @@ def main(
             base_url=opts["base_url"],
             check_argv=check_argv,
             sandbox_required=opts["sandbox"],
+            enable_mcp=not opts["no_mcp"],
             until_pass=opts["until_pass"],
             max_retries=opts["max_retries"],
             style=style,

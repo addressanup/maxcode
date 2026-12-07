@@ -7,11 +7,14 @@ operation's legal chain. The repetition control replays recorded proposal
 history after each outcome, so a restarted loop reaches the same stop.
 """
 
+import ast
 import errno
 import fcntl
+import fnmatch
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -21,26 +24,75 @@ import time
 import tty
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from harness_agent.plan import validate_plan
 from harness_agent.repetition import repetition_decision, repetition_notice
 from harness_state import InvalidSnapshot
 
-from . import sandbox, session_inference
+from . import mcp_client, sandbox, session_inference
 
 # The tools this gate can execute today. Declaring other tools is legal;
 # proposals for them are denied honestly.
 EXECUTABLE = {"read_file", "write_file", "edit_file", "run_command",
-              "list_files", "start_process", "poll_process", "stop_process",
+              "list_files", "search_code", "glob_files", "code_outline",
+              "start_process", "poll_process", "stop_process",
               "write_process", "update_plan"}
 READ_CAP = 65536
 WRITE_CAP = 65536
 COMMAND_CAP = 65536
 INPUT_CAP = 4096
 LIST_CAP = 1024
+SEARCH_MAX_RESULTS = 500
+SEARCH_FILE_CAP = 262144
 NOTICE_AFTER = 5
 STOP_AFTER_FAILURES = 8
+_IGNORED_SEARCH_DIRS = frozenset({".git", ".build", ".swiftpm", "__pycache__", "node_modules", ".venv"})
+
+SEARCH_CODE_TOOL = {
+    "name": "search_code",
+    "description": "Search workspace files with ripgrep (or regex fallback) and return path:line: text matches.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string", "description": "Regex or literal search pattern."},
+            "path": {"type": "string", "description": "Optional relative directory or file path."},
+            "glob": {"type": "string", "description": "Optional file glob filter, e.g. '*.py'."},
+            "literal": {"type": "boolean", "description": "Match query as a fixed string instead of regex."},
+            "case_sensitive": {"type": "boolean", "description": "Whether matching is case-sensitive (default true)."},
+            "max_results": {"type": "integer", "description": "Max matching lines to return (default 100, max 500)."},
+        },
+        "required": ["query"],
+    },
+}
+
+GLOB_FILES_TOOL = {
+    "name": "glob_files",
+    "description": "Find files matching a glob pattern (e.g. '**/*.py' or 'Sources/**/*.swift') inside the workspace.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "pattern": {"type": "string", "description": "Glob pattern such as '**/*.py' or 'test_*.py'."},
+            "path": {"type": "string", "description": "Optional relative subdirectory to search inside."},
+            "max_results": {"type": "integer", "description": "Max matching paths to return (default 200)."},
+        },
+        "required": ["pattern"],
+    },
+}
+
+CODE_OUTLINE_TOOL = {
+    "name": "code_outline",
+    "description": "Return a line-numbered outline of classes, structs, protocols, and functions in a source file.",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "description": "Relative path to the source file."},
+        },
+        "required": ["path"],
+    },
+}
+
+CODE_INTELLIGENCE_TOOLS = (SEARCH_CODE_TOOL, GLOB_FILES_TOOL, CODE_OUTLINE_TOOL)
 
 
 def _descriptor(store, snapshot, ref_key):
@@ -261,6 +313,384 @@ def _list_files(store, snapshot, operation, policy, byte_budget=None):
         return ("deny", "listing of %d bytes exceeds the read budget "
                 "remainder (%d)" % (len(data), byte_budget), 0)
     return "ok", text, len(data)
+
+
+def _glob_matches(rel_posix, pattern):
+    """Match a POSIX relative path against a glob pattern, including `**/` prefixes."""
+    if fnmatch.fnmatch(rel_posix, pattern):
+        return True
+    try:
+        if PurePosixPath(rel_posix).match(pattern):
+            return True
+    except ValueError:
+        pass
+    if pattern.startswith("**/") and fnmatch.fnmatch(rel_posix, pattern[3:]):
+        return True
+    return False
+
+
+def _search_code_python(base, target, state, *, query, file_glob, literal, case_sensitive, max_results):
+    flags = 0 if case_sensitive else re.IGNORECASE
+    try:
+        regex = re.compile(re.escape(query) if literal else query, flags)
+    except re.error as exc:
+        return "error", "invalid search regex: %s" % exc
+    matches = []
+    truncated = False
+
+    def _scan_file(full_path):
+        nonlocal truncated
+        if _sensitive(full_path, state):
+            return
+        rel = full_path.relative_to(base).as_posix()
+        if file_glob and not _glob_matches(rel, file_glob) and not fnmatch.fnmatch(full_path.name, file_glob):
+            return
+        try:
+            if full_path.stat().st_size > SEARCH_FILE_CAP:
+                return
+            raw = full_path.read_bytes()
+        except OSError:
+            return
+        if b"\x00" in raw[:1024]:
+            return
+        text = raw.decode("utf-8", errors="replace")
+        for lineno, line in enumerate(text.splitlines(), 1):
+            if regex.search(line):
+                matches.append("%s:%d: %s" % (rel, lineno, line[:240]))
+                if len(matches) >= max_results:
+                    truncated = True
+                    return
+
+    if target.is_file():
+        _scan_file(target)
+    else:
+        for directory, dirnames, filenames in os.walk(target):
+            dirnames.sort()
+            kept = []
+            for name in dirnames:
+                if name in _IGNORED_SEARCH_DIRS:
+                    continue
+                full = Path(directory) / name
+                if _sensitive(full, state):
+                    continue
+                kept.append(name)
+            dirnames[:] = kept
+            for name in sorted(filenames):
+                _scan_file(Path(directory) / name)
+                if truncated:
+                    break
+            if truncated:
+                break
+    return "ok", (matches, truncated)
+
+
+def _search_code(store, snapshot, operation, policy, byte_budget=None):
+    """Resolve `search_code`: fast ripgrep search with pure-Python fallback."""
+    root = policy.get("read_root")
+    if root is None:
+        return "deny", "search_code requires a declared read_root", 0
+    arguments = json.loads(store.get_artifact(
+        snapshot["session_id"], operation["arguments_ref"]))
+    query = arguments.get("query")
+    if type(query) is not str or not query:
+        return "deny", "search_code needs a non-empty query string", 0
+    rel_path = arguments.get("path", ".")
+    if type(rel_path) is not str:
+        return "deny", "search_code path must be a string", 0
+    file_glob = arguments.get("glob")
+    if file_glob is not None and (type(file_glob) is not str or not file_glob):
+        return "deny", "search_code glob must be a non-empty string", 0
+    literal = arguments.get("literal", False)
+    case_sensitive = arguments.get("case_sensitive", True)
+    max_results = arguments.get("max_results", 100)
+    if type(literal) is not bool or type(case_sensitive) is not bool:
+        return "deny", "search_code literal and case_sensitive must be booleans", 0
+    if type(max_results) is not int or not 1 <= max_results <= SEARCH_MAX_RESULTS:
+        return "deny", "search_code max_results must be an integer 1..%d" % SEARCH_MAX_RESULTS, 0
+
+    base = Path(root).resolve()
+    target = (base / rel_path).resolve()
+    if base != target and base not in target.parents:
+        return "deny", "path resolves outside the declared read_root", 0
+    state = store.path.parent
+    if _sensitive(target, state):
+        return "deny", "path matches a sensitive-file rule", 0
+    if not target.exists():
+        return "error", "search path does not exist", 0
+
+    matches = None
+    truncated = False
+    rg = shutil.which("rg")
+    if rg:
+        argv = [
+            rg, "--no-heading", "--line-number", "--with-filename",
+            "--color=never", "--max-filesize", "256K",
+            "--glob", "!.git/**", "--glob", "!.build/**", "--glob", "!.swiftpm/**",
+            "--glob", "!node_modules/**", "--glob", "!__pycache__/**", "--glob", "!.venv/**",
+            "--glob", "!.env", "--glob", "!.env.*",
+        ]
+        if literal:
+            argv.append("-F")
+        if not case_sensitive:
+            argv.append("-i")
+        if file_glob:
+            argv.extend(["--glob", file_glob])
+        argv.extend(["--", query, str(target)])
+        try:
+            completed = subprocess.run(
+                argv, cwd=str(base), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                timeout=15, check=False,
+            )
+            if completed.returncode in (0, 1):
+                raw_lines = completed.stdout.decode("utf-8", errors="replace").splitlines()
+                filtered = []
+                for raw_line in raw_lines:
+                    parts = raw_line.split(":", 2)
+                    if len(parts) < 3:
+                        continue
+                    file_part, lineno_part, text_part = parts
+                    full_match = (base / file_part).resolve()
+                    if base != full_match and base not in full_match.parents:
+                        continue
+                    if _sensitive(full_match, state):
+                        continue
+                    rel_match = full_match.relative_to(base).as_posix()
+                    filtered.append("%s:%s: %s" % (rel_match, lineno_part, text_part[:240]))
+                    if len(filtered) >= max_results:
+                        truncated = True
+                        break
+                matches = filtered
+            elif completed.returncode == 2 and not literal:
+                err_msg = completed.stderr.decode("utf-8", errors="replace").strip()
+                if "regex" in err_msg.lower():
+                    return "error", "invalid search regex: %s" % err_msg[:240], 0
+        except (OSError, subprocess.TimeoutExpired):
+            matches = None
+
+    if matches is None:
+        status, payload = _search_code_python(
+            base, target, state,
+            query=query, file_glob=file_glob, literal=literal,
+            case_sensitive=case_sensitive, max_results=max_results,
+        )
+        if status != "ok":
+            return status, payload, 0
+        matches, truncated = payload
+
+    text = "\n".join(matches) if matches else "(no matches)"
+    if truncated:
+        text += "\n[truncated at %d matches]" % max_results
+    encoded = text.encode("utf-8")
+    if len(encoded) > READ_CAP:
+        text = encoded[:READ_CAP].decode("utf-8", errors="replace") + "\n[truncated output]"
+        encoded = text.encode("utf-8")
+    if byte_budget is not None and len(encoded) > byte_budget:
+        return ("deny", "search output of %d bytes exceeds the read budget remainder (%d)"
+                % (len(encoded), byte_budget), 0)
+    return "ok", text, len(encoded)
+
+
+def _glob_files(store, snapshot, operation, policy, byte_budget=None):
+    """Resolve `glob_files`: sorted workspace paths matching a glob pattern."""
+    root = policy.get("read_root")
+    if root is None:
+        return "deny", "glob_files requires a declared read_root", 0
+    arguments = json.loads(store.get_artifact(
+        snapshot["session_id"], operation["arguments_ref"]))
+    pattern = arguments.get("pattern")
+    if type(pattern) is not str or not pattern:
+        return "deny", "glob_files needs a non-empty pattern string", 0
+    rel_path = arguments.get("path", ".")
+    if type(rel_path) is not str:
+        return "deny", "glob_files path must be a string", 0
+    max_results = arguments.get("max_results", 200)
+    if type(max_results) is not int or not 1 <= max_results <= LIST_CAP:
+        return "deny", "glob_files max_results must be an integer 1..%d" % LIST_CAP, 0
+
+    base = Path(root).resolve()
+    target = (base / rel_path).resolve()
+    if base != target and base not in target.parents:
+        return "deny", "path resolves outside the declared read_root", 0
+    state = store.path.parent
+    if _sensitive(target, state):
+        return "deny", "path matches a sensitive-file rule", 0
+    if not target.is_dir():
+        return "error", "the target is not a directory", 0
+
+    hits = []
+    truncated = False
+    for directory, dirnames, filenames in os.walk(target):
+        dirnames.sort()
+        kept = []
+        for name in dirnames:
+            if name in _IGNORED_SEARCH_DIRS:
+                continue
+            full = Path(directory) / name
+            if _sensitive(full, state):
+                continue
+            kept.append(name)
+        dirnames[:] = kept
+        for name in sorted(filenames):
+            full = Path(directory) / name
+            if _sensitive(full, state):
+                continue
+            rel_base = full.relative_to(base).as_posix()
+            rel_target = full.relative_to(target).as_posix()
+            if _glob_matches(rel_target, pattern) or _glob_matches(rel_base, pattern):
+                hits.append(rel_base)
+                if len(hits) >= max_results:
+                    truncated = True
+                    break
+        if truncated:
+            break
+
+    hits.sort()
+    text = "\n".join(hits) if hits else "(no matching files)"
+    if truncated:
+        text += "\n[truncated at %d files]" % max_results
+    data = text.encode("utf-8")
+    if byte_budget is not None and len(data) > byte_budget:
+        return ("deny", "glob output of %d bytes exceeds the read budget remainder (%d)"
+                % (len(data), byte_budget), 0)
+    return "ok", text, len(data)
+
+
+_OUTLINE_PATTERNS = (
+    # Swift / Rust / Go / TS / JS / Java / Kotlin / C / C++ / Ruby declarations
+    re.compile(
+        r"^(\s*)(?:(?:public|private|internal|fileprivate|open|final|abstract|export|default|static|async|override|mutating|unsafe|pub(?:\([^)]*\))?)\s+)*"
+        r"(class|struct|enum|protocol|extension|actor|interface|trait|impl|type|func|function|fn|def|module)\s+([^\n{;]{1,120})"
+    ),
+    re.compile(
+        r"^(\s*)(?:export\s+)?(?:const|let|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_][A-Za-z0-9_]*)\s*=>"
+    ),
+)
+
+
+def _python_outline(source):
+    tree = ast.parse(source)
+    lines = []
+
+    def _visit(nodes, indent=0):
+        pad = "  " * indent
+        for node in nodes:
+            if isinstance(node, ast.ClassDef):
+                end = getattr(node, "end_lineno", node.lineno)
+                bases = [ast.unparse(b) for b in node.bases] if hasattr(ast, "unparse") else []
+                suffix = "(%s)" % ", ".join(bases) if bases else ""
+                lines.append("%sL%d-L%d: class %s%s" % (pad, node.lineno, end, node.name, suffix))
+                _visit(node.body, indent + 1)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                end = getattr(node, "end_lineno", node.lineno)
+                prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
+                args = [a.arg for a in node.args.args]
+                if node.args.vararg:
+                    args.append("*" + node.args.vararg.arg)
+                if node.args.kwarg:
+                    args.append("**" + node.args.kwarg.arg)
+                lines.append("%sL%d-L%d: %s %s(%s)" % (pad, node.lineno, end, prefix, node.name, ", ".join(args)))
+
+    _visit(tree.body)
+    return lines
+
+
+def _regex_outline(source):
+    lines = []
+    for lineno, raw in enumerate(source.splitlines(), 1):
+        stripped = raw.rstrip()
+        if not stripped or stripped.lstrip().startswith(("//", "#", "/*", "*")):
+            continue
+        for pat in _OUTLINE_PATTERNS:
+            m = pat.match(stripped)
+            if m:
+                indent = "  " if len(m.group(1)) >= 2 else ""
+                lines.append("%sL%d: %s" % (indent, lineno, stripped.strip()[:120]))
+                break
+    return lines
+
+
+def _code_outline(store, snapshot, operation, policy, byte_budget=None):
+    """Resolve `code_outline`: line-numbered symbol summary of a source file."""
+    root = policy.get("read_root")
+    if root is None:
+        return "deny", "code_outline requires a declared read_root", 0
+    arguments = json.loads(store.get_artifact(
+        snapshot["session_id"], operation["arguments_ref"]))
+    path = arguments.get("path")
+    if type(path) is not str or not path:
+        return "deny", "code_outline needs a path string", 0
+    base = Path(root).resolve()
+    target = (base / path).resolve()
+    if base != target and base not in target.parents:
+        return "deny", "path resolves outside the declared read_root", 0
+    if _sensitive(target, store.path.parent):
+        return "deny", "path matches a sensitive-file rule", 0
+    try:
+        size = target.stat().st_size
+    except OSError as exc:
+        return "error", "outline failed: %s" % (exc.strerror or exc), 0
+    if size > READ_CAP:
+        return "error", "file exceeds the %d byte read cap" % READ_CAP, 0
+    if byte_budget is not None and size > byte_budget:
+        return ("deny", "file of %d bytes exceeds the read budget remainder (%d)"
+                % (size, byte_budget), 0)
+    try:
+        raw = target.read_bytes()
+    except OSError as exc:
+        return "error", "outline failed: %s" % (exc.strerror or exc), 0
+    try:
+        source = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return "error", "file is not valid UTF-8", len(raw)
+
+    symbols = None
+    if target.suffix.lower() == ".py":
+        try:
+            symbols = _python_outline(source)
+        except SyntaxError:
+            symbols = None
+    if symbols is None:
+        symbols = _regex_outline(source)
+    text = "\n".join(symbols) if symbols else "(no symbols found)"
+    return "ok", text, len(raw)
+
+
+def _run_mcp_tool(store, snapshot, operation, policy, mcp_pool=None):
+    """Execute a declared `mcp__<server>__<tool>` operation via policy.mcp_servers."""
+    servers = policy.get("mcp_servers") or {}
+    if not servers:
+        return "deny", "MCP tool requires declared policy.mcp_servers", 0
+    tool_name = operation["tool_name"]
+    tool_map = policy.get("mcp_tools") or {}
+    if tool_name in tool_map:
+        server_name = tool_map[tool_name]["server"]
+        remote_tool = tool_map[tool_name]["tool"]
+    else:
+        parsed = mcp_client.parse_tool_name(tool_name)
+        if parsed is None:
+            return "deny", "malformed MCP tool name", 0
+        server_name, remote_tool = parsed
+    spec = servers.get(server_name)
+    if spec is None:
+        return "deny", "MCP server %s is not allowed by policy" % server_name, 0
+    arguments = json.loads(store.get_artifact(
+        snapshot["session_id"], operation["arguments_ref"]))
+    if type(arguments) is not dict:
+        return "deny", "MCP tool arguments must be an object", 0
+    workspace = Path(policy["read_root"]).resolve() if policy.get("read_root") else None
+    try:
+        if mcp_pool is not None:
+            ok, text = mcp_pool.call(server_name, spec, remote_tool, arguments)
+        else:
+            client = mcp_client.StdioMcpClient(server_name, spec, workspace=workspace)
+            try:
+                ok, text = client.call_tool(remote_tool, arguments)
+            finally:
+                client.close()
+    except mcp_client.McpError as exc:
+        return "error", str(exc), 0
+    return ("ok" if ok else "error"), text, len(text.encode("utf-8"))
 
 
 def _edit_file(store, snapshot, operation, policy, byte_budget=None):
@@ -711,6 +1141,8 @@ def _config_root():
 
 
 _BYTE_BUDGETS = {"read_file": "max_read_bytes", "list_files": "max_read_bytes",
+                 "search_code": "max_read_bytes", "glob_files": "max_read_bytes",
+                 "code_outline": "max_read_bytes",
                  "write_file": "max_write_bytes",
                  "edit_file": "max_write_bytes"}
 
@@ -821,7 +1253,7 @@ def _authorize(store, snapshot, operation):
 
 
 def _resolve(store, snapshot, operation, declared, requires_approval, policy,
-             budget, *, approved=False, processes=None):
+             budget, *, approved=False, processes=None, mcp_pool=None):
     """Decide one proposal before any commit.
 
     Returns ("awaiting",), ("denied", reason), or ("dispatched", succeeded,
@@ -833,7 +1265,8 @@ def _resolve(store, snapshot, operation, declared, requires_approval, policy,
     name = operation["tool_name"]
     if name not in declared:
         return "denied", "undeclared tool"
-    if name not in EXECUTABLE:
+    is_mcp = name.startswith("mcp__")
+    if not is_mcp and name not in EXECUTABLE:
         return "denied", "no executor for this tool"
     denial = _budget_denial(store, snapshot, operation, budget)
     if denial is not None:
@@ -842,7 +1275,10 @@ def _resolve(store, snapshot, operation, declared, requires_approval, policy,
         return "awaiting",
     remainder = (_remainder(store, snapshot, budget, name)
                  if name in _BYTE_BUDGETS else None)
-    if name in _PROCESS_TOOLS:
+    if is_mcp:
+        status, text, nbytes = _run_mcp_tool(
+            store, snapshot, operation, policy, mcp_pool=mcp_pool)
+    elif name in _PROCESS_TOOLS:
         if processes is None:
             return "denied", "process tools need a run-owned registry"
         status, text, nbytes = _PROCESS_TOOLS[name](
@@ -850,7 +1286,9 @@ def _resolve(store, snapshot, operation, declared, requires_approval, policy,
     else:
         execute = {"read_file": _read_file, "write_file": _write_file,
                    "edit_file": _edit_file, "run_command": _run_command,
-                   "list_files": _list_files, "update_plan": _update_plan}[name]
+                   "list_files": _list_files, "search_code": _search_code,
+                   "glob_files": _glob_files, "code_outline": _code_outline,
+                   "update_plan": _update_plan}[name]
         status, text, nbytes = execute(store, snapshot, operation, policy,
                                        byte_budget=remainder)
     if status == "deny":
@@ -881,7 +1319,7 @@ def _expired(policy, source, now):
 def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
                       cancelled=None, notice_after=NOTICE_AFTER,
                       stop_after_failures=STOP_AFTER_FAILURES, now=None,
-                      processes=None):
+                      processes=None, mcp_pool=None):
     """Decide every proposed operation and execute the authorized ones.
 
     `decisions` maps approval_id → {"decision", "reason"} or is a callable
@@ -936,7 +1374,7 @@ def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
         if source is None:
             resolved = _resolve(store, snapshot, operation, declared_names,
                                 requires_approval, policy, budget,
-                                processes=processes)
+                                processes=processes, mcp_pool=mcp_pool)
         elif source["decision"] in ("denied", "revoked"):
             label = "approval denied" if source["decision"] == "denied" else "approval revoked"
             reason = source.get("reason")
@@ -955,7 +1393,8 @@ def gate_and_dispatch(store, session_id, *, run_id, decisions=None,
                 # authorized op; the grant decision already predates the read.
                 resolved = _resolve(store, snapshot, operation, declared_names,
                                     requires_approval, policy, budget,
-                                    approved=True, processes=processes)
+                                    approved=True, processes=processes,
+                                    mcp_pool=mcp_pool)
                 if resolved[0] == "dispatched":
                     snapshot = _authorize(store, snapshot, operation)
         decision_kind, *detail = resolved
