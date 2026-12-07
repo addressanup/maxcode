@@ -74,11 +74,16 @@ To keep the demo database, use `--database /absolute/path/demo.sqlite3`. The par
 
 ## Quick start (`maxcode`)
 
-For everyday interactive use (like `claude` or `codex`), use the `maxcode`
-command inside any Git repository. It auto-detects the repo, picks an available
-engine (`codex`, `claude`, or saved API-key `agent`), auto-detects local tests,
-streams readable output, verifies changes, and asks before applying them to
-your working tree:
+Install Maxcode on macOS or Linux with one command:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/addressanup/maxcode/main/install.sh | sh
+```
+
+Then use `maxcode` inside any Git repository just like `claude` or `codex`. It
+auto-detects the repo, picks an available engine (`codex`, `claude`, or saved
+API-key `agent`), auto-detects local tests, streams readable output, verifies
+changes, and asks before applying them to your working tree:
 
 ```sh
 cd /path/to/your-repo
@@ -87,6 +92,12 @@ maxcode "fix the login bug"   # one-shot task
 maxcode diff                  # inspect latest diff
 maxcode apply                 # verify and apply latest task
 maxcode doctor                # human-readable system check
+```
+
+To uninstall the app without touching your repos or saved state:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/addressanup/maxcode/main/install.sh | sh -s -- --uninstall
 ```
 
 The low-level JSON automation interface remains available via `harness`.

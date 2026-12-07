@@ -11,6 +11,7 @@ COPY examples/ ./examples/
 COPY evals/ ./evals/
 COPY packaging/ ./packaging/
 COPY pilot/ ./pilot/
+COPY install.sh ./install.sh
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV MYPY_CACHE_DIR=/tmp/maxcode-mypy RUFF_CACHE_DIR=/tmp/maxcode-ruff
 USER 10001:10001

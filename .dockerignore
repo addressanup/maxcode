@@ -17,6 +17,7 @@
 !packaging/**
 !pilot/
 !pilot/**
+!install.sh
 !README.md
 **/__pycache__/
 **/*.pyc
