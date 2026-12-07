@@ -13,6 +13,9 @@
 !examples/**
 !evals/
 !evals/**
+!packaging/
+!packaging/**
+!README.md
 **/__pycache__/
 **/*.pyc
 **/*.egg-info/

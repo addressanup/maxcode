@@ -1304,7 +1304,8 @@
             "backend": {
               "enum": [
                 "seatbelt",
-                "bubblewrap"
+                "bubblewrap",
+                "landlock"
               ]
             }
           },
@@ -4945,6 +4946,7 @@
           "enum": [
             "seatbelt",
             "bubblewrap",
+            "landlock",
             null
           ]
         },
@@ -4983,7 +4985,8 @@
           "backend": {
             "enum": [
               "seatbelt",
-              "bubblewrap"
+              "bubblewrap",
+              "landlock"
             ]
           }
         }
@@ -5007,7 +5010,8 @@
         "backend": {
           "enum": [
             "seatbelt",
-            "bubblewrap"
+            "bubblewrap",
+            "landlock"
           ]
         },
         "available": {
@@ -5030,7 +5034,8 @@
                 "enum": [
                   "allowed",
                   "denied",
-                  "yes"
+                  "yes",
+                  "unsupported"
                 ]
               },
               "observed": {
@@ -5039,7 +5044,8 @@
                   "denied",
                   "timeout",
                   "yes",
-                  "no"
+                  "no",
+                  "unsupported"
                 ]
               },
               "passed": {

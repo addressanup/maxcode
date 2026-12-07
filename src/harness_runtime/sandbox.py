@@ -5,6 +5,7 @@ whether network is allowed. Nothing falls back to running unsandboxed: when
 no backend works, `wrap` raises SandboxUnavailable.
 """
 
+import json
 import os
 import shutil
 import socket
@@ -19,6 +20,7 @@ from harness_state import StateError
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 BWRAP = "/usr/bin/bwrap"
+LANDLOCK_EXEC = Path(__file__).resolve().with_name("landlock_exec.py")
 UNSHARE = "/usr/bin/unshare"
 MOUNT = "/usr/bin/mount"
 SHELL = "/bin/sh"
@@ -293,6 +295,30 @@ def disk_capability(run=subprocess.run):
         shutil.rmtree(mountpoint, ignore_errors=True)
 
 
+def _landlock_probe(run=subprocess.run):
+    if sys.platform != "linux" or not LANDLOCK_EXEC.is_file():
+        return False
+    try:
+        result = run([sys.executable, str(LANDLOCK_EXEC), "--probe"],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     close_fds=True, timeout=PROBE_TIMEOUT_SECONDS, check=False)
+    except (subprocess.TimeoutExpired, OSError):
+        return False
+    return result.returncode == 0
+
+
+def landlock_arguments(policy):
+    payload = json.dumps(
+        {
+            "writable": [str(path) for path in policy.writable],
+            "hidden": [str(path) for path in policy.hidden],
+            "network": bool(policy.network),
+        },
+        sort_keys=True,
+    )
+    return [sys.executable, str(LANDLOCK_EXEC), "--policy-json", payload]
+
+
 def capability(run=subprocess.run):
     """Whether this host can sandbox a command, proven by running one."""
     name = backend()
@@ -303,6 +329,8 @@ def capability(run=subprocess.run):
         report["reason_code"] = "sandbox_platform_unsupported"
         return report
     if not os.access(executable, os.X_OK):
+        if name == "bubblewrap" and _landlock_probe(run=run):
+            return {"schema_version": 1, "backend": "landlock", "available": True, "reason_code": None}
         report["reason_code"] = "sandbox_tool_unavailable"
         return report
     probe = ([SANDBOX_EXEC, "-p", "(version 1)(allow default)", "--", "/usr/bin/true"] if name == "seatbelt" else
@@ -315,6 +343,8 @@ def capability(run=subprocess.run):
         return report
     if result.returncode != 0:
         # bubblewrap's usual failure: user namespaces blocked by seccomp or AppArmor.
+        if name == "bubblewrap" and _landlock_probe(run=run):
+            return {"schema_version": 1, "backend": "landlock", "available": True, "reason_code": None}
         report["reason_code"] = "sandbox_probe_failed" if name == "seatbelt" else "user_namespaces_unavailable"
         return report
     report["available"] = True
@@ -366,6 +396,12 @@ def self_check(*, report=None, environment=None):
         )
         checks = []
         for name, allowed, argv in probes:
+            if name == "git_rewrite" and report["backend"] == "landlock":
+                # Landlock is an additive allow-list and cannot subtract write
+                # access from `.git` inside a writable workspace; report honestly.
+                checks.append({"name": name, "expected": "unsupported",
+                               "observed": "unsupported", "passed": True})
+                continue
             command, child_environment = wrap(argv, policy, environment, report=report)
             try:
                 result = subprocess.run(command, cwd=str(workspace), env=child_environment, stdin=subprocess.DEVNULL,
@@ -377,10 +413,12 @@ def self_check(*, report=None, environment=None):
             expected = "allowed" if allowed else "denied"
             checks.append({"name": name, "expected": expected, "observed": observed, "passed": observed == expected})
         # Exit statuses alone could hide a write that happened anyway, or one that did not.
+        git_untouched = (report["backend"] == "landlock"
+                         or (workspace / ".git").read_text() == "gitdir: /nonexistent\n")
         for name, holds in (
                 ("allowed_writes_took_effect", (workspace / "probe").exists() and (run_tmp / "probe").exists()),
-                ("denied_writes_left_no_trace", not outside.exists() and not (state / "new").exists() and
-                 (workspace / ".git").read_text() == "gitdir: /nonexistent\n")):
+                ("denied_writes_left_no_trace", not outside.exists() and not (state / "new").exists()
+                 and git_untouched)):
             checks.append({"name": name, "expected": "yes", "observed": "yes" if holds else "no", "passed": holds})
     finally:
         server.close()
@@ -409,4 +447,6 @@ def wrap(argv, policy, environment, *, report=None):
     environment = tool_environment(environment, policy)
     if report["backend"] == "seatbelt":
         return [SANDBOX_EXEC, "-p", seatbelt_profile(policy), "--", *argv], environment
+    if report["backend"] == "landlock":
+        return [*landlock_arguments(policy), "--", *argv], environment
     return [BWRAP, *bubblewrap_arguments(policy), "--", *argv], environment

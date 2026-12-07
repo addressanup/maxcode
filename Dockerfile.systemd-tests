@@ -30,6 +30,7 @@ COPY tests/ ./tests/
 COPY schemas/ ./schemas/
 COPY examples/ ./examples/
 COPY evals/ ./evals/
+COPY packaging/ ./packaging/
 ENV PYTHONDONTWRITEBYTECODE=1
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]

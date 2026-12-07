@@ -1,0 +1,12 @@
+# AppArmor profile allowing Maxcode's bubblewrap sandbox to create
+# unprivileged user namespaces on Ubuntu 24.04 LTS and 26.04 LTS without
+# disabling kernel.apparmor_restrict_unprivileged_userns system-wide.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile maxcode-bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+
+  # Site-specific additions and overrides.
+  include if exists <local/maxcode-bwrap>
+}
