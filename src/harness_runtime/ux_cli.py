@@ -26,6 +26,7 @@ from . import VERSION, claude_adapter, codex_adapter, credentials, verification
 from .control import Runtime, state_directory
 from .eval_runner import ALLOWED_COMMANDS, STRUCTURED_TOOLS
 from .git_workspace import Git, Workspaces, workspace_request
+from .parallel import load_prompts_from_file, run_parallel
 from .sandbox import capability as sandbox_capability
 from .store import agent_config, claude_config, codex_config
 from .xcode import capability as xcode_capability
@@ -883,6 +884,12 @@ def run_prompt(
     detach: bool = False,
     auto_yes: bool = False,
     no_apply: bool = False,
+    open_pr: bool = False,
+    pr_branch: Optional[str] = None,
+    pr_title: Optional[str] = None,
+    pr_base: Optional[str] = None,
+    pr_draft: bool = False,
+    pr_dry_run: bool = False,
     until_pass: bool = False,
     max_retries: int = 3,
     timeout_seconds: int = 600,
@@ -1014,6 +1021,20 @@ def run_prompt(
         ))
         out.flush()
         return 1, task_id
+
+    if open_pr:
+        return pr_task(
+            runtime,
+            task_id,
+            style=style,
+            out=out,
+            branch=pr_branch,
+            title=pr_title,
+            base=pr_base,
+            draft=pr_draft,
+            dry_run=pr_dry_run,
+            credential_root=credential_root,
+        ), task_id
 
     action = "y" if auto_yes else ""
     if not auto_yes:
@@ -1159,6 +1180,7 @@ def _print_help(style: _Style, out: TextIO) -> None:
         '  maxcode                      Start interactive mode in this repo\n'
         '  maxcode "fix the bug"        Run a task, verify, and offer to apply or PR\n'
         '  maxcode --until-pass "fix"   Keep iterating automatically until tests pass\n'
+        '  maxcode parallel "a" "b"     Run multiple tasks at once in isolated worktrees\n'
         "  maxcode tasks                List recent tasks\n"
         "  maxcode status [ID]          Show status (defaults to latest task)\n"
         "  maxcode attach [ID]          Reconnect to a running task\n"
@@ -1172,8 +1194,11 @@ def _print_help(style: _Style, out: TextIO) -> None:
         "  --check \"CMD\" / --no-check         Set or disable test verification\n"
         "  --until-pass                       Auto-retry with test failures until green\n"
         "  --max-retries N                    Max auto-fix retries (default: 3)\n"
+        "  --concurrency N / -j N             Max parallel tasks (1-8, default: 3)\n"
+        "  --from-file PATH                   Load parallel task prompts from a file\n"
         "  --repo PATH                        Target Git repo (default: current dir)\n"
-        "  --yes / -y                         Auto-apply when checks pass\n"
+        "  --yes / -y                         Auto-apply safe passing changes\n"
+        "  --pr                               Open verified GitHub PR(s) when passing\n"
         "  --no-apply                         Keep changes in worktree without asking\n"
         "  --detach                           Run in background and return immediately\n"
         "  --sandbox                          Add Maxcode's outer OS sandbox\n\n"
@@ -1246,6 +1271,7 @@ def interactive_loop(
                 "  /pr [id]           Open a GitHub PR with verified test proof\n"
                 "  /cancel [id]       Stop a running task\n"
                 "  /autofix [on|off|N] Toggle auto-fix retries until checks pass\n"
+                "  /parallel a ;; b   Run multiple tasks in parallel worktrees\n"
                 "  /engine [name]     Switch engine (auto, codex, claude, agent)\n"
                 "  /check [cmd|off]   Set check command, 'auto', or 'off'\n"
                 "  /doctor            Check local machine setup\n"
@@ -1314,6 +1340,27 @@ def interactive_loop(
                 elif cmd == "/cancel":
                     tid = resolve_task_id(runtime, arg or last_task_id)
                     cmd_cancel(runtime, tid, style, out)
+                elif cmd in ("/parallel", "/p"):
+                    if not arg:
+                        out.write(style.yellow("Usage: /parallel task 1 ;; task 2 ;; task 3\n"))
+                    else:
+                        batch = [part.strip() for part in arg.split(";;") if part.strip()]
+                        _, batch_ids = run_parallel(
+                            runtime,
+                            repo,
+                            batch,
+                            engine_info,
+                            check_argv=active_check,
+                            sandbox_required=sandbox_required,
+                            until_pass=autofix_enabled,
+                            max_retries=autofix_retries,
+                            style=style,
+                            out=out,
+                            prompt_fn=prompt_fn,
+                            credential_root=credential_root,
+                        )
+                        if batch_ids:
+                            last_task_id = batch_ids[-1]
                 else:
                     out.write(style.yellow("Unknown command %s. Type /help.\n" % cmd))
                 out.flush()
@@ -1354,6 +1401,9 @@ def _parse_argv(argv: Sequence[str]) -> dict[str, Any]:
         "sandbox": False,
         "until_pass": False,
         "max_retries": 3,
+        "concurrency": 3,
+        "from_file": None,
+        "open_pr": False,
         "branch": None,
         "title": None,
         "base": None,
@@ -1385,13 +1435,16 @@ def _parse_argv(argv: Sequence[str]) -> dict[str, Any]:
             opts["sandbox"] = True
         elif tok == "--until-pass":
             opts["until_pass"] = True
+        elif tok == "--pr":
+            opts["open_pr"] = True
         elif tok == "--draft":
             opts["draft"] = True
         elif tok == "--dry-run":
             opts["dry_run"] = True
         elif tok in (
             "--state-dir", "--repo", "--engine", "--model", "--check",
-            "--timeout", "--max-retries", "--branch", "--title", "--base",
+            "--timeout", "--max-retries", "--concurrency", "-j", "--from-file",
+            "--branch", "--title", "--base",
             "-p", "--prompt",
         ):
             if i + 1 >= len(items):
@@ -1408,6 +1461,16 @@ def _parse_argv(argv: Sequence[str]) -> dict[str, Any]:
                 opts["model"] = val
             elif tok == "--check":
                 opts["check"] = val
+            elif tok == "--from-file":
+                opts["from_file"] = val
+            elif tok in ("--concurrency", "-j"):
+                try:
+                    c = int(val)
+                except ValueError:
+                    raise UxError("--concurrency must be an integer from 1 to 8.")
+                if not 1 <= c <= 8:
+                    raise UxError("--concurrency must be between 1 and 8.")
+                opts["concurrency"] = c
             elif tok == "--branch":
                 opts["branch"] = val
             elif tok == "--title":
@@ -1505,6 +1568,38 @@ def main(
         else:
             check_argv = detect_check_command(repo)
 
+        if opts["force_prompt"] is None and pos and pos[0] == "parallel":
+            prompts = list(pos[1:])
+            if opts["from_file"]:
+                prompts = load_prompts_from_file(Path(opts["from_file"])) + prompts
+            engine_info = resolve_engine(
+                opts["engine"], credential_root=credential_root, model=opts["model"]
+            )
+            code, _ = run_parallel(
+                runtime,
+                repo,
+                prompts,
+                engine_info,
+                check_argv=check_argv,
+                concurrency=opts["concurrency"],
+                sandbox_required=opts["sandbox"],
+                until_pass=opts["until_pass"],
+                max_retries=opts["max_retries"],
+                timeout_seconds=opts["timeout"],
+                detach=opts["detach"],
+                auto_yes=opts["yes"],
+                no_apply=opts["no_apply"],
+                open_prs=opts["open_pr"],
+                pr_draft=opts["draft"],
+                pr_dry_run=opts["dry_run"],
+                pr_base=opts["base"],
+                style=style,
+                out=out_stream,
+                prompt_fn=prompt_fn,
+                credential_root=credential_root,
+            )
+            return code
+
         prompt_text = opts["force_prompt"]
         if prompt_text is None and pos:
             prompt_text = " ".join(pos).strip()
@@ -1523,6 +1618,12 @@ def main(
                 detach=opts["detach"],
                 auto_yes=opts["yes"],
                 no_apply=opts["no_apply"],
+                open_pr=opts["open_pr"],
+                pr_branch=opts["branch"],
+                pr_title=opts["title"],
+                pr_base=opts["base"],
+                pr_draft=opts["draft"],
+                pr_dry_run=opts["dry_run"],
                 until_pass=opts["until_pass"],
                 max_retries=opts["max_retries"],
                 timeout_seconds=opts["timeout"],
