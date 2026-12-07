@@ -100,6 +100,10 @@ def _darwin_temp():
         return _resolved(result.stdout.strip())
 
 
+def _is_strict_subpath(child, parent):
+    return child != parent and parent in child.parents
+
+
 def seatbelt_profile(policy, *, darwin_temp=None, home=None):
     darwin_temp = _darwin_temp() if darwin_temp is None else darwin_temp
     home = Path.home() if home is None else home
@@ -127,6 +131,46 @@ def seatbelt_profile(policy, *, darwin_temp=None, home=None):
     if policy.hidden:
         # The shared temporary folder is writable; hidden state there must not be.
         lines.append("(deny file-write* %s)" % " ".join("(subpath %s)" % _sbpl(path) for path in policy.hidden))
+    nested_writable = [
+        path for path in policy.writable
+        if any(_is_strict_subpath(path, hidden) for hidden in policy.hidden)
+    ]
+    if nested_writable:
+        # Owned worktrees live under <state>/workspaces: re-open only the
+        # declared worktree while keeping sibling state records hidden.
+        ancestors = []
+        for path in nested_writable:
+            for hidden in policy.hidden:
+                if _is_strict_subpath(path, hidden):
+                    cursor = path.parent
+                    while cursor != hidden.parent:
+                        if cursor not in ancestors:
+                            ancestors.append(cursor)
+                        cursor = cursor.parent
+        if ancestors:
+            lines.append("(allow file-read-metadata %s)" % " ".join(
+                "(literal %s)" % _sbpl(path) for path in ancestors))
+        lines.append("(allow file-read* %s)" % " ".join(
+            "(subpath %s)" % _sbpl(path) for path in nested_writable))
+        lines.append("(allow file-write* %s)" % " ".join(
+            "(subpath %s)" % _sbpl(path) for path in nested_writable))
+        nested_protected = [
+            path for path in policy.protected
+            if any(path == w or w in path.parents for w in nested_writable)
+        ]
+        if nested_protected:
+            lines.append("(deny file-write* %s)" % " ".join(
+                "(literal %s) (subpath %s)" % (_sbpl(path), _sbpl(path))
+                for path in nested_protected))
+        inner_hidden = [
+            hidden for hidden in policy.hidden
+            if any(hidden == w or w in hidden.parents for w in nested_writable)
+        ]
+        if inner_hidden:
+            lines.append("(deny file-read* %s)" % " ".join(
+                "(subpath %s)" % _sbpl(path) for path in inner_hidden))
+            lines.append("(deny file-write* %s)" % " ".join(
+                "(subpath %s)" % _sbpl(path) for path in inner_hidden))
     lines += [
         "(allow file-ioctl)",
         "(allow pseudo-tty)",
@@ -153,19 +197,39 @@ def bubblewrap_arguments(policy, *, uid=None):
         arguments += ["--bind", str(policy.run_tmp), "/tmp"]
     else:
         arguments += ["--tmpfs", "/tmp"]
+    nested_writable = [
+        path for path in policy.writable
+        if not (policy.disk_bytes and path == policy.run_tmp)
+        and any(_is_strict_subpath(path, hidden) for hidden in policy.hidden if hidden.is_dir())
+    ]
+    nested_set = set(nested_writable)
     for path in policy.writable:
         # In disk mode the run directory reaches the child only through the
         # capped tmpfs bound at /tmp.
-        if policy.disk_bytes and path == policy.run_tmp:
+        if (policy.disk_bytes and path == policy.run_tmp) or path in nested_set:
             continue
         arguments += ["--bind", str(path), str(path)]
     for path in policy.protected:
+        if any(path == w or w in path.parents for w in nested_writable):
+            continue
         if os.path.lexists(path):
             arguments += ["--ro-bind", str(path), str(path)]
     runtime = Path("/run/user/%d" % uid)
     for path in (*policy.hidden, runtime):
         if path.is_dir():
-            arguments += ["--tmpfs", str(path), "--remount-ro", str(path)]
+            children = [w for w in nested_writable if _is_strict_subpath(w, path)]
+            if children:
+                arguments += ["--tmpfs", str(path)]
+                for child in children:
+                    arguments += ["--bind", str(child), str(child)]
+                for prot in policy.protected:
+                    if os.path.lexists(prot) and any(
+                        prot == child or child in prot.parents for child in children
+                    ):
+                        arguments += ["--ro-bind", str(prot), str(prot)]
+                arguments += ["--remount-ro", str(path)]
+            else:
+                arguments += ["--tmpfs", str(path), "--remount-ro", str(path)]
         elif path.exists():
             arguments += ["--ro-bind", "/dev/null", str(path)]
     arguments += ["--unshare-user", "--unshare-pid", "--unshare-ipc", "--unshare-uts"]

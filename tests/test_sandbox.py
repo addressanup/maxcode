@@ -98,6 +98,22 @@ class SeatbeltProfileTests(unittest.TestCase):
             seatbelt_profile(self.policy(hidden=(Path("/a\n(allow default)"),)), darwin_temp=Path("/T"),
                              home=Path("/h"))
 
+    def test_nested_worktree_under_hidden_state_reopens_only_worktree(self):
+        ws = Path("/s/workspaces/ws-1")
+        policy = self.policy(writable=(ws, Path("/r")), protected=(ws / ".git",), hidden=(Path("/s"),))
+        lines = seatbelt_profile(policy, darwin_temp=Path("/T"), home=Path("/h")).splitlines()
+        deny_state_write = lines.index('(deny file-write* (subpath "/s"))')
+        allow_ws_read = lines.index('(allow file-read* (subpath "/s/workspaces/ws-1"))')
+        allow_ws_write = lines.index('(allow file-write* (subpath "/s/workspaces/ws-1"))')
+        deny_git = max(
+            idx for idx, line in enumerate(lines)
+            if line == '(deny file-write* (literal "/s/workspaces/ws-1/.git") (subpath "/s/workspaces/ws-1/.git"))'
+        )
+        self.assertIn('(allow file-read-metadata (literal "/s/workspaces") (literal "/s"))', lines)
+        self.assertLess(deny_state_write, allow_ws_read)
+        self.assertLess(deny_state_write, allow_ws_write)
+        self.assertLess(allow_ws_write, deny_git)
+
 
 class BubblewrapArgumentTests(unittest.TestCase):
     def test_mounts_hide_secrets_and_runtime_sockets(self):
@@ -140,6 +156,22 @@ class BubblewrapArgumentTests(unittest.TestCase):
         self.assertIn("--bind %s /tmp" % run_tmp, joined)
         self.assertNotIn("--bind %s %s" % (run_tmp, run_tmp), joined)
         self.assertEqual(arguments[-4:], ["--cap-drop", "CAP_SYS_ADMIN", "--chdir", "/tmp"])
+
+    def test_nested_worktree_mounts_inside_hidden_state_tmpfs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            state = root / "state"
+            ws = state / "workspaces" / "ws-1"
+            tmp = root / "tmp"
+            ws.mkdir(parents=True)
+            tmp.mkdir()
+            (ws / ".git").write_text("gitdir: x\n")
+            policy = SandboxPolicy((ws, tmp), (ws / ".git",), (state,), tmp)
+            arguments = bubblewrap_arguments(policy, uid=1000)
+        joined = " ".join(arguments)
+        expected = "--tmpfs %s --bind %s %s --ro-bind %s %s --remount-ro %s" % (
+            state, ws, ws, ws / ".git", ws / ".git", state)
+        self.assertIn(expected, joined)
 
 
 class DiskLimitTests(unittest.TestCase):
@@ -518,6 +550,43 @@ class SandboxRunTests(unittest.TestCase):
                 self.assertEqual(len(calls), 1)
                 self.assertIn(Path(self.runtime.directory).resolve(), calls[0].hidden)
                 self.assertEqual(snapshot["process_resources"][0]["state"], "exited")
+
+    @unittest.skipUnless(capability()["available"], "no usable sandbox on this host")
+    def test_nested_worktree_live_sandbox_allows_worktree_and_hides_state(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(os.path.realpath(temporary))
+            state = root / "state"
+            ws = state / "workspaces" / "ws-1"
+            other = state / "workspaces" / "ws-other"
+            run_tmp = root / "tmp"
+            for folder in (ws, other, run_tmp):
+                folder.mkdir(parents=True)
+            (state / "state.sqlite3").write_text("db-secret")
+            (other / "secret.txt").write_text("other-ws-secret")
+            (ws / "app.txt").write_text("hello")
+            (ws / ".git").write_text("gitdir: /nonexistent\n")
+            policy = policy_for([ws], run_tmp, state)
+
+            def run_probe(script):
+                argv, environment = wrap(["/bin/sh", "-c", script], policy, {"PATH": os.defpath})
+                return subprocess.run(argv, cwd=str(ws), env=environment, capture_output=True, timeout=20)
+
+            ok_rw = run_probe("cat app.txt && echo world > app.txt")
+            self.assertEqual(ok_rw.returncode, 0, ok_rw.stderr)
+            self.assertEqual((ws / "app.txt").read_text().strip(), "world")
+
+            for label, script in (
+                ("state_db_read", "cat '%s'" % (state / "state.sqlite3")),
+                ("state_dir_list", "ls '%s'" % state),
+                ("other_ws_read", "cat '%s'" % (other / "secret.txt")),
+                ("state_write", "echo no > '%s'" % (state / "escape")),
+                ("git_rewrite", "echo hooked > '%s'" % (ws / ".git")),
+            ):
+                with self.subTest(probe=label):
+                    res = run_probe(script)
+                    self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertFalse((state / "escape").exists())
+            self.assertEqual((ws / ".git").read_text(), "gitdir: /nonexistent\n")
 
 
 if __name__ == "__main__":

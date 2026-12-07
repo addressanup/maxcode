@@ -27,9 +27,12 @@ input item (OpenAI only); an opaque content block belongs inside its
 assistant turn.
 """
 
+import contextlib
+import contextvars
 import json
 import urllib.error
 import urllib.request
+from typing import Optional
 
 from harness_state import InvalidSnapshot, NotFound, StateError
 from .credentials import CredentialUnavailable, describe, read_secret
@@ -107,11 +110,63 @@ _USAGE_MARKERS = ("usage_limit", "usage limit", "insufficient_quota", "plan_limi
                   "rate_limit", "rate limit", "too many requests", "quota")
 
 
+_PROFILE_OVERRIDES: contextvars.ContextVar[Optional[dict[str, ModelProfile]]] = (
+    contextvars.ContextVar("maxcode_profile_overrides", default=None)
+)
+
+
 def profile(model_id):
+    overrides = _PROFILE_OVERRIDES.get()
+    if overrides and model_id in overrides:
+        return overrides[model_id]
     try:
         return PROFILES[model_id]
     except KeyError:
         raise NotFound("Unknown model profile: %s" % model_id)
+
+
+@contextlib.contextmanager
+def profile_override(model_id, *, plan_enabled=None, usable_window_tokens=None):
+    """Temporarily override evaluation-scoped harness settings in this context.
+
+    Production profiles stay immutable. Only tightening `usable_window_tokens`
+    (never exceeding the profile's pinned repricing cap) and toggling
+    `plan.enabled` are permitted so S0–S3 evaluation runs exercise the real
+    session and admission paths without altering persisted schemas.
+    """
+    try:
+        base = PROFILES[model_id]
+    except KeyError:
+        raise NotFound("Unknown model profile: %s" % model_id)
+    if plan_enabled is not None and type(plan_enabled) is not bool:
+        raise InvalidSnapshot("plan_enabled override must be a boolean")
+    if usable_window_tokens is not None and (
+            type(usable_window_tokens) is not int
+            or not 1 <= usable_window_tokens <= base["usable_window_tokens"]):
+        raise InvalidSnapshot(
+            "usable_window_tokens override must be an integer from 1 to %d"
+            % base["usable_window_tokens"])
+    cloned = ModelProfile(**base)
+    harness_config = dict(base.get("harness_configuration") or {})
+    if "context" in harness_config:
+        harness_config["context"] = dict(harness_config["context"])
+    if "plan" in harness_config:
+        harness_config["plan"] = dict(harness_config["plan"])
+    if plan_enabled is not None:
+        harness_config["plan"] = dict(harness_config.get("plan") or {},
+                                      enabled=plan_enabled)
+    if usable_window_tokens is not None:
+        cloned["usable_window_tokens"] = usable_window_tokens
+        if "context" in harness_config:
+            harness_config["context"]["window_tokens"] = usable_window_tokens
+    cloned["harness_configuration"] = harness_config
+    current = dict(_PROFILE_OVERRIDES.get() or {})
+    current[model_id] = cloned
+    token = _PROFILE_OVERRIDES.set(current)
+    try:
+        yield cloned
+    finally:
+        _PROFILE_OVERRIDES.reset(token)
 
 
 def validate_invocation(invocation):
