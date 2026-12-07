@@ -129,7 +129,8 @@ def render_formula(
         '    venv = virtualenv_create(libexec, "python3.12")\n'
         '    venv_pip = libexec/"bin/pip"\n'
         "%s\n"
-        '    bin.install_symlink libexec/"bin/harness"%s\n'
+        '    bin.install_symlink libexec/"bin/harness"\n'
+        '    bin.install_symlink libexec/"bin/maxcode"%s\n'
         "  end\n\n"
         "  def caveats\n"
         "    <<~EOS\n"

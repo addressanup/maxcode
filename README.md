@@ -72,6 +72,25 @@ The demo uses synthetic fixture data in a temporary database. It imports a check
 
 To keep the demo database, use `--database /absolute/path/demo.sqlite3`. The parent directory must exist. Repeating the demo uses the recorded mutation receipts.
 
+## Quick start (`maxcode`)
+
+For everyday interactive use (like `claude` or `codex`), use the `maxcode`
+command inside any Git repository. It auto-detects the repo, picks an available
+engine (`codex`, `claude`, or saved API-key `agent`), auto-detects local tests,
+streams readable output, verifies changes, and asks before applying them to
+your working tree:
+
+```sh
+cd /path/to/your-repo
+maxcode                       # interactive prompt
+maxcode "fix the login bug"   # one-shot task
+maxcode diff                  # inspect latest diff
+maxcode apply                 # verify and apply latest task
+maxcode doctor                # human-readable system check
+```
+
+The low-level JSON automation interface remains available via `harness`.
+
 ## Run a Codex coding task
 
 The opt-in [Codex CLI adapter](docs/artifacts/changes/codex-cli-adapter.md)

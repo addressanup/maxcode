@@ -44,6 +44,15 @@ from harness_runtime.cli import main
 raise SystemExit(main())
 """
 
+MAXCODE_LAUNCHER = """#!/usr/bin/python3
+import sys
+
+sys.path.insert(0, "/usr/lib/maxcode/src")
+from harness_runtime.ux_cli import main
+
+raise SystemExit(main())
+"""
+
 POSTINST_SCRIPT = """#!/bin/sh
 set -e
 if [ "$1" = "configure" ]; then
@@ -147,6 +156,7 @@ def build_deb(
     ).read_bytes()
     data_entries = _collect_source_files(repo_root)
     data_entries.append(("usr/bin/harness", HARNESS_LAUNCHER.encode("utf-8"), 0o755))
+    data_entries.append(("usr/bin/maxcode", MAXCODE_LAUNCHER.encode("utf-8"), 0o755))
     data_entries.append(("etc/apparmor.d/maxcode-bwrap", apparmor_profile, 0o644))
     readme = repo_root / "README.md"
     if readme.is_file():

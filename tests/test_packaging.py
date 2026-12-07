@@ -184,6 +184,8 @@ class DebianPackagingTests(unittest.TestCase):
                 data_members = {m.name.lstrip("./"): m for m in dtar.getmembers() if m.isfile()}
                 self.assertIn("usr/bin/harness", data_members)
                 self.assertEqual(data_members["usr/bin/harness"].mode & 0o777, 0o755)
+                self.assertIn("usr/bin/maxcode", data_members)
+                self.assertEqual(data_members["usr/bin/maxcode"].mode & 0o777, 0o755)
                 self.assertIn("etc/apparmor.d/maxcode-bwrap", data_members)
                 self.assertIn("usr/share/maxcode/release.jwk", data_members)
                 self.assertIn("usr/lib/maxcode/src/harness_runtime/cli.py", data_members)
@@ -241,6 +243,7 @@ class HomebrewPackagingTests(unittest.TestCase):
         self.assertIn(built["package_sha256"], formula_text)
         self.assertIn("--no-index", formula_text)
         self.assertIn("release.jwk", formula_text)
+        self.assertIn('bin.install_symlink libexec/"bin/maxcode"', formula_text)
 
         if shutil.which("ruby"):
             syntax = subprocess.run(
