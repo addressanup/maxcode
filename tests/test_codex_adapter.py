@@ -80,6 +80,21 @@ class CodexAdapterTests(unittest.TestCase):
         self.assertEqual(discover(str(self.root / "missing"))["error_code"],
                          "codex_version_probe_failed")
 
+    def test_terminal_event_is_parsed_after_capture_limit(self):
+        binary = self.stub(
+            before="print('{separate diagnostic}', file=sys.stderr, flush=True)\n"
+                   "print('x' * 131072, flush=True)"
+        )
+        task = self.submit(binary)
+        process = self.runtime.launch(task)
+        try:
+            snapshot = self.wait_for(task, ("finished", "failed"))
+        finally:
+            process.wait(timeout=30)
+        self.assertEqual(snapshot["reason_code"], "external_agent_completed")
+        self.assertEqual(self.verdict(task)["parse"], "ok")
+        self.assertTrue(self.verdict(task)["result"])
+
     def test_discovery_supplies_the_installation_directory_on_path(self):
         from harness_runtime import codex_adapter
         runner = codex_adapter.subprocess.run
@@ -222,7 +237,7 @@ class CodexAdapterTests(unittest.TestCase):
 
     def test_cli_pins_default_binary_before_detaching(self):
         binary = self.stub()
-        with patch("harness_runtime.cli.shutil.which", return_value=binary):
+        with patch("harness_runtime.cli.external_binary", return_value=binary):
             code, response = invoke(["--state-dir", str(self.runtime.directory), "run",
                                      "--fixture", "codex", "--repository", str(self.repo),
                                      "--task", "fix", "--idempotency-key", "default-cli", "--enqueue"])

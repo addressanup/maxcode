@@ -99,7 +99,8 @@ def signal_child(process, sig):
 
 
 def run_process(argv, *, cwd, env, timeout, output_limit=None, owner=None,
-                purpose="workspace_git", on_start=None, on_output=None, merge_stderr=False, broker=None):
+                purpose="workspace_git", on_start=None, on_output=None, on_stderr=None,
+                merge_stderr=False, broker=None):
     """Internal fixed-command runner; never exposed as an arbitrary-command CLI.
 
     A finite read cap applies to collected output. Streaming output goes to its
@@ -193,6 +194,8 @@ def run_process(argv, *, cwd, env, timeout, output_limit=None, owner=None,
                     data = broker.read_output(key.fd, 65536) if broker else os.read(key.fd, 65536)
                     if not data:
                         selector.unregister(key.fileobj)
+                    elif key.fileobj is process.stderr and on_stderr:
+                        on_stderr(data)
                     elif on_output:
                         on_output(data)
                     else:

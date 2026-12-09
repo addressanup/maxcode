@@ -203,6 +203,94 @@ class UxEndToEndTests(unittest.TestCase):
         # User repo stayed completely untouched!
         self.assertEqual((self.repo / "app.txt").read_text(encoding="utf-8"), "broken\n")
 
+    def test_no_apply_wins_over_automatic_modes(self):
+        binary = self._stub_codex("open('app.txt', 'w').write('worktree-only\\n')")
+        discovered = {
+            "available": True, "compatible": True, "path": binary,
+            "version": codex_adapter.TESTED_VERSION,
+        }
+        with mock.patch.object(codex_adapter, "discover", return_value=discovered), \
+                mock.patch.object(ux_cli, "pr_task", side_effect=AssertionError("unexpected PR")):
+            for mode in ("--yes", "--pr"):
+                for positionals in (["Keep the edit isolated"], ["parallel", "Keep the edit isolated"]):
+                    with self.subTest(mode=mode, positionals=positionals):
+                        code, out, err = self._run_ux([
+                            "--repo", str(self.repo), "--engine", "codex",
+                            "--check", '%s -c "pass"' % sys.executable,
+                            mode, "--no-apply", *positionals,
+                        ])
+                        self.assertEqual(code, 0, out + err)
+                        self.assertEqual((self.repo / "app.txt").read_text(), "broken\n")
+
+    def test_unchanged_task_runs_explicit_check(self):
+        binary = self._stub_codex("")
+        discovered = {
+            "available": True, "compatible": True, "path": binary,
+            "version": codex_adapter.TESTED_VERSION,
+        }
+        with mock.patch.object(codex_adapter, "discover", return_value=discovered):
+            code, out, err = self._run_ux([
+                "--repo", str(self.repo), "--engine", "codex",
+                "--check", '%s -c "raise SystemExit(23)"' % sys.executable,
+                "Explain app.txt",
+            ])
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("exit 23", out)
+
+    def test_automatic_actions_require_a_passed_check(self):
+        binary = self._stub_codex("open('app.txt', 'w').write('unchecked\\n')")
+        discovered = {
+            "available": True, "compatible": True, "path": binary,
+            "version": codex_adapter.TESTED_VERSION,
+        }
+        with mock.patch.object(codex_adapter, "discover", return_value=discovered), \
+                mock.patch.object(ux_cli, "pr_task", side_effect=AssertionError("unexpected PR")):
+            for mode in ("--yes", "--pr"):
+                for positionals in (["Edit app"], ["parallel", "Edit app"]):
+                    with self.subTest(mode=mode, positionals=positionals):
+                        code, out, err = self._run_ux([
+                            "--repo", str(self.repo), "--engine", "codex",
+                            "--no-check", mode, *positionals,
+                        ])
+                        self.assertEqual(code, 1, out + err)
+                        self.assertIn("No checks ran", out)
+                        self.assertEqual((self.repo / "app.txt").read_text(), "broken\n")
+
+    def test_repl_dry_run_uses_public_description_not_provider_context(self):
+        binary = self._stub_codex(
+            "if 'Publish the edit' in sys.argv[-1]: open('app.txt', 'w').write('reviewable\\n')"
+        )
+        discovered = {
+            "available": True, "compatible": True, "path": binary,
+            "version": codex_adapter.TESTED_VERSION,
+        }
+        (self.repo / "notes.txt").write_text("attachment-only-marker\n")
+        answers = iter(["private-prior-turn-marker", "Publish the edit using @notes.txt", "/quit"])
+        with mock.patch.object(codex_adapter, "discover", return_value=discovered), \
+                mock.patch.object(ux_cli.shutil, "which", wraps=ux_cli.shutil.which) as which:
+            code, out, err = self._run_ux([
+                "--repo", str(self.repo), "--engine", "codex",
+                "--check", '%s -c "pass"' % sys.executable,
+                "--pr", "--dry-run", "--base", "staging", "--draft",
+                "--branch", "preview-only", "--title", "Preview",
+            ], prompt_fn=lambda _p: next(answers))
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("PR Dry Run (nothing pushed)", out)
+        self.assertIn("Branch: preview-only", out)
+        self.assertIn("Title:  Preview", out)
+        self.assertIn("Base:   staging", out)
+        self.assertIn("Draft:  yes", out)
+        body = out.split("## Summary", 1)[1]
+        self.assertIn("Publish the edit using @notes.txt", body)
+        self.assertNotIn("attachment-only-marker", body)
+        self.assertNotIn("private-prior-turn-marker", body)
+        self.assertNotIn(mock.call("gh"), which.call_args_list)
+        self.assertEqual((self.repo / "app.txt").read_text(), "broken\n")
+
+    def test_legacy_pr_body_does_not_reuse_task_prompt(self):
+        snapshot = {"task_id": "task-legacy", "config": {"task": "private-legacy-marker"}}
+        self.assertNotIn("private-legacy-marker", ux_cli._build_pr_body(snapshot, [], None))
+
     def test_interactive_repl_runs_task_and_applies_on_confirmation(self):
         binary = self._stub_codex("open('app.txt', 'w').write('repl-fixed\\n')")
         discovered = {

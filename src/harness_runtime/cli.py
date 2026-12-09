@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import platform
-import shutil
 import sqlite3
 import sys
 import time
@@ -15,7 +14,7 @@ from harness_state import (Conflict, IncompatibleStore, InvalidSnapshot,
 from harness_state.store import DATABASE_VERSION
 
 from . import VERSION
-from .control import Runtime, default_state_directory, state_directory
+from .control import Runtime, default_state_directory, external_binary, state_directory
 from .credentials import (PROVIDERS, CredentialUnavailable, add_key, add_local,
                           describe as credential_describe,
                           remove as remove_credential, status as credential_status)
@@ -58,8 +57,8 @@ def parser():
     root = Parser(description="Local coding harness with persistent tasks, supervised agents and verification.",
                   epilog="Example: harness run --fixture counter --idempotency-key demo-1")
     root.add_argument("--version", action="version", version="harness " + VERSION)
-    root.add_argument("--state-dir", default=str(default_state_directory()),
-                      help="Private runtime directory (default: XDG_STATE_HOME/maxcode)")
+    root.add_argument("--state-dir",
+                      help="Private runtime directory (default: $XDG_STATE_HOME/maxcode or ~/.local/state/maxcode)")
     sub = root.add_subparsers(dest="command", required=True, parser_class=Parser)
     init = sub.add_parser("init", help="Configure a project without replacing existing files",
                           epilog="Example: harness init --guidance AGENTS.md")
@@ -408,13 +407,12 @@ def _external_agent_config(args):
         raise InvalidSnapshot("External-agent runs need --task or --task-file")
     contract = (_arg_json(_read_arg_text(None, args.contract, "contract"), "contract")
                 if args.contract else None)
-    binary = args.claude_binary
-    if args.fixture == "codex":
-        # The detached supervisor intentionally has a minimal PATH. Resolve
-        # the user's selected installation while submitting, then recheck its
-        # version inside the supervisor before launch.
-        binary = args.codex_binary or shutil.which("codex")
-        binary = os.path.abspath(binary) if binary else None
+    requested = args.codex_binary if args.fixture == "codex" else args.claude_binary
+    # The supervisor uses a minimal PATH. Resolve the user's installation in
+    # the submitting process, then probe and launch that same absolute path.
+    binary = external_binary(args.fixture, requested)
+    if requested and not binary:
+        raise InvalidSnapshot("Requested %s binary is not on an absolute PATH entry." % args.fixture)
     return {"fixture": args.fixture, "task": task,
             "binary": binary,
             "timeout_seconds": args.timeout_seconds,
@@ -493,11 +491,13 @@ def dispatch(args):
         from .state_removal import apply as remove_state, preview as preview_removal
         flags = {"remove_workspaces": args.remove_workspaces,
                  "remove_credentials": args.credentials}
-        report = remove_state(args.state_dir, **flags) if args.apply else preview_removal(args.state_dir, **flags)
+        directory = args.state_dir or default_state_directory()
+        report = remove_state(directory, **flags) if args.apply else preview_removal(directory, **flags)
         return None, {"state_removal": report}, 0
     if command == "update":
         from .release_verify import verify_release
-        return None, {"update": verify_release(args.state_dir, args.manifest, args.package,
+        directory = args.state_dir or default_state_directory()
+        return None, {"update": verify_release(directory, args.manifest, args.package,
                                                args.signature, key_path=args.key)}, 0
     if command == "service" and args.service_command == "preflight":
         return None, {"service_preflight": service_preflight()}, 0
@@ -611,12 +611,12 @@ def dispatch(args):
         if args.supervisor_units == "systemd":
             require_supervisor_units()
         elif args.supervisor_units == "launchd":
-            require_supervisor_jobs(args.state_dir)
+            require_supervisor_jobs(args.state_dir or default_state_directory())
     if command == "service" and args.service_command == "install":
         validate_max_active(args.max_active)
         # The installed dispatcher uses this platform's supervisor units or jobs.
         if sys.platform == "darwin":
-            require_supervisor_jobs(args.state_dir)
+            require_supervisor_jobs(args.state_dir or default_state_directory())
         else:
             require_supervisor_units()
     if command == "service" and args.service_command == "uninstall" and sys.platform != "darwin":

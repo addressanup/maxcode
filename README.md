@@ -113,10 +113,11 @@ The low-level JSON automation interface remains available via `harness`.
 ## Run a Codex coding task
 
 The opt-in [Codex CLI adapter](docs/artifacts/changes/codex-cli-adapter.md)
-uses the installed `codex-cli 0.173.0` and its existing sign-in. Other versions
+uses the installed `codex-cli 0.174.0` and its existing sign-in. Other versions
 refuse execution pending compatibility evidence. A prepared Git workspace is
 required. Codex runs with its native `workspace-write` sandbox, no approval
-prompts, an ephemeral session and a pinned `gpt-6.1-sol` model. Maxcode supervises
+prompts, an ephemeral session, and `gpt-6.1-sol` by default. `maxcode --model codex:MODEL`
+can select a different model. Maxcode supervises
 the process and owns the completion checks; Codex controls its internal tools.
 
 ```sh
@@ -186,8 +187,13 @@ store (Keychain on macOS, Secret Service on Linux) or an explicitly chosen
 `0600` file. `harness auth status` lists profiles without values and
 `harness auth logout` removes one. Profiles live in the per-user config
 directory, shared by every state directory, and the command sandbox hides
-them. ChatGPT plan sign-in (`auth login`) is designed but not yet
-implemented. See the [credential store note](docs/artifacts/changes/credential-stores.md).
+them. The built-in agent requires a supported token-count endpoint. Direct
+ChatGPT plan runs cannot perform that check. Use `maxcode login codex` and
+`maxcode --engine codex` for your subscription, or explicitly choose an
+OpenAI API model with a metered API key. Native CLI installation does not
+confirm sign-in. The optional outer `--sandbox` can block native credential
+stores, including macOS Keychain; Maxcode does not weaken the sandbox to
+make sign-in work. See the [credential store note](docs/artifacts/changes/credential-stores.md).
 
 State defaults to `$XDG_STATE_HOME/maxcode`, or `~/.local/state/maxcode`. The global `--state-dir PATH` option selects a private directory before the subcommand. Pending starts persist. Dispatch comes from `run`, `attach`, or the optional queue service below. Supervisor loss produces an interrupted run and never an automatic relaunch. See the [runtime boundary](docs/diagnostic-runtime.md) and [owned process handoff](docs/owned-processes.md) for ownership, cancellation, recovery limits, and verification evidence.
 

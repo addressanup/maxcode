@@ -109,6 +109,11 @@
     }
   ],
   "$defs": {
+    "taskDescription": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16384
+    },
     "resourceLimits": {
       "oneOf": [
         {
@@ -790,6 +795,9 @@
                 "fixture": {
                   "const": "claude"
                 },
+                "task_description": {
+                  "$ref": "#/$defs/taskDescription"
+                },
                 "task": {
                   "type": "string",
                   "minLength": 1,
@@ -827,7 +835,8 @@
                     "null"
                   ],
                   "minLength": 1,
-                  "maxLength": 128
+                  "maxLength": 128,
+                  "not": { "pattern": "[\\s\\u0000\\u001c-\\u001f\\u0085]" }
                 },
                 "stream": {
                   "type": "boolean"
@@ -854,6 +863,9 @@
               "properties": {
                 "fixture": {
                   "const": "agent"
+                },
+                "task_description": {
+                  "$ref": "#/$defs/taskDescription"
                 },
                 "model": {
                   "type": "string"
@@ -1078,6 +1090,11 @@
                     }
                   }
                 },
+                "conversation_context": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096
+                },
                 "context": {
                   "type": "array",
                   "maxItems": 32,
@@ -1129,6 +1146,9 @@
                 "fixture": {
                   "const": "codex"
                 },
+                "task_description": {
+                  "$ref": "#/$defs/taskDescription"
+                },
                 "task": {
                   "type": "string",
                   "minLength": 1,
@@ -1166,10 +1186,8 @@
                     "null"
                   ],
                   "minLength": 1,
-                  "maxLength": 128
-                },
-                "stream": {
-                  "type": "boolean"
+                  "maxLength": 128,
+                  "not": { "pattern": "[\\s\\u0000\\u001c-\\u001f\\u0085]" }
                 }
               }
             }

@@ -83,7 +83,7 @@ class _ProcessBroker:
             raise Conflict("The process broker has no matching live resource")
 
     def _run(self, argv, *, cwd, env, timeout, output_limit=None, merge_stderr=False,
-             on_start=None, on_output=None):
+             on_start=None, on_output=None, on_stderr=None):
         self._require_owner()
         if self._used:
             raise Conflict("A process broker cannot repeat its execution attempt")
@@ -96,7 +96,7 @@ class _ProcessBroker:
             return run_process(self._argv, cwd=self._cwd, env=self._environment,
                                timeout=timeout, output_limit=output_limit, owner=self._owner,
                                purpose=self._purpose, merge_stderr=merge_stderr, broker=self,
-                               on_start=on_start, on_output=on_output)
+                               on_start=on_start, on_output=on_output, on_stderr=on_stderr)
         finally:
             # Even a failed launch is not retried through the same broker.
             self._closed = True

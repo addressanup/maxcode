@@ -199,28 +199,30 @@ def _plain_status_icon(snapshot: Dict[str, Any]) -> Tuple[str, str]:
 
 
 def _clean_task_output(runtime: Runtime, snapshot: Dict[str, Any]) -> List[str]:
-    from .ux_cli import _OutputRenderer, _Style
+    from .ux_cli import TERMINAL_STATES, _OutputRenderer, _Style
 
     task_id = snapshot["task_id"]
     fixture = str((snapshot.get("config") or {}).get("fixture") or "agent")
     chunks: List[bytes] = []
     offset = 0
+    truncated = False
     for _ in range(32):
         page = runtime.store.output_after(
             task_id, {"stream": "fixture_output", "task_id": task_id, "offset": offset}
         )
+        truncated = bool(page.get("truncated"))
         data = base64.b64decode(page["data"])
         if not data:
             break
         chunks.append(data)
         offset = page["cursor"]["offset"]
     raw = b"".join(chunks)
-    if not raw:
-        return ["(no output yet)"]
     buf = io.StringIO()
     renderer = _OutputRenderer(fixture, _Style(buf), buf)
     renderer.feed(raw)
-    renderer.finish()
+    renderer.finish(truncated=truncated)
+    if fixture in ("claude", "codex") and snapshot["run_state"] in TERMINAL_STATES:
+        renderer._render_result(runtime.store.external_result(task_id), recover=truncated)
     rendered = buf.getvalue().splitlines()
     return rendered if rendered else ["(no output yet)"]
 
@@ -238,6 +240,7 @@ class TuiController:
         sandbox_required: bool = False,
         enable_mcp: bool = True,
         credential_root: Optional[Path] = None,
+        pr_options: Optional[Dict[str, Any]] = None,
         limit: int = 30,
     ):
         self.runtime = runtime
@@ -247,6 +250,7 @@ class TuiController:
         self.sandbox_required = sandbox_required
         self.enable_mcp = enable_mcp
         self.credential_root = credential_root
+        self.pr_options = dict(pr_options or {})
         self.limit = limit
 
         self.tasks: List[Dict[str, Any]] = []
@@ -409,6 +413,7 @@ class TuiController:
                 repo=self.repo,
                 enable_mcp=self.enable_mcp,
                 config_root=self.credential_root,
+                task_description=text,
             )
             receipt = self.runtime.store.submit(
                 config,
@@ -493,13 +498,15 @@ class TuiController:
             return False
         buf = io.StringIO()
         try:
+            options = dict(self.pr_options)
+            options["dry_run"] = dry_run or bool(options.get("dry_run"))
             pr_task(
                 self.runtime,
                 task["task_id"],
                 style=_Style(buf),
                 out=buf,
-                dry_run=dry_run,
                 credential_root=self.credential_root,
+                **options,
             )
             self.refresh()
             first = buf.getvalue().strip().splitlines()[0] if buf.getvalue().strip() else "PR opened."
@@ -997,6 +1004,7 @@ def launch_tui(
     sandbox_required: bool = False,
     enable_mcp: bool = True,
     credential_root: Optional[Path] = None,
+    pr_options: Optional[Dict[str, Any]] = None,
     once: bool = False,
     out: Optional[TextIO] = None,
 ) -> int:
@@ -1010,6 +1018,7 @@ def launch_tui(
         sandbox_required=sandbox_required,
         enable_mcp=enable_mcp,
         credential_root=credential_root,
+        pr_options=pr_options,
     )
     is_tty = bool(getattr(stream, "isatty", lambda: False)()) and bool(getattr(sys.stdin, "isatty", lambda: False)())
     if once or not is_tty:

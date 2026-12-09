@@ -1,5 +1,7 @@
 """End-to-end tests for Maxcode's Claude Code / Codex-style interactive UX."""
 
+from __future__ import annotations
+
 import io
 import json
 import sys
@@ -8,8 +10,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from harness_runtime import claude_adapter, codex_adapter, credentials, providers, ux_cli, ux_ui
+from harness_runtime import claude_adapter, codex_adapter, credentials, providers, session_inference, ux_cli, ux_ui
+from harness_runtime.control import Runtime
 from harness_runtime.git_workspace import Git
+from harness_state import StorageError
 
 
 class UxExperienceTests(unittest.TestCase):
@@ -90,6 +94,52 @@ class UxExperienceTests(unittest.TestCase):
         self.assertEqual(reloaded["model"], "sonnet")
         self.assertEqual(reloaded["apply_mode"], "auto")
 
+    def test_preferences_reject_an_unsafe_file_and_ignore_legacy_checks(self):
+        path = ux_ui.save_preferences({"apply_mode": "auto", "checks": "untrusted-command"}, self.cred_root)
+        self.assertNotIn("checks", ux_ui.load_preferences(self.cred_root))
+        path.chmod(0o666)
+        with self.assertRaises(StorageError):
+            ux_ui.load_preferences(self.cred_root)
+        path.unlink()
+        target = self.root / "other.json"
+        target.write_text('{"apply_mode":"auto"}')
+        target.chmod(0o600)
+        path.symlink_to(target)
+        with self.assertRaises(StorageError):
+            ux_ui.load_preferences(self.cred_root)
+
+    def test_attachments_are_bounded_and_do_not_expand_the_agent_instruction(self):
+        names = ["sample-%d.txt" % index for index in range(4)]
+        for name in names:
+            (self.repo / name).write_text(("Reference only.\n" * 1100), encoding="utf-8")
+        (self.repo / "release notes.md").write_text("Quoted attachment.", encoding="utf-8")
+        prompt = ("Question " + "x" * 410 + " " + " ".join("@" + name for name in names) + " Keep this ending.")
+        engine = {"engine": "agent", "model": "gpt-6.1-sol", "credential": "cred-" + "1" * 36}
+        internal = ux_cli._build_submission_config(
+            engine, prompt, None, task_description=prompt, repo=self.repo, enable_mcp=False,
+            conversation_context="Earlier reply is reference only.",
+        )
+        self.assertEqual(internal["task"], prompt)
+        self.assertEqual(internal["conversation_context"], "Earlier reply is reference only.")
+        self.assertIn("Reference only.", internal["context"][0]["text"])
+        external = ux_cli._build_submission_config(
+            {"engine": "claude", "binary": "/unused"}, prompt, None,
+            task_description=prompt, repo=self.repo,
+            conversation_context="Earlier reply is reference only.",
+        )
+        self.assertTrue(external["task"].startswith(prompt))
+        self.assertIn("Reference only.", external["task"])
+        self.assertLessEqual(len(external["task"]), 16384)
+        quoted, _, _ = ux_cli._prepare_prompt('Read @"release notes.md" please', self.repo, "", external=True)
+        self.assertIn("Quoted attachment.", quoted)
+
+    def test_attachments_refuse_secret_paths_and_links(self):
+        (self.repo / ".env").write_text("placeholder\n")
+        (self.repo / "alias").symlink_to(self.repo / "app.py")
+        for name in (".env", ".git/config", "alias"):
+            with self.subTest(name=name), self.assertRaises(ux_cli.UxError):
+                ux_cli._prepare_prompt("Explain @" + name, self.repo, "", external=True)
+
     def test_onboarding_wizard_saves_api_key_and_persists_defaults(self):
         no_cli = {"available": False, "path": None, "version": None}
         no_local = {"reachable": False, "base_url": "http://127.0.0.1:11434", "models": []}
@@ -163,13 +213,13 @@ class UxExperienceTests(unittest.TestCase):
         claude_found = {"available": True, "path": claude_bin, "version": "2.1.339"}
         no_codex = {"available": False, "path": None, "version": None}
 
-        # Pre-set a failing check command to prove pure Q&A (0 files changed) does NOT trigger checks!
+        # Auto-detected checks are skipped on Q&A with no changes; explicit checks are not.
         bad_check = '%s -c "import sys; sys.exit(1)"' % sys.executable
 
         answers = iter([
             "/",
             "/status",
-            "/init",
+            "/init AGENTS.md",
             "/mode auto",
             "/mod",  # typo -> should suggest /mode or /model
             "What is in @app.py?",
@@ -181,9 +231,10 @@ class UxExperienceTests(unittest.TestCase):
             "/quit",
         ])
         with mock.patch.object(claude_adapter, "discover", return_value=claude_found), \
-                mock.patch.object(codex_adapter, "discover", return_value=no_codex):
+                mock.patch.object(codex_adapter, "discover", return_value=no_codex), \
+                mock.patch.object(ux_cli, "detect_check_command", return_value=ux_cli.parse_check_command(bad_check)):
             code, out, err = self._run_ux(
-                ["--repo", str(self.repo), "--engine", "claude", "--model", "sonnet", "--check", bad_check],
+                ["--repo", str(self.repo), "--engine", "claude", "--model", "sonnet"],
                 prompt_fn=lambda _p: next(answers),
             )
 
@@ -199,6 +250,7 @@ class UxExperienceTests(unittest.TestCase):
         self.assertIn("Read app.py", out)
         self.assertIn("It sets VALUE to 1.", out)
         self.assertNotIn("No files were changed.", out)
+        self.assertNotIn("Running checks", out)
         # Cost, compact, clear, and clean working-tree /diff
         self.assertIn("Session usage", out)
         self.assertIn("$0.0250", out)
@@ -239,7 +291,7 @@ class UxExperienceTests(unittest.TestCase):
         self.assertEqual(rendered.count("Fixed the auth bug."), 1)
         self.assertAlmostEqual(renderer.result_usage["cost_usd"], 0.05)
 
-    def test_open_provider_prefixes_and_chatgpt_plan_resolution(self):
+    def test_open_provider_prefixes_and_chatgpt_plan_guidance(self):
         for model_id, expected_provider in (
             ("openai/gpt-5.4", "openai"),
             ("anthropic/claude-sonnet-4-6", "anthropic"),
@@ -248,7 +300,6 @@ class UxExperienceTests(unittest.TestCase):
             prof = providers.profile(model_id)
             self.assertEqual(prof["provider"], expected_provider)
 
-        # Verify ChatGPT plan credentials are accepted by resolve_engine for OpenAI profiles.
         fake_status = {
             "profiles": [
                 {"id": "cred-11111111-1111-1111-1111-111111111111", "provider": "openai",
@@ -256,10 +307,87 @@ class UxExperienceTests(unittest.TestCase):
             ]
         }
         with mock.patch.object(credentials, "status", return_value=fake_status):
-            chosen = ux_cli.resolve_engine("agent", model="gpt-6.1-sol", credential_root=self.cred_root)
-        self.assertEqual(chosen["engine"], "agent")
-        self.assertEqual(chosen["model"], "gpt-6.1-sol")
-        self.assertEqual(chosen["credential"], "cred-11111111-1111-1111-1111-111111111111")
+            with self.assertRaisesRegex(ux_cli.UxError, "maxcode login codex"):
+                ux_cli.resolve_engine("agent", model="gpt-6.1-sol", credential_root=self.cred_root)
+            fake_status["profiles"].append({"id": "cred-paid", "provider": "openai",
+                                            "mode": "api_key", "available": True})
+            with self.assertRaisesRegex(ux_cli.UxError, "No usable API key or local"):
+                ux_cli.resolve_engine("agent", credential_root=self.cred_root)
+            selected = ux_cli.resolve_engine("agent", model="gpt-6.1-sol", credential_root=self.cred_root)
+            self.assertEqual(selected["credential"], "cred-paid")
+
+    def test_read_only_review_does_not_offer_tools_or_adopt_guidance(self):
+        engine = {"engine": "agent", "model": "gpt-6.1-sol", "credential": "cred-review"}
+        ux_cli.project_init.init(self.repo, guidance=["AGENTS.md"])
+        runtime = Runtime(self.state)
+        store = runtime.store.database
+        config = ux_cli._build_submission_config(
+            engine, "Review this change", None, repo=self.repo, enable_mcp=True, review_only=True,
+        )
+        snap = session_inference.create(
+            store, session_id="session-review", task_id="task-review", run_id="run-review",
+            task_request=config["task"], model_id=config["model"], tools=config["tools"],
+            instructions=[(item["authority"], item["text"]) for item in config["instructions"]],
+            guidance=config["guidance"], policy=config["policy"],
+        )
+        invocation = session_inference._project(snap, store, planning=True)
+        self.assertNotIn("tools", invocation)
+        self.assertNotIn("Always keep code simple", str(invocation))
+        self.assertIn("Do not edit files", invocation["instructions"])
+        with self.assertRaisesRegex(ux_cli.UxError, "Tool-free review"):
+            ux_cli._build_submission_config({"engine": "claude"}, "Review this change", None, review_only=True)
+
+    def test_onboarding_preserves_local_endpoint_and_cancel_does_not_save_preferences(self):
+        out = io.StringIO()
+        expected_url = "http://127.0.0.1:43210"
+        provider = ux_ui.MenuOption("setup:ollama", "local")
+        for mode in (None, ux_ui.MenuOption("worktree", "worktree")):
+            answers = iter(("mlx/small-local-model", expected_url))
+            with mock.patch.object(ux_cli, "choose_option", side_effect=[provider, mode]), \
+                    mock.patch.object(claude_adapter, "discover", return_value={}), \
+                    mock.patch.object(codex_adapter, "discover", return_value={}), \
+                    mock.patch.object(providers, "discover_local_models", return_value={"models": []}):
+                if mode is None:
+                    with self.assertRaisesRegex(ux_cli.UxError, "before saving"):
+                        ux_cli.run_onboarding(style=ux_cli._Style(out), out=out,
+                                              prompt_fn=lambda _: next(answers), credential_root=self.cred_root)
+                    self.assertFalse(ux_ui.preferences_path(self.cred_root).exists())
+                    continue
+                engine, prefs = ux_cli.run_onboarding(
+                    style=ux_cli._Style(out), out=out,
+                    prompt_fn=lambda _: next(answers), credential_root=self.cred_root,
+                )
+            self.assertTrue(prefs["onboarded"])
+            self.assertEqual(prefs["base_url"], expected_url)
+            self.assertEqual(prefs["apply_mode"], "worktree")
+            self.assertEqual(credentials.read_secret(engine["credential"], root=self.cred_root)["base_url"], expected_url)
+
+    def test_diff_identifies_staged_and_untracked_files_before_first_commit(self):
+        repo = self.root / "unborn"
+        repo.mkdir()
+        git = Git()
+        git.run(repo, "init", "-q")
+        (repo / "staged.py").write_text("flag = True\n")
+        (repo / "new notes.txt").write_text("not part of a tracked diff\n")
+        git.run(repo, "add", "staged.py")
+        diff, untracked = ux_cli._git_working_diff(repo)
+        self.assertIn("+flag = True", diff)
+        self.assertEqual(untracked, ["new notes.txt"])
+
+    def test_renderer_handles_split_unicode_and_unexpected_fields(self):
+        out = io.StringIO()
+        renderer = ux_cli._OutputRenderer("claude", ux_cli._Style(out), out)
+        event = json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": "  "}},
+            {"type": "text", "text": "Café\nLine two"},
+        ]}}, ensure_ascii=False).encode() + b"\n"
+        split = event.index("é".encode()) + 1
+        renderer.feed(event[:split])
+        renderer.feed(event[split:])
+        renderer.feed(b'{"type":"result","is_error":false,"usage":{"input_tokens":{},"output_tokens":4}}\n')
+        renderer.finish()
+        self.assertIn("Café\nLine two", out.getvalue())
+        self.assertEqual(renderer.result_usage, {"tokens": 4})
 
 
 if __name__ == "__main__":

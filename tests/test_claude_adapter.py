@@ -1,6 +1,7 @@
 """Claude Code adapter: discovery, pinned launch, verdict recording."""
 
 import json
+import io
 import os
 import sys
 import tempfile
@@ -121,6 +122,60 @@ class ClaudeAdapterTests(unittest.TestCase):
             process.wait(timeout=PROCESS_TIMEOUT)
         self.assertEqual(snapshot["run_state"], "finished")
         self.assertEqual(snapshot["reason_code"], "external_agent_completed")
+
+    def test_detached_supervisor_keeps_only_selected_account_paths(self):
+        binary = self.stub(
+            "import json,os,sys\n"
+            "if '--version' in sys.argv:\n"
+            "    print('2.1.291 (Claude Code)'); sys.exit(0)\n"
+            "ok = (os.getenv('HOME') == %r and os.getenv('CLAUDE_CONFIG_DIR') == %r\n"
+            "      and bool(os.getenv('LOGNAME')) and 'REVIEW_UNRELATED_ENV' not in os.environ)\n"
+            "print(json.dumps({'type':'result','is_error':not ok,'result':'account location checked'}))\n"
+            % (str(self.root), str(self.root / "profile"))
+        )
+        task_id = self.submit(binary)
+        with patch.dict(os.environ, {
+            "HOME": str(self.root), "CLAUDE_CONFIG_DIR": str(self.root / "profile"),
+            "REVIEW_UNRELATED_ENV": "isolated-test-marker",
+        }):
+            process = self.runtime.launch(task_id)
+        try:
+            snapshot = self.wait_for(task_id)
+        finally:
+            process.wait(timeout=PROCESS_TIMEOUT)
+        self.assertEqual(snapshot["run_state"], "finished")
+        self.assertEqual(snapshot["reason_code"], "external_agent_completed")
+
+    def test_stream_recovers_final_reply_and_stderr_after_cap(self):
+        from harness_runtime import ux_cli
+
+        binary = self.stub(
+            "import json, os, sys\n"
+            "if '--version' in sys.argv:\n"
+            "    print('2.1.291 (Claude Code)'); sys.exit(0)\n"
+            "print(json.dumps({'type':'system','subtype':'init'}), flush=True)\n"
+            "os.write(1, b'x' * (2 * 1024 * 1024) + b'\\n')\n"
+            "print('{native diagnostic on stderr}', file=sys.stderr, flush=True)\n"
+            "sys.stdout.write(json.dumps({'type':'result','is_error':True,'result':'Final status',"
+            "'total_cost_usd':float('inf'),'usage':{'input_tokens':'malformed','output_tokens':9}}))\n"
+        )
+        task_id = self.submit(binary, stream=True, output_limit=64)
+        process = self.runtime.launch(task_id)
+        out, report = io.StringIO(), {}
+        try:
+            snapshot, _, retained = ux_cli._stream_until_settled(
+                self.runtime, task_id, style=ux_cli._Style(out), out=out,
+                poll_seconds=0.025, turn_report=report,
+            )
+        finally:
+            process.wait(timeout=PROCESS_TIMEOUT)
+        self.assertEqual(snapshot["run_state"], "failed")
+        self.assertEqual(retained, 64)
+        self.assertEqual(report["usage"], {"tokens": 9})
+        self.assertIn("Final status", out.getvalue())
+        self.assertIn("native diagnostic on stderr", out.getvalue())
+        self.assertNotIn("xxx", out.getvalue())
+        self.assertEqual(self.store.external_result(task_id)["parse"], "ok")
 
     def test_parse_result_normalizes_the_final_document(self):
         ok = parse_result(json.dumps({

@@ -170,6 +170,7 @@ def run_parallel(
         _build_submission_config,
         _format_diff_color,
         _format_failure_feedback,
+        _require_retry_room,
         _short_id,
         _workspace_diff_info,
         apply_task,
@@ -190,6 +191,9 @@ def run_parallel(
         )
 
     max_attempts = 1 + (max_retries if until_pass else 0)
+    if until_pass and engine_info["engine"] in ("claude", "codex"):
+        for prompt in clean_prompts:
+            _require_retry_room(prompt)
     effective_concurrency = min(concurrency, len(clean_prompts))
 
     slots: List[Dict[str, Any]] = []
@@ -202,6 +206,7 @@ def run_parallel(
             repo=repo,
             enable_mcp=enable_mcp,
             config_root=credential_root,
+            task_description=prompt,
         )
         receipt = runtime.store.submit(
             config,
@@ -437,9 +442,26 @@ def run_parallel(
     all_tasks_passed = all(s["state"] in PASSING_SLOT_STATES for s in slots)
     action_failed = False
 
+    if no_apply or (auto_yes and pr_dry_run and not open_prs) or not passing_with_changes:
+        if passing_with_changes:
+            out.write(
+                style.dim(
+                    "\nChanges kept safely in isolated worktrees. "
+                    "Use `maxcode diff <id>`, `maxcode apply <id>`, or `maxcode pr <id>`.\n"
+                )
+            )
+        out.flush()
+        return (0 if all_tasks_passed else 1), task_ids
+
+    if contract is None and (auto_yes or open_prs):
+        out.write(style.yellow(
+            "\nNo checks ran. Changes stayed in their worktrees; configure a check "
+            "or inspect them before applying or opening PRs.\n"
+        ))
+        out.flush()
+        return 1, task_ids
+
     if open_prs:
-        if not passing_with_changes:
-            out.write(style.dim("\nNo passing tasks with file changes to open PRs for.\n"))
         for slot in passing_with_changes:
             out.write("\n" + style.bold("Opening PR for %s...\n" % _short_id(slot["task_id"])))
             out.flush()
@@ -461,17 +483,6 @@ def run_parallel(
                 action_failed = True
         out.flush()
         return (0 if all_tasks_passed and not action_failed else 1), task_ids
-
-    if no_apply or not passing_with_changes:
-        if passing_with_changes:
-            out.write(
-                style.dim(
-                    "\nChanges kept safely in isolated worktrees. "
-                    "Use `maxcode diff <id>`, `maxcode apply <id>`, or `maxcode pr <id>`.\n"
-                )
-            )
-            out.flush()
-        return (0 if all_tasks_passed else 1), task_ids
 
     if auto_yes:
         out.write("\n")

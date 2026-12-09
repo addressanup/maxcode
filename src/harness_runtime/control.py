@@ -1,6 +1,8 @@
 """Trusted local control. No remote listener, arbitrary commands, or agent input."""
 
 import os
+import pwd
+import shutil
 import stat
 import subprocess
 import sys
@@ -24,15 +26,23 @@ def private_file(path):
 
 
 def default_state_directory():
-    base = os.environ.get("XDG_STATE_HOME") or "~/.local/state"
-    return Path(base).expanduser().absolute() / "maxcode"
+    base = Path(os.environ.get("XDG_STATE_HOME") or ".")
+    if not base.is_absolute():
+        try:
+            base = Path.home() / ".local" / "state"
+        except RuntimeError:
+            raise StorageError("Cannot find a home directory. Pass --state-dir or set an absolute XDG_STATE_HOME.") from None
+    return base / "maxcode"
 
 
 def state_directory(path=None, *, create=True):
     require_platform()
     directory = default_state_directory() if path is None else Path(path).expanduser().absolute()
     if create:
-        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        except OSError:
+            raise StorageError("Cannot create the state directory. Pass a writable --state-dir.") from None
     info = directory.lstat()
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise StorageError("State directory must be a private directory owned by this user (mode 0700)")
@@ -125,6 +135,49 @@ def child_environment():
             "PYTHONPATH": str(Path(__file__).resolve().parent.parent)}
 
 
+_EXTERNAL_CONFIG_PATHS = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
+_STANDARD_TOOL_DIRS = ("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin")
+
+
+def _external_account_paths(fixture):
+    config_key = _EXTERNAL_CONFIG_PATHS[fixture]
+    return {key: value for key in ("HOME", config_key)
+            if (value := os.environ.get(key)) and Path(value).is_absolute()}
+
+
+def external_environment(fixture, binary=None):
+    """Native agents use their own sign-in, never Maxcode's or shell API keys."""
+    env = child_environment()
+    env.update(_external_account_paths(fixture))
+    try:
+        account = pwd.getpwuid(os.getuid())
+    except (KeyError, OSError):
+        account = None
+    if account is not None:
+        env.setdefault("HOME", account.pw_dir)
+        env["USER"] = env["LOGNAME"] = account.pw_name
+    for key in ("TERM", "TMPDIR"):
+        if os.environ.get(key):
+            env[key] = os.environ[key]
+    directories = [str(Path(binary).parent)] if binary and Path(binary).is_absolute() else []
+    directories.extend(env["PATH"].split(os.pathsep))
+    home_tools = (str(Path(env["HOME"]) / ".local" / "bin"),) if "HOME" in env else ()
+    directories.extend(path for path in (*_STANDARD_TOOL_DIRS, *home_tools) if os.path.isdir(path))
+    env["PATH"] = os.pathsep.join(dict.fromkeys(directories))
+    env.pop("PYTHONPATH", None)
+    return env
+
+
+def external_binary(fixture, binary=None):
+    if binary and (os.path.sep in binary or Path(binary).is_absolute()):
+        return str(Path(binary).expanduser().absolute())
+    search_path = os.environ.get("PATH", "").split(os.pathsep)
+    search_path = [path for path in search_path if Path(path).is_absolute()]
+    search_path.extend(external_environment(fixture)["PATH"].split(os.pathsep))
+    path = shutil.which(binary or fixture, path=os.pathsep.join(dict.fromkeys(search_path)))
+    return str(Path(path).absolute()) if path else None
+
+
 class Runtime:
     def __init__(self, directory=None, *, read_only=False):
         self.directory = state_directory(directory, create=not read_only)
@@ -150,9 +203,15 @@ class Runtime:
             return None
         # Losing the client before this call leaves a queued task. A later attach
         # may dispatch it. Losing the owner after claim never repeats execution.
+        environment = child_environment()
+        fixture = snapshot["config"]["fixture"]
+        # Sandboxed workers use the real account home to keep the existing
+        # protected-path policy intact. Do not pass custom credential locations.
+        if fixture in _EXTERNAL_CONFIG_PATHS and not snapshot.get("sandbox"):
+            environment.update(_external_account_paths(fixture))
         return subprocess.Popen(
             [sys.executable, "-m", "harness_runtime.supervisor", "--state-dir", str(self.directory),
-             "--task-id", task_id], cwd=str(self.directory), env=child_environment(),
+             "--task-id", task_id], cwd=str(self.directory), env=environment,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True, close_fds=True)
 
