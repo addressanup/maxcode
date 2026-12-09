@@ -104,6 +104,7 @@ def run_agent(runtime, record, owner, generation, stopping, *, base_url=None,
             model_id=config["model"], tools=config.get("tools"),
             policy=policy,
             guidance=config.get("guidance"), context=config.get("context"),
+            conversation_context=config.get("conversation_context"),
             idempotency_key="agent-session-" + record["run_id"])
     store.bind_agent_session(task_id, owner, session_id, expected_generation=generation)
     store.inference_started(task_id, owner, expected_generation=generation)

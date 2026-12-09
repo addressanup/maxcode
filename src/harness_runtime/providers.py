@@ -145,18 +145,22 @@ _PROFILE_OVERRIDES: contextvars.ContextVar[Optional[dict[str, ModelProfile]]] = 
 
 def _dynamic_profile(model_id):
     """Build a profile for open dynamic model prefixes."""
-    if type(model_id) is not str or any(ch.isspace() for ch in model_id):
+    if type(model_id) is not str or any(ch.isspace() or ch == "\0" for ch in model_id):
         return None
+    prefix, _, slug = model_id.partition("/")
+    pinned = PROFILES.get(slug)
+    if pinned and pinned["provider"] == prefix:
+        return ModelProfile(**dict(pinned, id=model_id))
     if model_id.startswith("openai/"):
         slug = model_id[len("openai/"):]
         if not slug:
             return None
         return ModelProfile(
             id=model_id, provider="openai", api="responses", model=slug,
-            usable_window_tokens=256_000, output_limit_tokens=32_768,
-            counting="input_tokens", credential_modes=("api_key", "chatgpt_plan"),
-            reasoning_efforts=("low", "medium", "high", "xhigh", "max"), default_effort="medium",
-            harness_configuration={"context": _context_policy(256_000),
+            usable_window_tokens=16_384, output_limit_tokens=4_096,
+            counting="input_tokens", credential_modes=("api_key",),
+            reasoning_efforts=(), default_effort=None,
+            harness_configuration={"context": _context_policy(16_384),
                                    "plan": {"enabled": True}})
     if model_id.startswith("anthropic/"):
         slug = model_id[len("anthropic/"):]
@@ -164,7 +168,7 @@ def _dynamic_profile(model_id):
             return None
         return ModelProfile(
             id=model_id, provider="anthropic", api="messages", model=slug,
-            usable_window_tokens=200_000, output_limit_tokens=32_768,
+            usable_window_tokens=200_000, output_limit_tokens=4_096,
             counting="count_tokens", credential_modes=("api_key",),
             reasoning_efforts=("low", "medium", "high"), default_effort="medium",
             harness_configuration={"context": _context_policy(200_000),
@@ -364,15 +368,16 @@ def _openai_body(profile_, invocation, mode):
 
 def _openai_call_body(profile_, invocation, mode):
     body = _openai_body(profile_, invocation, mode)
-    body.update({"store": False, "stream": True,
-                 "reasoning": {"effort": profile_["default_effort"]}})
+    body.update({"store": False, "stream": True})
+    if profile_["default_effort"] is not None:
+        body["reasoning"] = {"effort": profile_["default_effort"]}
     if mode == "api_key":
         body["max_output_tokens"] = profile_["output_limit_tokens"]
     # chatgpt_plan: no max_output_tokens, no temperature, store/stream pinned.
     return body
 
 
-def _anthropic_body(profile_, invocation, mode):
+def _anthropic_body(profile_, invocation, *, include_config=True):
     messages = []
     for item in invocation.get("items") or []:
         if item.get("type") == "opaque":
@@ -397,8 +402,9 @@ def _anthropic_body(profile_, invocation, mode):
                 else:
                     raise InvalidSnapshot("Unsupported invocation content block")
             messages.append({"role": item["role"], "content": blocks})
-    body = {"model": profile_["model"], "max_tokens": profile_["output_limit_tokens"],
-            "messages": messages}
+    body = {"model": profile_["model"], "messages": messages}
+    if include_config:
+        body["max_tokens"] = profile_["output_limit_tokens"]
     if invocation.get("instructions"):
         body["system"] = invocation["instructions"]
     if invocation.get("tools"):
@@ -464,8 +470,14 @@ def _gemini_body(profile_, invocation, *, include_config=True):
             elif kind == "opaque":
                 if block["provider"] != "gemini":
                     raise InvalidSnapshot("A foreign continuation cannot go to Gemini")
-                if type(block["blob"]) is dict:
-                    parts.append(block["blob"])
+                blob = block["blob"]
+                if type(blob) is dict:
+                    if set(blob) == {"thoughtSignature"}:
+                        if not parts or "thoughtSignature" in parts[-1]:
+                            raise InvalidSnapshot("A Gemini thought signature is missing its original part")
+                        parts[-1]["thoughtSignature"] = blob["thoughtSignature"]
+                    else:
+                        parts.append(dict(blob))
             else:
                 raise InvalidSnapshot("Unsupported invocation content block")
         _append_turn(role, parts)
@@ -755,6 +767,13 @@ def _gemini_result(profile_, response):
             })
         else:
             blocks.append({"type": "opaque", "provider": "gemini", "blob": part})
+            continue
+        signature = part.get("thoughtSignature")
+        if type(signature) is str:
+            # Keep native metadata next to its original text/function part,
+            # without projecting it to a different provider after a swap.
+            blocks.append({"type": "opaque", "provider": "gemini",
+                           "blob": {"thoughtSignature": signature}})
     finish = first.get("finishReason") or "STOP"
     if has_tool_call:
         stop = "tool_calls"
@@ -898,7 +917,7 @@ def complete(model_id, invocation, credential_id, *, mode=None, base_url=None, r
         with _post(url, _headers(profile_, secret, mode), body) as response:
             result = _openai_result(profile_, response)
     elif api == "messages":
-        body = _anthropic_body(profile_, invocation, mode)
+        body = _anthropic_body(profile_, invocation)
         url = base + "/v1/messages"
         with _post(url, _headers(profile_, secret, mode), body) as response:
             result = _anthropic_result(profile_, response)
@@ -923,6 +942,12 @@ def complete(model_id, invocation, credential_id, *, mode=None, base_url=None, r
 def count_tokens(model_id, invocation, credential_id, *, mode=None, base_url=None, root=None):
     """Count the rendered request with the profile's counting endpoint or local estimator."""
     validate_invocation(invocation)
+    mode = mode or describe(credential_id, root=root)["mode"]
+    if mode == "chatgpt_plan" and base_url is None:
+        raise ProviderError(
+            "Direct ChatGPT plan runs do not support Maxcode's required token count. "
+            "Use the Codex CLI engine for your ChatGPT subscription.",
+            reason="model_unavailable")
     profile_, mode, secret, stored_base_url = _resolve(model_id, credential_id, mode, root)
     if profile_["counting"] == "estimate":
         # Validate body translation so cross-provider continuation errors still fail closed.
@@ -936,12 +961,13 @@ def count_tokens(model_id, invocation, credential_id, *, mode=None, base_url=Non
         url = base + "/v1/responses/input_tokens"
         field = "input_tokens"
     elif api == "messages":
-        body = _anthropic_body(profile_, invocation, mode)
+        body = _anthropic_body(profile_, invocation, include_config=False)
         url = base + "/v1/messages/count_tokens"
         field = "input_tokens"
     elif api == "gemini":
-        body = _gemini_body(profile_, invocation, include_config=False)
         model_seg = urllib.parse.quote(profile_["model"], safe="")
+        request = _gemini_body(profile_, invocation, include_config=False)
+        body = {"generateContentRequest": dict(request, model="models/" + profile_["model"])}
         url = "%s/v1beta/models/%s:countTokens" % (base, model_seg)
         field = "totalTokens"
     else:

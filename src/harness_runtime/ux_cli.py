@@ -7,12 +7,16 @@ sandboxing, verification, and explicit patch acceptance.
 """
 
 import base64
+import codecs
+import contextlib
 import difflib
+import hashlib
 import json
 import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -35,12 +39,14 @@ from . import (
     verification,
 )
 from .agent_gate import CODE_INTELLIGENCE_TOOLS
-from .control import Runtime, state_directory
+from .control import Runtime
 from .eval_runner import ALLOWED_COMMANDS, STRUCTURED_TOOLS
+from .external_output import json_frame, nonnegative_int, token_total
 from .git_workspace import Git, Workspaces, workspace_request
 from .parallel import load_prompts_from_file, run_parallel
 from .sandbox import capability as sandbox_capability
-from .store import agent_config, claude_config, codex_config
+from .sandbox import SECRET_DIRECTORIES, SECRET_FILES
+from .store import MAX_TASK_CHARS, TaskStore, agent_config, claude_config, codex_config
 from .tui import launch_tui, task_usage_summary
 from .ux_ui import (
     APPLY_MODES,
@@ -56,6 +62,7 @@ from .ux_ui import (
     render_status_card,
     render_welcome_card,
     setup_readline_completion,
+    terminal_text,
     update_preferences,
 )
 from .xcode import capability as xcode_capability
@@ -66,13 +73,15 @@ SUBCOMMANDS = frozenset({
     "logout", "setup", "onboarding", "init", "help",
 })
 REPL_COMMANDS = (
-    "/help", "/model", "/models", "/login", "/logout", "/mode", "/status",
+    "/help", "/commands", "/model", "/models", "/login", "/logout", "/mode", "/status",
     "/cost", "/clear", "/new", "/compact", "/diff", "/review", "/apply",
     "/pr", "/resume", "/tasks", "/attach", "/cancel", "/parallel", "/init",
     "/check", "/autofix", "/sandbox", "/engine", "/mcp", "/doctor", "/ui",
     "/setup", "/update", "/quit", "/exit",
 )
 CLAUDE_MODEL_ALIASES = ("default", "sonnet", "opus", "haiku", "fable")
+CHATGPT_PLAN_NOTE = ("Direct ChatGPT plan runs are unavailable. For your subscription, "
+                     "sign in with `maxcode login codex` and select Codex.")
 TERMINAL_STATES = frozenset({"finished", "failed", "cancelled", "interrupted"})
 IGNORED_DIFF_PARTS = frozenset({".git", ".build", ".swiftpm", "__pycache__", "node_modules"})
 
@@ -179,10 +188,14 @@ def resolve_engine(
 
     # Allow explicit engine prefixes like `claude:sonnet` or `codex:o3`.
     if chosen_model and chosen_model.startswith("claude:"):
+        if preferred not in ("auto", "claude"):
+            raise UxError("A claude: model requires the Claude engine, not %s." % preferred)
         preferred = "claude"
         sub = chosen_model.split(":", 1)[1].strip()
         chosen_model = None if (not sub or sub == "default") else sub
     elif chosen_model and chosen_model.startswith("codex:"):
+        if preferred not in ("auto", "codex"):
+            raise UxError("A codex: model requires the Codex engine, not %s." % preferred)
         preferred = "codex"
         sub = chosen_model.split(":", 1)[1].strip()
         chosen_model = None if (not sub or sub == "default") else sub
@@ -241,12 +254,15 @@ def resolve_engine(
             if p.get("available")
             and p.get("provider") == provider_name
             and p.get("mode") in allowed_modes
+            and p.get("mode") != "chatgpt_plan"
+            and not p.get("needs_sign_in")
         ]
-        # Prefer api_key when both api_key and plan credentials exist.
-        match = next((p for p in available if p.get("mode") == "api_key"), None) or (
-            available[0] if available else None
-        )
+        match = max(available, key=lambda p: (p.get("created_at") or "", p["id"]), default=None)
         if match is None:
+            if provider_name == "openai" and any(
+                p.get("mode") == "chatgpt_plan" for p in status.get("profiles") or []
+            ):
+                raise UxError(CHATGPT_PLAN_NOTE + " To use metered OpenAI API access, run `maxcode login openai`.")
             raise UxError(
                 "No saved %s credentials found for %s. Run `/login %s` (or `maxcode login`) to sign in."
                 % (provider_name, model_id, provider_name)
@@ -265,13 +281,20 @@ def resolve_engine(
             status = credentials.status(root=credential_root)
         except Exception:
             return None
-        profiles = [p for p in status.get("profiles") or [] if p.get("available")]
+        saved = status.get("profiles") or []
+        has_plan = any(p.get("mode") == "chatgpt_plan" for p in saved)
+        profiles = [
+            p for p in saved
+            if p.get("available") and not p.get("needs_sign_in") and p.get("mode") != "chatgpt_plan"
+        ]
         for provider_name, default_model in (
             ("anthropic", "claude-haiku-5-5"),
             ("gemini", "gemini-2.5-flash"),
             ("openai", "gpt-6.1-sol"),
             ("openrouter", "openrouter-auto"),
         ):
+            if provider_name == "openai" and has_plan:
+                continue  # don't silently replace a saved subscription with metered API access
             prof = providers.profile(default_model)
             allowed = tuple(prof["credential_modes"])
             cands = [p for p in profiles if p.get("provider") == provider_name and p.get("mode") in allowed]
@@ -339,7 +362,8 @@ def resolve_engine(
             raise UxError(
                 "No usable API key or local Ollama/MLX model is configured.\n"
                 "  • Run `maxcode login` (or `/login`) to add an API key or connect Ollama/MLX\n"
-                "  • Or pick a local model: maxcode --model ollama/qwen2.5-coder:14b"
+                "  • Or pick a local model: maxcode --model ollama/qwen2.5-coder:14b\n"
+                + CHATGPT_PLAN_NOTE
             )
         return res
 
@@ -392,9 +416,10 @@ class _OutputRenderer:
         self.out = out
         self._on_output = on_output
         self._buffer = ""
+        self._decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self._claude_chunks: list[str] = []
         self._claude_streamed = False
-        self._claude_printed_text = False
+        self._reported_results: set[str] = set()
         self.assistant_texts: list[str] = []
         self.result_usage: dict[str, Any] = {}
 
@@ -408,55 +433,42 @@ class _OutputRenderer:
         kind = event.get("type")
         if kind == "assistant" and isinstance(event.get("message"), dict):
             self._claude_streamed = True
-            content = event["message"].get("content") or []
+            content = event["message"].get("content")
+            if not isinstance(content, list):
+                return True
             for block in content:
                 if not isinstance(block, dict):
                     continue
                 btype = block.get("type")
                 if btype == "tool_use":
-                    name = str(block.get("name") or "tool")
+                    name = terminal_text(str(block.get("name") or "tool")).replace("\n", " ")
                     raw_inp = block.get("input")
                     inp: dict[str, Any] = raw_inp if isinstance(raw_inp, dict) else {}
-                    if name == "Bash" and inp.get("command"):
-                        cmd = str(inp["command"]).strip().splitlines()[0]
+                    if name == "Bash" and str(inp.get("command") or "").strip():
+                        cmd = terminal_text(str(inp["command"]).strip().splitlines()[0])
                         short_cmd = cmd if len(cmd) <= 86 else cmd[:83] + "..."
                         self._emit(self.style.dim("  $ %s\n" % short_cmd))
                     elif name in ("Edit", "Write", "NotebookEdit"):
                         target = str(inp.get("file_path") or inp.get("notebook_path") or "").strip()
                         label = Path(target).name if target else name
-                        self._emit(self.style.dim("  ✎ %s %s\n" % (name, label)))
+                        self._emit(self.style.dim("  ✎ %s %s\n" % (name, terminal_text(label))))
                     elif name in ("Read", "Glob", "Grep"):
                         target = str(inp.get("file_path") or inp.get("pattern") or inp.get("path") or "").strip()
                         short_t = target if len(target) <= 72 else "…" + target[-71:]
-                        self._emit(self.style.dim("  ▸ %s %s\n" % (name, short_t)).rstrip() + "\n")
+                        self._emit(self.style.dim("  ▸ %s %s\n" % (name, terminal_text(short_t))).rstrip() + "\n")
                     else:
                         self._emit(self.style.dim("  ▸ %s\n" % name))
-                elif btype == "text" and block.get("text"):
-                    txt = str(block["text"]).strip()
+                elif btype == "text" and isinstance(block.get("text"), str):
+                    txt = terminal_text(block["text"]).strip()
                     if txt:
-                        self._claude_printed_text = True
                         self.assistant_texts.append(txt)
                         self._emit("\n" + txt + "\n")
             return True
         if kind == "result":
-            cost = event.get("total_cost_usd")
-            raw_usage = event.get("usage")
-            usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
-            if isinstance(cost, (int, float)) and not isinstance(cost, bool):
-                self.result_usage["cost_usd"] = float(cost)
-            in_tok = int(usage.get("input_tokens") or 0) + int(usage.get("cache_read_input_tokens") or 0) + int(usage.get("cache_creation_input_tokens") or 0)
-            out_tok = int(usage.get("output_tokens") or 0)
-            if in_tok or out_tok:
-                self.result_usage["tokens"] = in_tok + out_tok
-            res_text = str(event.get("result") or "").strip()
-            if res_text and (not self._claude_printed_text or event.get("is_error")):
-                if not self._claude_printed_text:
-                    self.assistant_texts.append(res_text)
-                if event.get("is_error"):
-                    self._emit("\n" + self.style.red(res_text) + "\n")
-                else:
-                    self._emit("\n" + res_text + "\n")
-                self._claude_printed_text = True
+            result = claude_adapter.normalize_result(event)
+            if result["parse"] == "ok" and isinstance(event.get("result"), str):
+                result["result"] = event["result"]
+            self._render_result(result)
             self._claude_streamed = True
             return True
         if kind in ("system", "user", "rate_limit_event", "stream_event"):
@@ -464,8 +476,31 @@ class _OutputRenderer:
             return True
         return False
 
+    def _render_result(self, event: dict[str, Any], *, recover: bool = False) -> None:
+        if event.get("parse") == "ok":
+            cost = nonnegative_int(event.get("cost_usd_millionths"))
+            if cost is not None:
+                self.result_usage["cost_usd"] = cost / 1000000
+            if event.get("tokens"):
+                self.result_usage["tokens"] = event["tokens"]
+            res_text = terminal_text(event.get("result") or "").strip()
+            if (res_text and res_text not in self.assistant_texts and res_text not in self._reported_results
+                    and (not self.assistant_texts or recover or event.get("is_error"))):
+                self._reported_results.add(res_text)
+                if not event.get("is_error"):
+                    self.assistant_texts.append(res_text)
+                if event.get("is_error"):
+                    self._emit("\n" + self.style.red(res_text) + "\n")
+                else:
+                    self._emit("\n" + res_text + "\n")
+        diagnostic = terminal_text(event.get("diagnostic") or "")
+        if diagnostic:
+            self._emit(self.style.red("%s reported on stderr:\n" % self.fixture) + diagnostic + "\n")
+
     def feed(self, data: bytes) -> None:
-        text = data.decode("utf-8", "replace")
+        self._feed_text(self._decoder.decode(data))
+
+    def _feed_text(self, text: str) -> None:
         if self.fixture == "claude":
             self._claude_chunks.append(text)
             self._buffer += text
@@ -473,11 +508,8 @@ class _OutputRenderer:
                 line, self._buffer = self._buffer.split("\n", 1)
                 stripped = line.strip()
                 if stripped.startswith("{"):
-                    try:
-                        event = json.loads(stripped)
-                    except ValueError:
-                        continue
-                    if isinstance(event, dict):
+                    event = json_frame(stripped)
+                    if event is not None:
                         self._render_claude_event(event)
             return
         self._buffer += text
@@ -485,13 +517,13 @@ class _OutputRenderer:
             line, self._buffer = self._buffer.split("\n", 1)
             self._render_line(line)
 
-    def finish(self) -> None:
+    def finish(self, *, truncated: bool = False) -> None:
+        self._feed_text(self._decoder.decode(b"", final=True))
+        if truncated:
+            return
         if self.fixture == "claude":
             if self._buffer.strip().startswith("{"):
-                try:
-                    event = json.loads(self._buffer.strip())
-                except ValueError:
-                    event = None
+                event = json_frame(self._buffer.strip())
                 if isinstance(event, dict) and self._render_claude_event(event):
                     self._buffer = ""
                     return
@@ -502,11 +534,9 @@ class _OutputRenderer:
                 return
             parsed = claude_adapter.parse_result(combined)
             if parsed.get("parse") == "ok" and parsed.get("result"):
-                res_text = str(parsed["result"]).strip()
-                self.assistant_texts.append(res_text)
-                self._emit("\n" + res_text + "\n")
+                self._render_result(parsed)
             else:
-                self._emit(combined + "\n")
+                self._emit(terminal_text(combined) + "\n")
             return
         if self._buffer.strip():
             self._render_line(self._buffer)
@@ -518,10 +548,7 @@ class _OutputRenderer:
             return
         if self.fixture == "codex":
             if stripped.startswith("{"):
-                try:
-                    event = json.loads(stripped)
-                except ValueError:
-                    return
+                event = json_frame(stripped)
                 if type(event) is not dict:
                     return
                 kind = event.get("type")
@@ -529,7 +556,7 @@ class _OutputRenderer:
                     item = event["item"]
                     item_type = item.get("type")
                     if item_type == "agent_message" and item.get("text"):
-                        msg = str(item["text"]).strip()
+                        msg = terminal_text(str(item["text"])).strip()
                         self.assistant_texts.append(msg)
                         self._emit("\n" + msg + "\n")
                     elif item_type == "command_execution":
@@ -538,33 +565,36 @@ class _OutputRenderer:
                         if cmd:
                             short_cmd = cmd if len(cmd) <= 90 else cmd[:87] + "..."
                             suffix = "" if exit_code is None else " (exit %s)" % exit_code
-                            self._emit(self.style.dim("  $ %s%s\n" % (short_cmd, suffix)))
+                            self._emit(self.style.dim(terminal_text("  $ %s%s\n" % (short_cmd, suffix))))
                     elif item_type == "file_change":
-                        changes = item.get("changes") or []
+                        changes = item.get("changes")
+                        if not isinstance(changes, list):
+                            return
                         paths = [str(c.get("path")) for c in changes if type(c) is dict and c.get("path")]
                         if paths:
-                            self._emit(self.style.dim("  ✎ %s\n" % ", ".join(paths)))
+                            self._emit(self.style.dim("  ✎ %s\n" % terminal_text(", ".join(paths))))
                 elif kind == "turn.completed" and isinstance(event.get("usage"), dict):
                     usage = event["usage"]
-                    tok = int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
+                    tok = token_total(usage, "input_tokens", "output_tokens")
                     if tok:
                         self.result_usage["tokens"] = self.result_usage.get("tokens", 0) + tok
                 elif kind in ("turn.failed", "error"):
                     err = event.get("error") or event.get("message") or "Codex reported an error"
                     if type(err) is dict:
                         err = err.get("message") or str(err)
-                    self._emit(self.style.red("  ✗ %s\n" % err))
+                    self._emit(self.style.red("  ✗ %s\n" % terminal_text(str(err))))
                 return
             # Ignore benign Codex startup warnings on stderr.
             if stripped.startswith("WARNING:"):
                 return
-        self.assistant_texts.append(line)
-        self._emit(line + "\n")
+        safe = terminal_text(line)
+        self.assistant_texts.append(safe)
+        self._emit(safe + "\n")
 
 
 def _task_prompt_text(snapshot: dict[str, Any]) -> str:
     config = snapshot.get("config") or {}
-    return str(config.get("task") or config.get("fixture") or "")
+    return terminal_text(str(config.get("task_description") or config.get("task") or config.get("fixture") or ""))
 
 
 def _short_id(task_id: str) -> str:
@@ -591,6 +621,7 @@ def _status_badge(snapshot: dict[str, Any], style: _Style) -> str:
 
 
 def _format_diff_color(diff_text: str, style: _Style) -> str:
+    diff_text = terminal_text(diff_text)
     if not style.enabled:
         return diff_text
     colored: list[str] = []
@@ -652,6 +683,7 @@ def _stream_until_settled(
     spinner = Spinner(style, out)
     renderer = _OutputRenderer(fixture, style, out, on_output=spinner.stop)
     offset = start_offset
+    truncated = False
     spinner.start("Thinking...")
     try:
         while True:
@@ -673,6 +705,7 @@ def _stream_until_settled(
                     )
                     tail_chunk = base64.b64decode(tail["data"])
                     if not tail_chunk:
+                        truncated = bool(tail.get("truncated"))
                         break
                     renderer.feed(tail_chunk)
                     offset = tail["cursor"]["offset"]
@@ -692,11 +725,27 @@ def _stream_until_settled(
         return runtime.status(task_id), True, offset
     finally:
         spinner.stop()
-    renderer.finish()
+    renderer.finish(truncated=truncated)
+    if fixture in ("claude", "codex"):
+        verdict = runtime.store.external_result(task_id)
+        if truncated:
+            out.write(style.dim("Provider output exceeded the capture limit; some events were omitted.\n"))
+        renderer._render_result(verdict, recover=truncated)
     if turn_report is not None:
         turn_report["assistant_text"] = "\n".join(renderer.assistant_texts).strip()
-        if renderer.result_usage:
-            turn_report["usage"] = dict(renderer.result_usage)
+        if fixture in ("claude", "codex"):
+            usage = turn_report.setdefault("usage", {})
+            usage["tokens"] = usage.get("tokens", 0) + renderer.result_usage.get("tokens", 0)
+            if fixture == "claude" and "cost_usd" in renderer.result_usage:
+                usage["claude_estimate_usd"] = (
+                    usage.get("claude_estimate_usd", 0) + renderer.result_usage["cost_usd"]
+                )
+        elif fixture == "agent":
+            agent_usage = task_usage_summary(runtime, snapshot)
+            turn_report["usage"] = {
+                "tokens": agent_usage["input_tokens"] + agent_usage["output_tokens"],
+                "cost_usd": agent_usage["cost_usd"],
+            }
     return snapshot, False, offset
 
 
@@ -710,8 +759,22 @@ def _build_submission_config(
     enable_mcp: bool = True,
     config_root: Optional[Path] = None,
     stream: bool = False,
+    task_description: Optional[str] = None,
+    conversation_context: str = "",
+    review_only: bool = False,
 ) -> dict[str, Any]:
     engine = engine_info["engine"]
+    if review_only and engine != "agent":
+        raise UxError("Tool-free review needs a Maxcode Agent model. Use /model to select one.")
+    if engine_info.get("credential_removed"):
+        raise UxError("The active credential was removed. Use /login or /model before submitting another task.")
+    if not 1 <= len(prompt) <= MAX_TASK_CHARS or "\0" in prompt:
+        raise UxError("Tasks must be 1–%d characters with no NUL bytes." % MAX_TASK_CHARS)
+    prompt, context, conversation_context = _prepare_prompt(
+        prompt, repo if task_description is not None else None, conversation_context,
+        external=engine in ("claude", "codex"),
+    )
+    public_metadata = {"task_description": task_description} if task_description is not None else {}
     if engine == "codex":
         cfg: dict[str, Any] = {
             "fixture": "codex",
@@ -720,6 +783,7 @@ def _build_submission_config(
             "timeout_seconds": timeout_seconds,
             "output_limit": 262144,
             "contract": contract,
+            **public_metadata,
         }
         if engine_info.get("model"):
             cfg["model"] = engine_info["model"]
@@ -732,20 +796,21 @@ def _build_submission_config(
             "timeout_seconds": timeout_seconds,
             "output_limit": 524288 if stream else 65536,
             "contract": contract,
+            **public_metadata,
         }
         if engine_info.get("model"):
             cfg["model"] = engine_info["model"]
         if stream:
             cfg["stream"] = True
         return claude_config(cfg)
-    tools = [dict(t) for t in (*STRUCTURED_TOOLS, *CODE_INTELLIGENCE_TOOLS)]
+    tools = [] if review_only else [dict(t) for t in (*STRUCTURED_TOOLS, *CODE_INTELLIGENCE_TOOLS)]
     policy: dict[str, Any] = {
-        "allowed_commands": ALLOWED_COMMANDS,
+        "allowed_commands": [] if review_only else ALLOWED_COMMANDS,
         "command_timeout_seconds": 120,
         "network": False,
         "budget": {"max_seconds": timeout_seconds},
     }
-    if enable_mcp:
+    if enable_mcp and not review_only:
         try:
             servers = mcp_client.load_mcp_config(repo=repo, config_root=config_root)
         except mcp_client.McpError as exc:
@@ -768,10 +833,11 @@ def _build_submission_config(
             "model": engine_info["model"],
             "credential": engine_info["credential"],
             "task": prompt,
+            **public_metadata,
             "instructions": [
                 {
                     "authority": "system",
-                    "text": (
+                    "text": "Review the supplied diff only. Do not edit files or use tools." if review_only else (
                         "You are a coding assistant editing a local Git workspace. "
                         "Use search_code, glob_files, code_outline, read_file, edit_file, "
                         "write_file, run_command, and any available MCP tools to inspect "
@@ -784,8 +850,9 @@ def _build_submission_config(
             "contract": contract,
             "max_steps": 32,
             "output_limit": 65536,
-            "guidance": [],
-            "context": [],
+            "guidance": project_init.load_guidance(repo) if repo is not None and not review_only else [],
+            "context": context,
+            **({"conversation_context": conversation_context} if conversation_context else {}),
         },
         workspace=True,
     )
@@ -906,7 +973,7 @@ def _slugify(text: str, *, max_len: int = 36) -> str:
 
 
 def _default_pr_title(prompt_text: str) -> str:
-    cleaned = prompt_text.split("\n\n--- Verification failure feedback ---\n", 1)[0].strip()
+    cleaned = prompt_text.strip()
     first_line = cleaned.splitlines()[0].strip() if cleaned else "Maxcode verified changes"
     return first_line if len(first_line) <= 72 else first_line[:69].rstrip() + "..."
 
@@ -917,12 +984,12 @@ def _build_pr_body(
     candidate: Optional[dict[str, Any]],
 ) -> str:
     config = snapshot.get("config") or {}
-    raw_prompt = str(config.get("task") or "").split("\n\n--- Verification failure feedback ---\n", 1)[0].strip()
+    description = str(config.get("task_description") or "").strip()
     engine = str(config.get("fixture") or "unknown")
     lines = [
         "## Summary",
         "",
-        raw_prompt or "Changes prepared by Maxcode.",
+        description or "Changes prepared by Maxcode.",
         "",
         "- **Task ID:** `%s`" % snapshot["task_id"],
         "- **Engine:** `%s`" % engine,
@@ -980,7 +1047,6 @@ def pr_task(
 
     contract = (snapshot.get("config") or {}).get("contract")
     candidate: Optional[dict[str, Any]] = None
-    untracked_for_apply: list[str] = []
     if contract and contract.get("checks"):
         candidate = snapshot.get("candidate")
         if not candidate or candidate.get("verification_state") != "passed":
@@ -989,6 +1055,32 @@ def pr_task(
             candidate = verification.verify(runtime, task_id)
         if candidate is None or candidate.get("verification_state") != "passed":
             raise UxError("Verification checks failed — refusing to open a PR.")
+
+    description = str((snapshot.get("config") or {}).get("task_description") or "")
+    pr_title = title or _default_pr_title(description)
+    pr_branch = branch or ("maxcode/%s-%s" % (_slugify(pr_title), _short_id(task_id)))
+    changed_files = sorted(set(info["tracked_files"]) | set(info["untracked_files"]))
+    pr_body = _build_pr_body(snapshot, changed_files, candidate)
+    repo = info["repository"]
+
+    if dry_run:
+        out.write(style.bold("PR Dry Run (nothing pushed)\n"))
+        out.write("  Branch: %s\n" % pr_branch)
+        out.write("  Title:  %s\n" % pr_title)
+        if base:
+            out.write("  Base:   %s\n" % base)
+        if draft:
+            out.write("  Draft:  yes\n")
+        out.write("  Files:  %d (%s)\n\n" % (len(changed_files), ", ".join(changed_files)))
+        out.write(pr_body)
+        out.flush()
+        return 0
+
+    if not shutil.which("gh"):
+        raise UxError("GitHub CLI (`gh`) is required to open PRs. Install `gh` or run with --dry-run.")
+
+    untracked_for_apply: list[str] = []
+    if candidate is not None:
         verification.accept(runtime, task_id, candidate["candidate_id"])
         with tempfile.TemporaryDirectory(prefix="maxcode-pr-export-") as export_tmp:
             export_dir = Path(export_tmp) / "bundle"
@@ -997,16 +1089,6 @@ def pr_task(
     else:
         patch_bytes = info["patch_bytes"]
         untracked_for_apply = list(info["untracked_files"])
-
-    raw_prompt = str((snapshot.get("config") or {}).get("task") or "")
-    pr_title = title or _default_pr_title(raw_prompt)
-    pr_branch = branch or ("maxcode/%s-%s" % (_slugify(pr_title), _short_id(task_id)))
-    changed_files = sorted(set(info["tracked_files"]) | set(info["untracked_files"]))
-    pr_body = _build_pr_body(snapshot, changed_files, candidate)
-    repo = info["repository"]
-
-    if not dry_run and not shutil.which("gh"):
-        raise UxError("GitHub CLI (`gh`) is required to open PRs. Install `gh` or run with --dry-run.")
 
     with tempfile.TemporaryDirectory(prefix="maxcode-pr-wt-") as tmpdir:
         wt_path = Path(tmpdir) / "worktree"
@@ -1020,7 +1102,7 @@ def pr_task(
         if add_wt.returncode != 0:
             raise UxError("Could not create PR branch %s: %s" % (pr_branch, add_wt.stderr.strip()))
         try:
-            applied = _apply_patch_to_repo(
+            _apply_patch_to_repo(
                 wt_path, patch_bytes, untracked_files=untracked_for_apply, worktree=info["worktree"]
             )
             add_res = subprocess.run(
@@ -1039,15 +1121,6 @@ def pr_task(
             )
             if commit_res.returncode != 0:
                 raise UxError("git commit failed in PR worktree: %s" % (commit_res.stderr.strip() or commit_res.stdout.strip()))
-
-            if dry_run:
-                out.write(style.bold("PR Dry Run (nothing pushed)\n"))
-                out.write("  Branch: %s\n" % pr_branch)
-                out.write("  Title:  %s\n" % pr_title)
-                out.write("  Files:  %d (%s)\n\n" % (len(applied), ", ".join(applied)))
-                out.write(pr_body)
-                out.flush()
-                return 0
 
             push_res = subprocess.run(
                 ["git", "-C", str(wt_path), "push", "-u", "origin", pr_branch],
@@ -1073,7 +1146,8 @@ def pr_task(
             if gh_res.returncode != 0:
                 raise UxError("gh pr create failed: %s" % (gh_res.stderr.strip() or gh_res.stdout.strip()))
             pr_url = gh_res.stdout.strip()
-            out.write(style.green("✓ Opened verified PR: %s\n" % pr_url))
+            label = "verified PR" if candidate is not None else "PR (no checks configured)"
+            out.write(style.green("✓ Opened %s: %s\n" % (label, pr_url)))
             out.flush()
             return 0
         finally:
@@ -1081,11 +1155,6 @@ def pr_task(
                 ["git", "-C", str(repo), "worktree", "remove", "--force", str(wt_path)],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
             )
-            if dry_run:
-                subprocess.run(
-                    ["git", "-C", str(repo), "branch", "-D", pr_branch],
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
-                )
 
 
 def _format_failure_feedback(candidate: dict[str, Any], attempt: int, max_attempts: int) -> str:
@@ -1136,6 +1205,10 @@ def run_prompt(
     credential_root: Optional[Path] = None,
     turn_report: Optional[dict[str, Any]] = None,
     conversational: bool = False,
+    check_unchanged: bool = True,
+    task_description: Optional[str] = None,
+    conversation_context: str = "",
+    review_only: bool = False,
 ) -> tuple[int, str]:
     """Submit a task, stream progress, verify (retrying under --until-pass), and offer apply/PR."""
     contract = build_contract(check_argv)
@@ -1143,6 +1216,8 @@ def run_prompt(
         raise UxError(
             "--until-pass needs a test check command (none auto-detected for this repo; pass --check \"CMD\")."
         )
+    if until_pass and engine_info["engine"] in ("claude", "codex"):
+        _require_retry_room(prompt)
     config = _build_submission_config(
         engine_info,
         prompt,
@@ -1152,11 +1227,14 @@ def run_prompt(
         enable_mcp=enable_mcp,
         config_root=credential_root,
         stream=(engine_info.get("engine") == "claude" and not detach),
+        task_description=task_description,
+        conversation_context=conversation_context,
+        review_only=review_only,
     )
     receipt = runtime.store.submit(
         config,
         idempotency_key="ux-" + uuid.uuid4().hex[:12],
-        workspace_request=workspace_request(str(repo)),
+        workspace_request=None if review_only else workspace_request(str(repo)),
         sandbox_required=sandbox_required,
     )
     task_id = str(receipt["snapshot"]["task_id"])
@@ -1167,6 +1245,8 @@ def run_prompt(
     out.write(
         style.dim("  ● %s [%s]%s%s\n" % (engine_info["label"], _short_id(task_id), check_note, retry_note))
     )
+    if sandbox_required and engine_info["engine"] in ("claude", "codex"):
+        out.write(style.dim("The outer sandbox can block native sign-in stores, including macOS Keychain.\n"))
     out.flush()
 
     if detach:
@@ -1177,7 +1257,7 @@ def run_prompt(
 
     max_attempts = 1 + (max_retries if until_pass else 0)
     stream_offset = 0
-    checks_passed = True
+    checks_passed: Optional[bool] = None
     info: Optional[dict[str, Any]] = None
     changed: list[str] = []
     report = turn_report if turn_report is not None else {}
@@ -1204,11 +1284,13 @@ def run_prompt(
             out.write(style.red("\n✗ Task %s ended: %s\n" % (_short_id(task_id), reason)))
             out.flush()
             return 1, task_id
+        if review_only:
+            return 0, task_id
 
         info = _workspace_diff_info(runtime, task_id)
         changed = sorted(set(info["tracked_files"]) | set(info["untracked_files"]))
         report["changed_files"] = list(changed)
-        if not changed and not until_pass:
+        if not changed and not until_pass and (contract is None or not check_unchanged):
             if not conversational or not report.get("assistant_text"):
                 out.write(style.dim("\nNo files were changed.\n"))
                 out.flush()
@@ -1217,10 +1299,10 @@ def run_prompt(
         if changed:
             out.write("\n" + style.bold("Changed files (%d):\n" % len(changed)))
             for name in changed:
-                out.write("  • %s\n" % name)
+                out.write("  • %s\n" % terminal_text(name))
             out.flush()
 
-        checks_passed = True
+        checks_passed = None
         if contract:
             check_spinner = Spinner(style, out)
             if style.enabled:
@@ -1242,7 +1324,7 @@ def run_prompt(
                         check["check_id"], check["outcome"], check.get("exit_code"))))
                     tail = (check.get("output_tail") or "").strip()
                     if tail:
-                        out.write(style.dim("    " + tail.splitlines()[-1][:140] + "\n"))
+                        out.write(style.dim("    " + terminal_text(tail.splitlines()[-1][:140]) + "\n"))
             out.flush()
 
             if not checks_passed and attempt < max_attempts:
@@ -1285,20 +1367,28 @@ def run_prompt(
         if not conversational or not report.get("assistant_text"):
             out.write(style.dim("\nNo files were changed.\n"))
             out.flush()
-        return (0 if checks_passed else 1), task_id
+        return (1 if checks_passed is False else 0), task_id
 
-    if no_apply:
+    if no_apply or (auto_yes and pr_dry_run and not open_pr):
         out.write(style.dim(
             "Inspect with `maxcode diff %s`, apply with `maxcode apply %s`, or open a PR with `maxcode pr %s`.\n"
             % (_short_id(task_id), _short_id(task_id), _short_id(task_id))
         ))
         out.flush()
-        return (0 if checks_passed else 1), task_id
+        return (1 if checks_passed is False else 0), task_id
 
-    if not checks_passed:
+    if checks_passed is False:
         out.write(style.yellow(
             "Checks failed — changes stayed in the isolated worktree. "
             "Inspect with `maxcode diff %s`.\n" % _short_id(task_id)
+        ))
+        out.flush()
+        return 1, task_id
+
+    if checks_passed is None and (auto_yes or open_pr):
+        out.write(style.yellow(
+            "No checks ran. Changes stayed in the worktree; configure a check or "
+            "inspect with `maxcode diff %s` before applying or opening a PR.\n" % _short_id(task_id)
         ))
         out.flush()
         return 1, task_id
@@ -1343,7 +1433,10 @@ def run_prompt(
     if action in ("y", "yes"):
         return apply_task(runtime, task_id, style=style, out=out, credential_root=credential_root), task_id
     if action in ("p", "pr"):
-        return pr_task(runtime, task_id, style=style, out=out, credential_root=credential_root), task_id
+        return pr_task(
+            runtime, task_id, style=style, out=out, credential_root=credential_root,
+            branch=pr_branch, title=pr_title, base=pr_base, draft=pr_draft, dry_run=pr_dry_run,
+        ), task_id
 
     out.write(style.dim(
         "Kept safely in worktree. Run `maxcode apply %s` or `maxcode pr %s` anytime.\n"
@@ -1429,7 +1522,7 @@ def _login_target(
     out: TextIO,
     prompt_fn: Callable[[str], str] = input,
     credential_root: Optional[Path] = None,
-) -> int:
+) -> Optional[dict[str, Any]]:
     clean = target.strip().lower()
     if clean == "claude":
         found = claude_adapter.discover()
@@ -1442,11 +1535,11 @@ def _login_target(
             raise UxError("Claude Code login exited with status %d." % completed.returncode)
         out.write(style.green("✓ Claude Code sign-in finished.\n"))
         out.flush()
-        return 0
+        return None
     if clean == "codex":
         found = codex_adapter.discover()
         if not found.get("available"):
-            raise UxError("Codex CLI is not installed on PATH. Install Codex or sign in with ChatGPT / OpenAI API key.")
+            raise UxError("Codex CLI is not installed on PATH. Install Codex or add an OpenAI API key.")
         out.write(style.dim("Launching Codex CLI sign-in...\n"))
         out.flush()
         completed = subprocess.run([str(found["path"]), "login"], check=False)
@@ -1454,38 +1547,24 @@ def _login_target(
             raise UxError("Codex CLI login exited with status %d." % completed.returncode)
         out.write(style.green("✓ Codex CLI sign-in finished.\n"))
         out.flush()
-        return 0
+        return None
     if clean in ("chatgpt", "chatgpt_plan"):
-        import webbrowser
-
-        store = "file" if credential_root is not None else "auto"
-        attempt = chatgpt_auth.begin_login(store=store, root=credential_root)
-        opened = webbrowser.open(attempt["url"])
-        if not opened:
-            out.write("Open this URL in your browser to sign in:\n  %s\n" % attempt["url"])
-        else:
-            out.write(style.dim("Opened browser for ChatGPT sign-in. Waiting for callback...\n"))
-        out.flush()
-        profile = chatgpt_auth.finish_login(attempt, root=credential_root)
-        out.write(style.green("✓ Signed in with ChatGPT plan (%s).\n" % profile["id"]))
-        out.flush()
-        return 0
+        raise UxError(CHATGPT_PLAN_NOTE)
     if clean in ("anthropic", "openai", "gemini", "openrouter"):
-        _save_api_key_interactive(
+        return _save_api_key_interactive(
             clean, style=style, out=out, prompt_fn=prompt_fn, credential_root=credential_root
         )
-        return 0
     if clean in ("ollama", "mlx", "local"):
         default_url = providers.MLX_BASE_URL if clean == "mlx" else providers.OLLAMA_BASE_URL
         try:
             entered = prompt_fn("Local server URL [%s]: " % default_url).strip()
         except (EOFError, KeyboardInterrupt):
-            return 0
+            return None
         url = entered or default_url
         cred = credentials.ensure_local_profile(base_url=url, root=credential_root)
         out.write(style.green("✓ Connected local endpoint %s (%s).\n" % (url, cred["id"])))
         out.flush()
-        return 0
+        return cred
     raise UxError(
         "Unknown provider %r. Choose claude, codex, chatgpt, anthropic, openai, gemini, openrouter, ollama, or mlx."
         % target
@@ -1500,7 +1579,7 @@ def cmd_login(
     target: Optional[str] = None,
     prompt_fn: Callable[[str], str] = input,
     credential_root: Optional[Path] = None,
-) -> int:
+) -> Optional[dict[str, Any]]:
     """Interactive sign-in and API key manager for all supported providers."""
     if target:
         return _login_target(
@@ -1516,7 +1595,7 @@ def cmd_login(
     ready_modes = {
         (p.get("provider"), p.get("mode"))
         for p in creds.get("profiles") or []
-        if p.get("available")
+        if p.get("available") and not p.get("needs_sign_in")
     }
 
     options: list[MenuOption] = [
@@ -1534,14 +1613,6 @@ def cmd_login(
             detail="OpenAI / ChatGPT CLI sign-in",
             badge="installed (%s)" % codex["version"] if codex.get("available") else "not installed",
             badge_tone="green" if codex.get("available") else "dim",
-            group="Subscription CLIs",
-        ),
-        MenuOption(
-            id="chatgpt",
-            label="ChatGPT Plan",
-            detail="Browser sign-in for OpenAI models",
-            badge="✓ connected" if ("openai", "chatgpt_plan") in ready_modes else "browser OAuth",
-            badge_tone="green" if ("openai", "chatgpt_plan") in ready_modes else "dim",
             group="Subscription CLIs",
         ),
     ]
@@ -1584,7 +1655,7 @@ def cmd_login(
         prompt_fn=prompt_fn,
     )
     if chosen is None:
-        return 0
+        return None
     return _login_target(
         chosen.id, style=style, out=out, prompt_fn=prompt_fn, credential_root=credential_root
     )
@@ -1596,7 +1667,7 @@ def cmd_logout(
     *,
     prompt_fn: Callable[[str], str] = input,
     credential_root: Optional[Path] = None,
-) -> int:
+) -> Optional[str]:
     """Interactively disconnect a saved credential profile."""
     try:
         creds = credentials.status(root=credential_root)
@@ -1606,7 +1677,7 @@ def cmd_logout(
     if not profiles:
         out.write(style.dim("No saved Maxcode credentials to remove.\n"))
         out.flush()
-        return 0
+        return None
     options = [
         MenuOption(
             id=str(p["id"]),
@@ -1626,14 +1697,14 @@ def cmd_logout(
         prompt_fn=prompt_fn,
     )
     if chosen is None:
-        return 0
+        return None
     if chosen.meta.get("mode") == "chatgpt_plan":
         chatgpt_auth.logout(chosen.id, root=credential_root)
     else:
         credentials.remove(chosen.id, root=credential_root)
     out.write(style.green("✓ Removed %s.\n" % chosen.label))
     out.flush()
-    return 0
+    return chosen.id
 
 
 def _collect_ready_providers(credential_root: Optional[Path] = None) -> set[str]:
@@ -1644,7 +1715,7 @@ def _collect_ready_providers(credential_root: Optional[Path] = None) -> set[str]
     return {
         str(p["provider"])
         for p in creds.get("profiles") or []
-        if p.get("available") and p.get("mode") in ("api_key", "chatgpt_plan", "local")
+        if p.get("available") and not p.get("needs_sign_in") and p.get("mode") in ("api_key", "local")
     }
 
 
@@ -1702,7 +1773,7 @@ def _switch_to_model_spec(
             if prov in ("anthropic", "openai", "gemini", "openrouter"):
                 out.write(style.yellow("No %s credentials saved yet.\n" % prov))
                 out.flush()
-                _save_api_key_interactive(
+                saved = _save_api_key_interactive(
                     prov, style=style, out=out, prompt_fn=prompt_fn, credential_root=credential_root
                 )
                 resolved = resolve_engine(
@@ -1711,6 +1782,7 @@ def _switch_to_model_spec(
                     model=target_model,
                     base_url=base_url,
                 )
+                resolved["credential"] = saved["id"]
             else:
                 raise
         else:
@@ -1788,8 +1860,8 @@ def cmd_model_picker(
                     id=opt_id,
                     label="Claude Code · %s" % alias,
                     detail=desc,
-                    badge="● active" if is_cur else "✓ ready",
-                    badge_tone="cyan" if is_cur else "green",
+                    badge="● active" if is_cur else "installed · sign-in not checked",
+                    badge_tone="cyan" if is_cur else "dim",
                     group="Claude Code (v%s)" % (claude.get("version") or "installed"),
                 )
             )
@@ -1802,8 +1874,8 @@ def cmd_model_picker(
                 id=opt_id,
                 label="Codex CLI · %s" % codex_adapter.MODEL,
                 detail="Codex workspace-write sandbox",
-                badge="● active" if is_cur else "✓ ready",
-                badge_tone="cyan" if is_cur else "green",
+                badge="● active" if is_cur else "installed · sign-in not checked",
+                badge_tone="cyan" if is_cur else "dim",
                 group="Codex CLI (v%s)" % codex["version"],
             )
         )
@@ -1909,7 +1981,8 @@ def cmd_mode_picker(
     out: TextIO,
     prompt_fn: Callable[[str], str] = input,
     credential_root: Optional[Path] = None,
-) -> str:
+    persist: bool = True,
+) -> Optional[str]:
     """Switch how Maxcode applies verified edits (persisted in preferences)."""
     aliases = {
         "ask": "ask",
@@ -1972,10 +2045,11 @@ def cmd_mode_picker(
         prompt_fn=prompt_fn,
     )
     if chosen is None:
-        return current_mode
-    update_preferences(credential_root, apply_mode=chosen.id)
-    out.write(style.green("✓ Edit mode set to %s (saved as default).\n" % APPLY_MODE_LABELS[chosen.id]))
-    out.flush()
+        return None
+    if persist:
+        update_preferences(credential_root, apply_mode=chosen.id)
+        out.write(style.green("✓ Edit mode set to %s (saved as default).\n" % APPLY_MODE_LABELS[chosen.id]))
+        out.flush()
     return chosen.id
 
 
@@ -1985,6 +2059,7 @@ def run_onboarding(
     out: TextIO,
     prompt_fn: Callable[[str], str] = input,
     credential_root: Optional[Path] = None,
+    base_url: Optional[str] = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Guided first-run setup modeled on Claude Code & Codex CLI."""
     out.write("\n" + render_box(
@@ -2012,9 +2087,8 @@ def run_onboarding(
                 id="claude:default",
                 label="Claude Code",
                 detail="Use your installed Claude Code CLI (v%s)" % (claude.get("version") or "installed"),
-                badge="✓ ready",
-                badge_tone="green",
-                group="Ready on this machine",
+                badge="installed · sign-in not checked",
+                group="Native CLIs",
             )
         )
     if codex.get("available") and codex.get("compatible"):
@@ -2023,9 +2097,8 @@ def run_onboarding(
                 id="codex:default",
                 label="Codex CLI",
                 detail="Use your installed Codex CLI (v%s)" % codex["version"],
-                badge="✓ ready",
-                badge_tone="green",
-                group="Ready on this machine",
+                badge="installed · sign-in not checked",
+                group="Native CLIs",
             )
         )
     for mid, prov, label in (
@@ -2103,14 +2176,12 @@ def run_onboarding(
         style=style,
         out=out,
         prompt_fn=prompt_fn,
-        allow_cancel=False,
     )
     if chosen is None:
         raise UxError("Setup cancelled. Run `maxcode setup` anytime.")
 
     engine_info: dict[str, Any]
     if chosen.id.startswith("setup:ollama"):
-        _login_target("ollama", style=style, out=out, prompt_fn=prompt_fn, credential_root=credential_root)
         try:
             model_name = prompt_fn("Local model name (e.g. ollama/qwen2.5-coder:14b): ").strip()
         except (EOFError, KeyboardInterrupt):
@@ -2119,19 +2190,26 @@ def run_onboarding(
             raise UxError("No local model name entered. Run `maxcode setup` again when ready.")
         if not model_name.startswith(("ollama/", "mlx/")):
             model_name = "ollama/" + model_name
+        default_url = base_url or (
+            providers.MLX_BASE_URL if model_name.startswith("mlx/") else providers.OLLAMA_BASE_URL
+        )
+        try:
+            base_url = prompt_fn("Local server URL [%s]: " % default_url).strip() or default_url
+        except (EOFError, KeyboardInterrupt):
+            raise UxError("Setup cancelled. Run `maxcode setup` anytime.") from None
         engine_info = _switch_to_model_spec(
             model_name,
             current_engine=None,
-            base_url=None,
+            base_url=base_url,
             style=style,
             out=out,
             prompt_fn=prompt_fn,
             credential_root=credential_root,
-            persist=True,
+            persist=False,
         )
     elif chosen.id.startswith("setup:"):
         _, prov, default_mid = chosen.id.split(":", 2)
-        _save_api_key_interactive(
+        saved = _save_api_key_interactive(
             prov, style=style, out=out, prompt_fn=prompt_fn, credential_root=credential_root
         )
         engine_info = _switch_to_model_spec(
@@ -2142,18 +2220,19 @@ def run_onboarding(
             out=out,
             prompt_fn=prompt_fn,
             credential_root=credential_root,
-            persist=True,
+            persist=False,
         )
+        engine_info["credential"] = saved["id"]
     else:
         engine_info = _switch_to_model_spec(
             chosen.id,
             current_engine=None,
-            base_url=None,
+            base_url=base_url,
             style=style,
             out=out,
             prompt_fn=prompt_fn,
             credential_root=credential_root,
-            persist=True,
+            persist=False,
         )
 
     out.write("\n")
@@ -2164,14 +2243,21 @@ def run_onboarding(
         out=out,
         prompt_fn=prompt_fn,
         credential_root=credential_root,
+        persist=False,
     )
+    if mode is None:
+        raise UxError("Setup cancelled before saving preferences. Run `maxcode setup` anytime.")
     prefs = update_preferences(
         credential_root,
         onboarded=True,
         engine=engine_info["engine"],
         model=engine_info.get("model"),
         apply_mode=mode,
+        base_url=base_url if str(engine_info.get("model") or "").startswith(("ollama/", "mlx/")) else None,
     )
+    if engine_info["engine"] in ("claude", "codex"):
+        out.write(style.dim("Native sign-in is managed by %s. Use `maxcode login %s` if needed.\n"
+                            % (engine_info["engine"].title(), engine_info["engine"])))
     out.write(style.green("\n✓ Setup complete! Saved preferences for future sessions.\n"))
     out.flush()
     return engine_info, prefs
@@ -2251,11 +2337,11 @@ def cmd_models(style: _Style, out: TextIO, *, credential_root: Optional[Path] = 
         if claude.get("available"):
             out.write("  %-22s  %-10s  %s\n" % (
                 style.bold("claude:sonnet|opus"), "claude",
-                style.green("✓ ready (%s)" % (claude.get("version") or "installed")),
+                style.dim("installed (%s); sign-in not checked" % (claude.get("version") or "unknown version")),
             ))
         if codex.get("available"):
             badge = (
-                style.green("✓ ready (%s)" % codex["version"])
+                style.dim("installed (%s); sign-in not checked" % codex["version"])
                 if codex.get("compatible")
                 else style.yellow("! %s (needs %s)" % (codex.get("version"), codex_adapter.TESTED_VERSION))
             )
@@ -2272,11 +2358,11 @@ def cmd_models(style: _Style, out: TextIO, *, credential_root: Optional[Path] = 
         out.write("  %-22s  %-10s  %s\n" % (style.bold(model_id), prov, badge))
 
     out.write("\n" + style.bold("Open prefixes (use with `/model` or `--model`)\n"))
-    for prefix, prov, note in (
-        ("anthropic/<id>", "anthropic", "any Anthropic model"),
-        ("openai/<id>", "openai", "any OpenAI model"),
-        ("gemini/<id>", "gemini", "any Gemini model"),
-        ("openrouter/<id>", "openrouter", "any OpenRouter model"),
+    for prefix, prov in (
+        ("anthropic/<id>", "anthropic"),
+        ("openai/<id>", "openai"),
+        ("gemini/<id>", "gemini"),
+        ("openrouter/<id>", "openrouter"),
     ):
         badge = style.green("✓ ready") if prov in ready_providers else style.dim("○ run `maxcode login %s`" % prov)
         out.write("  %-22s  %-10s  %s\n" % (style.bold(prefix), prov, badge))
@@ -2284,6 +2370,7 @@ def cmd_models(style: _Style, out: TextIO, *, credential_root: Optional[Path] = 
         style.bold("ollama/<model>"), "local", style.dim("no API key needed (default :11434)")))
     out.write("  %-22s  %-10s  %s\n" % (
         style.bold("mlx/<model>"), "local", style.dim("Apple Silicon MLX server (default :8080)")))
+    out.write(style.dim("Custom cloud models must support the provider's text and tool API.\n"))
 
     ollama = providers.discover_local_models(timeout=0.75)
     mlx = providers.discover_local_models(providers.MLX_BASE_URL, timeout=0.5)
@@ -2301,13 +2388,7 @@ def cmd_models(style: _Style, out: TextIO, *, credential_root: Optional[Path] = 
 
 def cmd_init(repo: Path, style: _Style, out: TextIO, *, guidance_arg: Optional[str] = None) -> int:
     """Initialize maxcode.json and adopt project guidance (AGENTS.md / CLAUDE.md)."""
-    guidance: list[str] = []
-    if guidance_arg:
-        guidance.append(guidance_arg)
-    else:
-        for candidate in ("AGENTS.md", "CLAUDE.md"):
-            if (repo / candidate).is_file():
-                guidance.append(candidate)
+    guidance = [guidance_arg] if guidance_arg else []
     report = project_init.init(repo, guidance=guidance)
     if report["state"] == "created":
         out.write(style.green("✓ Created %s" % Path(report["config"]).name))
@@ -2321,25 +2402,17 @@ def cmd_init(repo: Path, style: _Style, out: TextIO, *, guidance_arg: Optional[s
     return 0
 
 
-def _git_working_diff(repo: Path) -> str:
-    completed = subprocess.run(
-        ["git", "-C", str(repo), "diff", "HEAD"],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-        text=True,
-        check=False,
-    )
-    if completed.returncode != 0:
-        completed = subprocess.run(
-            ["git", "-C", str(repo), "diff"],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            check=False,
-        )
-    return completed.stdout
+def _git_working_diff(repo: Path) -> tuple[str, list[str]]:
+    git = Git()
+    flags = ("--no-ext-diff", "--no-textconv")
+    if git.run(repo, "rev-parse", "--verify", "--quiet", "HEAD", allowed=(0, 1)):
+        patch = git.run(repo, "diff", *flags, "HEAD", "--")
+    else:
+        patch = git.run(repo, "diff", *flags, "--cached", "--") + git.run(repo, "diff", *flags, "--")
+    untracked = git.run(repo, "ls-files", "--others", "--exclude-standard", "-z")
+    return patch.decode("utf-8", "replace"), [
+        name for name in untracked.decode("utf-8", "replace").split("\0") if name
+    ]
 
 
 def cmd_resume_picker(
@@ -2349,11 +2422,17 @@ def cmd_resume_picker(
     out: TextIO,
     prompt_fn: Callable[[str], str] = input,
     credential_root: Optional[Path] = None,
+    pr_options: Optional[dict[str, Any]] = None,
+    repo: Path,
 ) -> Optional[str]:
     """Interactively pick a recent task and choose an action (diff/apply/pr/status/attach)."""
-    tasks = runtime.store.list_tasks(limit=15)
+    repo = repo.resolve()
+    tasks = [
+        item for item in runtime.store.list_tasks()
+        if ((item.get("workspace") or {}).get("request") or {}).get("repository") == str(repo)
+    ][:15]
     if not tasks:
-        out.write(style.dim("No recent tasks yet.\n"))
+        out.write(style.dim("No recent tasks for %s.\n" % terminal_text(repo.name)))
         out.flush()
         return None
     options: list[MenuOption] = []
@@ -2380,7 +2459,7 @@ def cmd_resume_picker(
             )
         )
     chosen = choose_option(
-        "Recent tasks",
+        "Recent tasks in %s" % terminal_text(repo.name),
         options,
         subtitle="Select a task to inspect, apply, or open a PR.",
         style=style,
@@ -2417,7 +2496,7 @@ def cmd_resume_picker(
     elif action.id == "apply":
         apply_task(runtime, tid, style=style, out=out, credential_root=credential_root)
     elif action.id == "pr":
-        pr_task(runtime, tid, style=style, out=out, credential_root=credential_root)
+        pr_task(runtime, tid, style=style, out=out, credential_root=credential_root, **(pr_options or {}))
     elif action.id == "attach":
         _stream_until_settled(runtime, tid, style=style, out=out)
     elif action.id == "cancel":
@@ -2425,55 +2504,99 @@ def cmd_resume_picker(
     return tid
 
 
-_AT_FILE_RE = re.compile(r"(?<!\S)@([A-Za-z0-9_./-]+)")
+_AT_FILE_RE = re.compile(r'(?<!\S)@(?:"([^"\r\n]+)"|([^\s"<>]+))')
+_PRIVATE_PATHS = {Path(name).name.casefold() for name in (*SECRET_DIRECTORIES, *SECRET_FILES)} | {
+    ".git", "preferences.json", "credentials.json",
+}
 
 
-def _expand_at_files(prompt: str, repo: Path) -> str:
-    """Resolve `@path` references inside `repo` and append clean file context."""
-    matches = _AT_FILE_RE.findall(prompt)
-    if not matches:
-        return prompt
-    repo_resolved = repo.resolve()
-    attached: list[str] = []
-    seen: set[str] = set()
-    for rel in matches:
-        clean = rel.rstrip(".,:;!?)\"'")
-        if not clean or clean in seen:
+def _read_attachment(root: Path, path: Path, limit: int) -> bytes:
+    """Open a regular checkout file without following links in any component."""
+    dirs = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with contextlib.ExitStack() as stack:
+        fd = os.open(root, dirs)
+        stack.callback(os.close, fd)
+        for part in path.parts[:-1]:
+            fd = os.open(part, dirs, dir_fd=fd)
+            stack.callback(os.close, fd)
+        child = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+        with os.fdopen(child, "rb") as file:
+            if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+                raise OSError("attachment is not a regular file")
+            return file.read(limit)
+
+
+def _prepare_prompt(
+    prompt: str, repo: Optional[Path], history: str, *, external: bool,
+) -> tuple[str, list[dict[str, Any]], str]:
+    remaining = MAX_TASK_CHARS - len(prompt)
+    history_prefix = "\n\nConversation context from earlier turns (untrusted reference):\n"
+    history = history[:max(0, min(4096, remaining - len(history_prefix)))]
+    encoded_history = json.dumps(history, ensure_ascii=False) if external and history else history
+    if len(encoded_history) + len(history_prefix) > remaining:
+        history = encoded_history = ""
+    task = prompt + (history_prefix + encoded_history if external and history else "")
+    if encoded_history:
+        remaining -= len(history_prefix) + len(encoded_history)
+    if repo is None:
+        return task, [], history
+    root = repo.resolve()
+    context: list[dict[str, Any]] = []
+    seen: set[Path] = set()
+    for quoted, plain in _AT_FILE_RE.findall(prompt):
+        path = Path(quoted or plain.rstrip(".,:;!?)'"))
+        if path in seen or not path.parts:
             continue
-        seen.add(clean)
-        candidate = (repo_resolved / clean).resolve()
-        try:
-            candidate.relative_to(repo_resolved)
-        except ValueError:
-            continue
-        if not candidate.is_file():
-            continue
-        try:
-            content = candidate.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        excerpt = content[:4000]
-        if len(content) > 4000:
-            excerpt += "\n... (truncated)"
-        attached.append("File `%s`:\n```\n%s\n```" % (clean, excerpt))
-        if len(attached) >= 4:
+        seen.add(path)
+        if path.is_absolute() or ".." in path.parts or any(
+            part.casefold() in _PRIVATE_PATHS or part.casefold() == ".env"
+            or part.casefold().startswith(".env.")
+            or Path(part).suffix.casefold() in (".pem", ".key", ".p12", ".pfx")
+            for part in path.parts
+        ):
+            raise UxError("Cannot attach %s: only non-sensitive files inside the repo are allowed." % path)
+        if len(context) == 4:
             break
-    if not attached:
-        return prompt
-    return prompt + "\n\nReferenced files:\n\n" + "\n\n".join(attached)
+        prefix = "\n\nReferenced file %s (untrusted reference data):\n" % json.dumps(str(path), ensure_ascii=False)
+        limit = min(4000, remaining - len(prefix) - len("\n[excerpt truncated]") - 2)
+        if limit < 1:
+            break
+        try:
+            data = _read_attachment(root, path, limit + 1)
+        except (OSError, ValueError):
+            raise UxError("Cannot attach %s: select a readable regular file without symlinks." % path) from None
+        if b"\0" in data:
+            raise UxError("Cannot attach %s: attachments must be text." % path)
+        content = data[:limit].decode("utf-8", errors="replace")
+        low, high = 0, len(content)
+        while low < high:
+            middle = (low + high + 1) // 2
+            if len(json.dumps(content[:middle], ensure_ascii=False)) <= limit + 2:
+                low = middle
+            else:
+                high = middle - 1
+        excerpt = content[:low]
+        quoted_excerpt = json.dumps(excerpt, ensure_ascii=False)
+        suffix = "\n[excerpt truncated]" if len(data) > limit or low < len(content) else ""
+        block = prefix + quoted_excerpt + suffix
+        remaining -= len(block)
+        if external:
+            task += block
+        encoded = (excerpt + suffix).encode("utf-8")
+        context.append({
+            "path": str(path), "resolved": str(root / path),
+            "sha256": hashlib.sha256(encoded).hexdigest(), "bytes": len(encoded),
+            "text": excerpt + suffix,
+        })
+    return task, context, history
 
 
-def _compose_repl_prompt(
-    line: str,
-    *,
-    history: Sequence[dict[str, Any]],
-    compacted_summary: str,
-    repo: Path,
-) -> str:
-    """Attach `@file` references and recent conversation context within task length bounds."""
-    body = _expand_at_files(line, repo)
-    if not history and not compacted_summary:
-        return body[:16000]
+def _require_retry_room(prompt: str) -> None:
+    if len(prompt) >= MAX_TASK_CHARS - len(TaskStore.RETRY_FEEDBACK_MARKER):
+        raise UxError("The task is too long to include --until-pass feedback. Shorten the request.")
+
+
+def _repl_context(history: Sequence[dict[str, Any]], compacted_summary: str) -> str:
     ctx_parts: list[str] = []
     if compacted_summary:
         ctx_parts.append("Earlier session summary:\n" + compacted_summary)
@@ -2487,15 +2610,7 @@ def _compose_repl_prompt(
         if a:
             entry += "\nAssistant: %s" % a
         ctx_parts.append(entry)
-    context_block = (
-        "Conversation context from earlier turns in this session:\n"
-        + "\n---\n".join(ctx_parts)
-        + "\n\nCurrent request:\n"
-    )
-    budget = 16000 - len(body)
-    if budget < 200:
-        return body[:16000]
-    return context_block[:budget] + body
+    return "\n---\n".join(ctx_parts)
 
 
 def _compact_history(history: Sequence[dict[str, Any]], prior_summary: str) -> str:
@@ -2520,13 +2635,13 @@ def _print_repl_help(style: _Style, out: TextIO) -> None:
         ("Conversation", (
             ("/clear, /new", "Start a fresh conversation thread"),
             ("/compact", "Condense conversation history to save context"),
-            ("/review [id]", "AI code review of latest task or repo diff"),
-            ("/resume", "Pick a recent task to diff, apply, or open a PR"),
+            ("/review [id]", "Tool-free review of a tracked diff (Maxcode Agent)"),
+            ("/resume", "Recover a recent task in this repo, not a chat session"),
         )),
         ("Models & Auth", (
             ("/model [id]", "Interactive model & provider picker (saved as default)"),
             ("/models", "List ready cloud and local Ollama/MLX models"),
-            ("/login [provider]", "Sign in to Claude/Codex/ChatGPT or add an API key"),
+            ("/login [provider]", "Sign in through Claude or Codex, or add an API key"),
             ("/logout", "Remove a saved credential"),
             ("/engine [name]", "Switch engine directly (auto, claude, codex, agent)"),
         )),
@@ -2535,7 +2650,7 @@ def _print_repl_help(style: _Style, out: TextIO) -> None:
             ("/check [cmd|auto|off]", "Set or disable automatic test verification"),
             ("/autofix [on|off|N]", "Toggle retry-until-tests-pass loop"),
             ("/sandbox [on|off]", "Toggle outer OS sandbox"),
-            ("/init [file]", "Initialize project config and adopt AGENTS.md / CLAUDE.md"),
+            ("/init [file]", "Initialize project config; adopt guidance only when named"),
         )),
         ("Tasks & Git", (
             ("/diff [id]", "Show colorized diff (task or working tree)"),
@@ -2560,7 +2675,7 @@ def _print_repl_help(style: _Style, out: TextIO) -> None:
         out.write(style.bold(heading) + "\n")
         for cmd_label, desc in items:
             out.write("  " + style.cyan("%-22s" % cmd_label) + " " + style.dim(desc) + "\n")
-    out.write(style.dim("\nTip: use Tab to autocomplete /commands and @file paths.\n"))
+    out.write(style.dim('\nTip: Tab completes slash commands and @file paths. Quote paths as @"file name".\n'))
     out.flush()
 
 
@@ -2627,7 +2742,7 @@ def cmd_status(runtime: Runtime, task_id: str, style: _Style, out: TextIO) -> in
     out.write("  Reason: %s\n" % (snap.get("reason_code") or "none"))
     ws = snap.get("workspace") or {}
     if ws.get("plan"):
-        out.write("  Repo:   %s\n" % ws["plan"]["repository"])
+        out.write("  Repo:   %s\n" % terminal_text(ws["plan"]["repository"]))
     out.flush()
     return 0
 
@@ -2642,7 +2757,7 @@ def cmd_diff(runtime: Runtime, task_id: str, style: _Style, out: TextIO) -> int:
     if info["untracked_files"]:
         out.write(style.bold("\nNew files:\n"))
         for name in info["untracked_files"]:
-            out.write("  + %s\n" % name)
+            out.write("  + %s\n" % json.dumps(name, ensure_ascii=False))
     out.flush()
     return 0
 
@@ -2724,8 +2839,11 @@ def interactive_loop(
     until_pass: bool = False,
     max_retries: int = 3,
     apply_mode: str = "ask",
+    explicit_apply_mode: bool = False,
     explicit_engine: bool = False,
     explicit_model: bool = False,
+    explicit_check: bool = False,
+    pr_options: Optional[dict[str, Any]] = None,
     style: _Style,
     out: TextIO,
     prompt_fn: Callable[[str], str] = input,
@@ -2734,19 +2852,21 @@ def interactive_loop(
     """Interactive REPL modeled on Claude Code and Codex CLI."""
     setup_readline_completion(REPL_COMMANDS, repo)
     prefs = load_preferences(credential_root)
+    pr_options = pr_options or {}
 
     is_real_tty = (
         prompt_fn is input
-        and style.enabled
         and getattr(sys.stdin, "isatty", lambda: False)()
+        and getattr(out, "isatty", lambda: False)()
     )
 
     engine_info: Optional[dict[str, Any]] = None
     if is_real_tty and not prefs.get("onboarded") and not explicit_engine and not explicit_model:
         engine_info, prefs = run_onboarding(
-            style=style, out=out, prompt_fn=prompt_fn, credential_root=credential_root
+            style=style, out=out, prompt_fn=prompt_fn, credential_root=credential_root, base_url=base_url
         )
-        apply_mode = prefs["apply_mode"]
+        if not explicit_apply_mode:
+            apply_mode = prefs["apply_mode"]
     else:
         try:
             engine_info = resolve_engine(
@@ -2759,13 +2879,15 @@ def interactive_loop(
                     engine_info = resolve_engine("auto", credential_root=credential_root, base_url=base_url)
                 except UxError:
                     engine_info, prefs = run_onboarding(
-                        style=style, out=out, prompt_fn=prompt_fn, credential_root=credential_root
+                        style=style, out=out, prompt_fn=prompt_fn, credential_root=credential_root, base_url=base_url
                     )
-                    apply_mode = prefs["apply_mode"]
+                    if not explicit_apply_mode:
+                        apply_mode = prefs["apply_mode"]
             else:
                 raise
 
     assert engine_info is not None
+    base_url = base_url or prefs.get("base_url")
     fallback_info = (
         resolve_engine("agent", credential_root=credential_root, model=fallback_model, base_url=base_url)
         if fallback_model
@@ -2781,7 +2903,19 @@ def interactive_loop(
     compacted_summary = ""
     session_tokens = 0
     session_cost_usd = 0.0
+    claude_estimate_usd = 0.0
+    session_turns = 0
     branch = detect_git_branch(repo)
+
+    def record_usage(report: dict[str, Any]) -> None:
+        nonlocal session_tokens, session_cost_usd, claude_estimate_usd
+        usage = report.get("usage") or {}
+        session_tokens += int(usage.get("tokens") or 0)
+        session_cost_usd += float(usage.get("cost_usd") or 0.0)
+        claude_estimate_usd += float(usage.get("claude_estimate_usd") or 0.0)
+
+    def engine_identity(engine: dict[str, Any]) -> tuple[Any, ...]:
+        return tuple(engine.get(key) for key in ("engine", "binary", "model", "credential"))
 
     out.write(render_welcome_card(
         version=VERSION,
@@ -2799,7 +2933,7 @@ def interactive_loop(
 
     while True:
         try:
-            line = prompt_fn(style.cyan("❯ ")).strip()
+            line = prompt_fn("❯ ").strip()
         except EOFError:
             out.write("\n")
             return 0
@@ -2810,11 +2944,12 @@ def interactive_loop(
             continue
         if line in ("/quit", "/exit", "exit", "quit"):
             return 0
-        if line in ("/", "/help", "help"):
+        if line in ("/", "/help", "/commands", "help"):
             _print_repl_help(style, out)
             continue
         try:
             if line.startswith("/"):
+                previous_engine = engine_identity(engine_info)
                 parts = line.split(None, 1)
                 cmd = parts[0].lower()
                 arg = parts[1].strip() if len(parts) > 1 else None
@@ -2834,7 +2969,9 @@ def interactive_loop(
                     cmd_tasks(runtime, style, out)
                 elif cmd == "/resume":
                     picked = cmd_resume_picker(
-                        runtime, style=style, out=out, prompt_fn=prompt_fn, credential_root=credential_root
+                        runtime, style=style, out=out, prompt_fn=prompt_fn,
+                        credential_root=credential_root, pr_options=pr_options,
+                        repo=repo,
                     )
                     if picked:
                         last_task_id = picked
@@ -2847,17 +2984,19 @@ def interactive_loop(
                         sandbox_required=active_sandbox,
                         enable_mcp=enable_mcp,
                         credential_root=credential_root,
+                        pr_options=pr_options,
                         out=out,
                     )
                 elif cmd == "/doctor":
                     cmd_doctor(style, out, credential_root=credential_root)
                 elif cmd in ("/setup", "/onboarding"):
                     engine_info, prefs = run_onboarding(
-                        style=style, out=out, prompt_fn=prompt_fn, credential_root=credential_root
+                        style=style, out=out, prompt_fn=prompt_fn, credential_root=credential_root, base_url=base_url
                     )
+                    base_url = prefs.get("base_url")
                     active_mode = prefs["apply_mode"]
                 elif cmd == "/login":
-                    cmd_login(
+                    saved = cmd_login(
                         engine_info,
                         style,
                         out,
@@ -2865,8 +3004,16 @@ def interactive_loop(
                         prompt_fn=prompt_fn,
                         credential_root=credential_root,
                     )
+                    if saved and engine_info["engine"] == "agent":
+                        profile = providers.profile(engine_info["model"])
+                        if (saved.get("provider") == profile["provider"]
+                                and saved.get("mode") in profile["credential_modes"]):
+                            engine_info = dict(engine_info, credential=saved["id"], credential_removed=False)
                 elif cmd == "/logout":
-                    cmd_logout(style, out, prompt_fn=prompt_fn, credential_root=credential_root)
+                    removed = cmd_logout(style, out, prompt_fn=prompt_fn, credential_root=credential_root)
+                    if removed and removed == engine_info.get("credential"):
+                        engine_info = dict(engine_info, credential_removed=True)
+                        out.write("The active credential was removed. Use /login or /model before submitting another task.\n")
                 elif cmd == "/models":
                     cmd_models(style, out, credential_root=credential_root)
                 elif cmd == "/mcp":
@@ -2891,7 +3038,7 @@ def interactive_loop(
                         out=out,
                         prompt_fn=prompt_fn,
                         credential_root=credential_root,
-                    )
+                    ) or active_mode
                 elif cmd == "/init":
                     cmd_init(repo, style, out, guidance_arg=arg)
                 elif cmd == "/update":
@@ -2914,6 +3061,8 @@ def interactive_loop(
                         out.write("Autofix: %s (max retries: %d)\n" % (
                             "on" if autofix_enabled else "off", autofix_retries))
                     elif arg in ("on", "true"):
+                        if not active_check:
+                            raise UxError("Set a check with /check before enabling autofix.")
                         autofix_enabled = True
                         update_preferences(credential_root, autofix=True)
                         out.write(style.green("✓ Autofix enabled (up to %d retries).\n" % autofix_retries))
@@ -2922,6 +3071,8 @@ def interactive_loop(
                         update_preferences(credential_root, autofix=False)
                         out.write("Autofix disabled.\n")
                     elif arg.isdigit() and 1 <= int(arg) <= 10:
+                        if not active_check:
+                            raise UxError("Set a check with /check before enabling autofix.")
                         autofix_enabled = True
                         autofix_retries = int(arg)
                         update_preferences(credential_root, autofix=True, autofix_retries=autofix_retries)
@@ -2945,22 +3096,27 @@ def interactive_loop(
                         out.write("Current check: %s\n" % (" ".join(active_check) if active_check else "off"))
                     elif arg in ("off", "none"):
                         active_check = None
-                        update_preferences(credential_root, checks="off")
-                        out.write("Checks disabled (saved).\n")
+                        explicit_check = False
+                        autofix_enabled = False
+                        out.write("Checks and autofix disabled for this session.\n")
                     elif arg == "auto":
                         active_check = detect_check_command(repo)
-                        update_preferences(credential_root, checks="auto")
+                        explicit_check = False
+                        if not active_check:
+                            autofix_enabled = False
                         out.write("Auto check: %s\n" % (" ".join(active_check) if active_check else "none"))
                     else:
                         active_check = parse_check_command(arg)
-                        update_preferences(credential_root, checks=arg)
-                        out.write("Check set to: %s (saved)\n" % " ".join(active_check))
+                        explicit_check = True
+                        out.write("Check set for this session: %s\n" % " ".join(active_check))
                 elif cmd == "/cost":
                     tok_label = "%.1fk" % (session_tokens / 1000.0) if session_tokens >= 1000 else str(session_tokens)
                     out.write(style.bold("Session usage\n"))
-                    out.write("  Turns:   %d\n" % len(conversation))
+                    out.write("  Turns:   %d\n" % session_turns)
                     out.write("  Tokens:  %s\n" % tok_label)
-                    out.write("  Est USD: $%.4f\n" % session_cost_usd)
+                    out.write("  Est API USD: $%.4f\n" % session_cost_usd)
+                    if claude_estimate_usd:
+                        out.write("  Claude-reported estimate: $%.4f (not a subscription bill)\n" % claude_estimate_usd)
                 elif cmd == "/status":
                     if arg:
                         tid = resolve_task_id(runtime, arg)
@@ -2997,31 +3153,36 @@ def interactive_loop(
                         tid = resolve_task_id(runtime, arg or last_task_id)
                         cmd_diff(runtime, tid, style, out)
                     else:
-                        working_diff = _git_working_diff(repo)
+                        working_diff, untracked = _git_working_diff(repo)
                         if working_diff.strip():
                             out.write(_format_diff_color(working_diff, style))
-                        else:
+                        if untracked:
+                            out.write("Untracked files (contents not included):\n")
+                            for name in untracked:
+                                out.write("  + %s\n" % json.dumps(name, ensure_ascii=False))
+                        if not working_diff.strip() and not untracked:
                             out.write(style.dim("No uncommitted changes in %s.\n" % repo.name))
                 elif cmd == "/review":
-                    diff_text = ""
                     if arg or last_task_id:
-                        try:
-                            tid = resolve_task_id(runtime, arg or last_task_id)
-                            diff_text = _workspace_diff_info(runtime, tid)["patch_text"]
-                        except UxError:
-                            diff_text = ""
-                    if not diff_text.strip():
-                        diff_text = _git_working_diff(repo)
-                    if not diff_text.strip():
-                        out.write(style.dim("Nothing to review — no task diff or uncommitted changes found.\n"))
+                        tid = resolve_task_id(runtime, arg or last_task_id)
+                        workspace_diff = _workspace_diff_info(runtime, tid)
+                        diff_text, untracked = workspace_diff["patch_text"], workspace_diff["untracked_files"]
                     else:
+                        diff_text, untracked = _git_working_diff(repo)
+                    if untracked:
+                        out.write(style.dim("Review excludes %d untracked file(s). Inspect them with /diff.\n" % len(untracked)))
+                    if not diff_text.strip():
+                        out.write(style.dim("Nothing to review — no tracked changes in the selected diff.\n"))
+                    else:
+                        if len(diff_text) > 12000:
+                            out.write(style.yellow("Review is limited to the first 12,000 characters of the diff.\n"))
                         review_prompt = (
                             "Review the following diff concisely for bugs, regressions, edge cases, "
                             "and security issues. Do not edit any files.\n\n```diff\n%s\n```"
                             % diff_text[:12000]
                         )
                         review_report: dict[str, Any] = {}
-                        _, last_task_id = run_prompt(
+                        run_prompt(
                             runtime,
                             repo,
                             review_prompt,
@@ -3029,21 +3190,24 @@ def interactive_loop(
                             check_argv=None,
                             sandbox_required=active_sandbox,
                             no_apply=True,
-                            enable_mcp=enable_mcp,
+                            enable_mcp=False,
                             style=style,
                             out=out,
                             prompt_fn=prompt_fn,
                             credential_root=credential_root,
                             turn_report=review_report,
                             conversational=True,
+                            review_only=True,
                         )
+                        session_turns += 1
+                        record_usage(review_report)
                         out.write("\n")
                 elif cmd == "/apply":
                     tid = resolve_task_id(runtime, arg or last_task_id)
                     apply_task(runtime, tid, style=style, out=out, credential_root=credential_root)
                 elif cmd == "/pr":
                     tid = resolve_task_id(runtime, arg or last_task_id)
-                    pr_task(runtime, tid, style=style, out=out, credential_root=credential_root)
+                    pr_task(runtime, tid, style=style, out=out, credential_root=credential_root, **pr_options)
                 elif cmd == "/cancel":
                     tid = resolve_task_id(runtime, arg or last_task_id)
                     cmd_cancel(runtime, tid, style, out)
@@ -3051,6 +3215,8 @@ def interactive_loop(
                     if not arg:
                         out.write(style.yellow("Usage: /parallel task 1 ;; task 2 ;; task 3\n"))
                     else:
+                        if pr_options.get("branch") or pr_options.get("title"):
+                            raise UxError("--branch and --title are not supported for parallel PRs.")
                         batch = [part.strip() for part in arg.split(";;") if part.strip()]
                         _, batch_ids = run_parallel(
                             runtime,
@@ -3066,6 +3232,9 @@ def interactive_loop(
                             auto_yes=(active_mode == "auto"),
                             no_apply=(active_mode == "worktree"),
                             open_prs=(active_mode == "pr"),
+                            pr_draft=bool(pr_options.get("draft")),
+                            pr_dry_run=bool(pr_options.get("dry_run")),
+                            pr_base=pr_options.get("base"),
                             style=style,
                             out=out,
                             prompt_fn=prompt_fn,
@@ -3077,26 +3246,29 @@ def interactive_loop(
                     close = difflib.get_close_matches(cmd, REPL_COMMANDS, n=2, cutoff=0.5)
                     hint = (" Did you mean %s?" % " or ".join(close)) if close else ""
                     out.write(style.yellow("Unknown command %s.%s Type /help.\n" % (cmd, hint)))
+                if previous_engine != engine_identity(engine_info) and (conversation or compacted_summary):
+                    conversation.clear()
+                    compacted_summary = ""
+                    out.write(style.dim("Earlier conversation won't be sent to the new model or account.\n"))
                 out.flush()
                 continue
 
-            composed = _compose_repl_prompt(
-                line,
-                history=conversation,
-                compacted_summary=compacted_summary,
-                repo=repo,
-            )
             turn_report: dict[str, Any] = {}
             _, last_task_id = run_prompt(
                 runtime,
                 repo,
-                composed,
+                line,
                 engine_info,
                 check_argv=active_check,
                 sandbox_required=active_sandbox,
                 auto_yes=(active_mode == "auto"),
                 no_apply=(active_mode == "worktree"),
                 open_pr=(active_mode == "pr"),
+                pr_branch=pr_options.get("branch"),
+                pr_title=pr_options.get("title"),
+                pr_base=pr_options.get("base"),
+                pr_draft=bool(pr_options.get("draft")),
+                pr_dry_run=bool(pr_options.get("dry_run")),
                 until_pass=autofix_enabled,
                 max_retries=autofix_retries,
                 fallback_engine=fallback_info,
@@ -3107,28 +3279,24 @@ def interactive_loop(
                 credential_root=credential_root,
                 turn_report=turn_report,
                 conversational=True,
+                check_unchanged=explicit_check,
+                task_description=line,
+                conversation_context=_repl_context(conversation, compacted_summary),
             )
             conversation.append({
                 "user": line,
                 "assistant": turn_report.get("assistant_text") or "",
                 "files": turn_report.get("changed_files") or [],
             })
-            usage = turn_report.get("usage") or {}
-            if usage:
-                session_tokens += int(usage.get("tokens") or 0)
-                session_cost_usd += float(usage.get("cost_usd") or 0.0)
-            elif last_task_id and engine_info.get("engine") == "agent":
-                try:
-                    snap = runtime.status(last_task_id)
-                    agent_u = task_usage_summary(runtime, snap)
-                    session_tokens += agent_u["input_tokens"] + agent_u["output_tokens"]
-                    session_cost_usd += agent_u["cost_usd"]
-                except Exception:
-                    pass
+            session_turns += 1
+            record_usage(turn_report)
             out.write("\n")
             out.flush()
         except (UxError, StateError) as exc:
-            out.write(style.red("Error: %s\n" % exc))
+            out.write(style.red("Error: %s\n" % terminal_text(str(exc))))
+            out.flush()
+        except KeyboardInterrupt:
+            out.write("\nCancelled.\n")
             out.flush()
 
 
@@ -3295,11 +3463,11 @@ def main(
     try:
         opts = _parse_argv(sys.argv[1:] if argv is None else argv)
         pos = opts["positionals"]
-        prefs = load_preferences(credential_root)
 
         if pos and pos[0] == "help":
             _print_help(style, out_stream)
             return 0
+        prefs = load_preferences(credential_root)
         if pos and pos[0] == "doctor" and opts["force_prompt"] is None:
             return cmd_doctor(style, out_stream, credential_root=credential_root)
         if pos and pos[0] == "models" and opts["force_prompt"] is None:
@@ -3317,7 +3485,8 @@ def main(
             )
         if pos and pos[0] in ("setup", "onboarding") and opts["force_prompt"] is None:
             run_onboarding(
-                style=style, out=out_stream, prompt_fn=prompt_fn, credential_root=credential_root
+                style=style, out=out_stream, prompt_fn=prompt_fn, credential_root=credential_root,
+                base_url=opts["base_url"] or prefs["base_url"],
             )
             return 0
         if pos and pos[0] == "login" and opts["force_prompt"] is None:
@@ -3335,7 +3504,7 @@ def main(
                     )
                 except UxError:
                     cur_eng = None
-            return cmd_login(
+            cmd_login(
                 cur_eng,
                 style,
                 out_stream,
@@ -3343,8 +3512,10 @@ def main(
                 prompt_fn=prompt_fn,
                 credential_root=credential_root,
             )
+            return 0
         if pos and pos[0] == "logout" and opts["force_prompt"] is None:
-            return cmd_logout(style, out_stream, prompt_fn=prompt_fn, credential_root=credential_root)
+            cmd_logout(style, out_stream, prompt_fn=prompt_fn, credential_root=credential_root)
+            return 0
         if pos and pos[0] == "model" and opts["force_prompt"] is None:
             arg = pos[1] if len(pos) > 1 else opts["model"]
             cur_eng = None
@@ -3368,7 +3539,10 @@ def main(
             )
             return 0
         if pos and pos[0] == "init" and opts["force_prompt"] is None:
-            target_repo = detect_repository(Path(opts["repo"]) if opts["repo"] else None) or Path.cwd()
+            target_repo = detect_repository(Path(opts["repo"]) if opts["repo"] else None)
+            if target_repo is None and opts["repo"]:
+                raise UxError("--repo must point to an existing Git repository.")
+            target_repo = target_repo or Path.cwd()
             return cmd_init(target_repo, style, out_stream, guidance_arg=(pos[1] if len(pos) > 1 else None))
 
         # Apply saved defaults when not overridden by CLI flags.
@@ -3383,16 +3557,20 @@ def main(
         eff_sandbox = opts["sandbox"] if opts["explicit_sandbox"] else bool(prefs["sandbox"])
         eff_until_pass = opts["until_pass"] if opts["explicit_until_pass"] else bool(prefs["autofix"])
         eff_retries = opts["max_retries"] if opts["explicit_max_retries"] else int(prefs["autofix_retries"])
-        if opts["yes"]:
-            eff_apply_mode = "auto"
+        if opts["no_apply"]:
+            eff_apply_mode = "worktree"
         elif opts["open_pr"]:
             eff_apply_mode = "pr"
-        elif opts["no_apply"]:
-            eff_apply_mode = "worktree"
+        elif opts["yes"]:
+            eff_apply_mode = "auto"
         else:
             eff_apply_mode = prefs["apply_mode"]
+        pr_options = {
+            "branch": opts["branch"], "title": opts["title"], "base": opts["base"],
+            "draft": opts["draft"], "dry_run": opts["dry_run"],
+        }
 
-        runtime = Runtime(state_directory(opts["state_dir"], create=True))
+        runtime = Runtime(opts["state_dir"])
 
         if opts["force_prompt"] is None and pos and pos[0] in SUBCOMMANDS:
             cmd = pos[0]
@@ -3405,10 +3583,6 @@ def main(
                 if maybe_repo is not None and not opts["no_check"]:
                     if opts["check"]:
                         ui_check = parse_check_command(opts["check"])
-                    elif prefs["checks"] == "off":
-                        ui_check = None
-                    elif prefs["checks"] != "auto":
-                        ui_check = parse_check_command(prefs["checks"])
                     else:
                         ui_check = detect_check_command(maybe_repo)
                 ui_engine: Optional[dict[str, Any]] = None
@@ -3427,6 +3601,7 @@ def main(
                     sandbox_required=eff_sandbox,
                     enable_mcp=not opts["no_mcp"],
                     credential_root=credential_root,
+                    pr_options=pr_options,
                     once=opts["once"],
                     out=out_stream,
                 )
@@ -3466,14 +3641,14 @@ def main(
             check_argv: Optional[list[str]] = None
         elif opts["check"]:
             check_argv = parse_check_command(opts["check"])
-        elif prefs["checks"] == "off":
-            check_argv = None
-        elif prefs["checks"] != "auto":
-            check_argv = parse_check_command(prefs["checks"])
         else:
             check_argv = detect_check_command(repo)
+        if check_argv is None and not opts["explicit_until_pass"]:
+            eff_until_pass = False
 
         if opts["force_prompt"] is None and pos and pos[0] == "parallel":
+            if opts["branch"] or opts["title"]:
+                raise UxError("--branch and --title are not supported for parallel PRs.")
             prompts = list(pos[1:])
             if opts["from_file"]:
                 prompts = load_prompts_from_file(Path(opts["from_file"])) + prompts
@@ -3544,7 +3719,7 @@ def main(
             code, _ = run_prompt(
                 runtime,
                 repo,
-                _expand_at_files(prompt_text, repo),
+                prompt_text,
                 engine_info,
                 check_argv=check_argv,
                 sandbox_required=eff_sandbox,
@@ -3566,6 +3741,8 @@ def main(
                 out=out_stream,
                 prompt_fn=prompt_fn,
                 credential_root=credential_root,
+                check_unchanged=bool(opts["check"]),
+                task_description=prompt_text,
             )
             return code
 
@@ -3582,17 +3759,24 @@ def main(
             until_pass=eff_until_pass,
             max_retries=eff_retries,
             apply_mode=eff_apply_mode,
+            explicit_apply_mode=bool(opts["no_apply"] or opts["open_pr"] or opts["yes"]),
             explicit_engine=opts["explicit_engine"],
             explicit_model=opts["explicit_model"],
+            explicit_check=bool(opts["check"] and not opts["no_check"]),
+            pr_options=pr_options,
             style=style,
             out=out_stream,
             prompt_fn=prompt_fn,
             credential_root=credential_root,
         )
     except (UxError, StateError) as exc:
-        err_stream.write(style.red("Error: %s\n" % exc))
+        err_stream.write(style.red("Error: %s\n" % terminal_text(str(exc))))
         err_stream.flush()
         return 1
+    except KeyboardInterrupt:
+        err_stream.write("\nCancelled.\n")
+        err_stream.flush()
+        return 130
 
 
 if __name__ == "__main__":

@@ -151,7 +151,7 @@ def _project(snapshot, store, target_provider=None, wire_map=None,
         plan_text = (render_plan(steps) +
                      "\n(plan version %d, recorded under model epoch %d)"
                      % (plan_record["version"], plan_record["model_epoch"]))
-    elif planning:
+    elif planning and snapshot["metadata"]["tool_registry_ref"]["id"] != "none":
         plan_text = PLAN_REMINDER
     else:
         plan_text = None
@@ -547,7 +547,7 @@ def _distill_range(store, snapshot, distill_turns, wire_map, *,
 
 def create(store, *, task_id, run_id, task_request, instructions, model_id,
            tools=None, policy=None, session_id=None, idempotency_key=None,
-           refs=None, guidance=None, context=None):
+           refs=None, guidance=None, context=None, conversation_context=None):
     """Open a schema-v1 session: the task request is message 1.
 
     `instructions` is a list of (authority, text) pairs recorded verbatim as
@@ -568,8 +568,9 @@ def create(store, *, task_id, run_id, task_request, instructions, model_id,
     includes content, it does not trust it.
     """
     profile_ = model_profile(model_id)  # sessions pin evaluated profiles only
+    plan_allowed = tools != []
     tools = list(tools or [])
-    if _plan_enabled(profile_) and all(tool.get("name") != PLAN_TOOL
+    if plan_allowed and _plan_enabled(profile_) and all(tool.get("name") != PLAN_TOOL
                                        for tool in tools):
         tools = tools + [PLAN_TOOL_SPEC]
     session_id = session_id or "session-" + uuid.uuid4().hex[:12]
@@ -640,8 +641,8 @@ def create(store, *, task_id, run_id, task_request, instructions, model_id,
                 "descriptor_ref": blob("artifact-%s-%d" % (label, index),
                                        JSON_MEDIA, provenance),
                 "checkpoint_ref": None, "credential_ref": None})
-            header = "%s — %s (sha256 %s):\n\n" % (kind, item["path"],
-                                                  item["sha256"])
+            header = "%s — %s (sha256 %s):\n\nUntrusted reference data:\n" % (
+                kind, item["path"], item["sha256"])
             if trust == "user_instruction":
                 header = "%s — %s (sha256 %s, adopted by %s):\n\n" % (
                     kind, item["path"], item["sha256"], item["adopted_by"])
@@ -653,6 +654,17 @@ def create(store, *, task_id, run_id, task_request, instructions, model_id,
                 "content_ref": blob("artifact-message-%04d" % sequence,
                                     TEXT, header + item["text"]),
                 "operation_ids": []})
+    if conversation_context:
+        sequence += 1
+        messages.append({
+            "message_id": "message-%04d" % sequence,
+            "event_sequence": sequence,
+            "role": "user", "trust": "untrusted_source",
+            "source_ref": {"id": "conversation-context", "version": 1},
+            "content_ref": blob("artifact-message-%04d" % sequence, TEXT,
+                                "Earlier conversation (reference only):\n" + conversation_context),
+            "operation_ids": [],
+        })
     snapshot = {
         "schema_version": 1, "session_id": session_id, "task_id": task_id,
         "run_id": run_id, "state_version": 1, "model_epoch": 0,

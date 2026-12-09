@@ -14,14 +14,18 @@ import os
 import re
 import select
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence, TextIO
+
+from harness_state import StorageError
 
 from .sandbox import config_directory
 
@@ -34,6 +38,40 @@ APPLY_MODE_LABELS = {
     "worktree": "worktree only",
 }
 _ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def terminal_text(text: str) -> str:
+    """Keep provider and repo text from issuing terminal control sequences."""
+    return "".join(ch if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cs") else repr(ch)[1:-1]
+                   for ch in text)
+
+
+def _cell_width(ch: str) -> int:
+    if unicodedata.combining(ch) or unicodedata.category(ch) in ("Cf", "Mn", "Me"):
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def _clip_menu_line(text: str, cells: int) -> str:
+    width = sum(_cell_width(ch) for ch in _ANSI_RE.sub("", text))
+    if width <= cells:
+        return text
+    if cells <= 1:
+        return "…" if cells else ""
+    remaining = cells - 1
+    end = 0
+    while end < len(text):
+        style = _ANSI_RE.match(text, end)
+        if style:
+            end = style.end()
+            continue
+        char_width = _cell_width(text[end])
+        if char_width > remaining:
+            break
+        remaining -= char_width
+        end += 1
+    prefix = text[:end]
+    return prefix + "…" + ("\033[0m" if _ANSI_RE.search(prefix) else "")
 _SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
 
 
@@ -104,7 +142,6 @@ def default_preferences() -> dict[str, Any]:
         "fallback_model": None,
         "base_url": None,
         "apply_mode": "ask",
-        "checks": "auto",
         "autofix": False,
         "autofix_retries": 3,
         "sandbox": False,
@@ -119,12 +156,27 @@ def preferences_path(config_root: Optional[Path] = None) -> Path:
 def load_preferences(config_root: Optional[Path] = None) -> dict[str, Any]:
     prefs = default_preferences()
     path = preferences_path(config_root)
-    if not path.is_file():
-        return prefs
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        if sys.platform == "win32":
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        else:
+            parent = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+                with os.fdopen(fd, encoding="utf-8") as stream:
+                    directory = os.fstat(parent)
+                    info = os.fstat(stream.fileno())
+                    if (directory.st_uid != os.getuid() or directory.st_mode & 0o077
+                            or not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                            or info.st_mode & 0o077):
+                        raise StorageError("Preferences must be a private, user-owned file in a private directory.")
+                    raw = json.load(stream)
+            finally:
+                os.close(parent)
+    except (FileNotFoundError, ValueError):
         return prefs
+    except OSError:
+        raise StorageError("Could not read private preferences. Check the configuration path and permissions.") from None
     if not isinstance(raw, dict):
         return prefs
     if isinstance(raw.get("onboarded"), bool):
@@ -137,9 +189,6 @@ def load_preferences(config_root: Optional[Path] = None) -> dict[str, Any]:
             prefs[key] = val.strip() if isinstance(val, str) else None
     if raw.get("apply_mode") in APPLY_MODES:
         prefs["apply_mode"] = raw["apply_mode"]
-    checks = raw.get("checks")
-    if isinstance(checks, str) and checks.strip():
-        prefs["checks"] = checks.strip()
     if isinstance(raw.get("autofix"), bool):
         prefs["autofix"] = raw["autofix"]
     retries = raw.get("autofix_retries")
@@ -154,12 +203,12 @@ def save_preferences(prefs: dict[str, Any], config_root: Optional[Path] = None) 
     path = preferences_path(config_root)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if sys.platform != "win32":
-        try:
-            os.chmod(path.parent, 0o700)
-        except OSError:
-            pass
+        info = path.parent.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+            raise StorageError("Cannot save preferences outside a user-owned, private configuration directory.")
+        os.chmod(path.parent, 0o700)
     merged = default_preferences()
-    merged.update(prefs)
+    merged.update({key: value for key, value in prefs.items() if key in merged})
     merged["version"] = 1
     fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=PREFERENCES_NAME + ".")
     try:
@@ -336,6 +385,9 @@ def _build_menu_lines(
     *,
     show_numbers: bool,
 ) -> list[str]:
+    def one_line(value: str) -> str:
+        return terminal_text(value).replace("\n", r"\n").replace("\t", r"\t")
+
     lines: list[str] = []
     if title:
         lines.append(style.bold(title))
@@ -345,17 +397,19 @@ def _build_menu_lines(
     for idx, opt in enumerate(options):
         if opt.group and opt.group != last_group:
             lines.append("")
-            lines.append(style.dim("  " + opt.group))
+            lines.append(style.dim("  " + one_line(opt.group)))
             last_group = opt.group
         is_sel = idx == selected
         pointer = style.cyan("❯") if is_sel else " "
         num_prefix = "%d. " % (idx + 1) if show_numbers else ""
-        label_text = style.bold(style.cyan(opt.label)) if is_sel else opt.label
+        label = one_line(opt.label)
+        label_text = style.bold(style.cyan(label)) if is_sel else label
         parts = [" %s %s%s" % (pointer, num_prefix, label_text)]
         if opt.detail:
-            parts.append(style.dim(" — " + opt.detail))
+            parts.append(style.dim(" — " + one_line(opt.detail)))
         if opt.badge:
-            parts.append("  " + _format_badge(opt, style))
+            badge = MenuOption(opt.id, label, badge=one_line(opt.badge), badge_tone=opt.badge_tone)
+            parts.append("  " + _format_badge(badge, style))
         lines.append("".join(parts))
     return lines
 
@@ -383,7 +437,6 @@ def choose_option(
 
     use_raw_tty = (
         prompt_fn is input
-        and style.enabled
         and sys.platform != "win32"
         and getattr(sys.stdin, "isatty", lambda: False)()
         and getattr(out, "isatty", lambda: False)()
@@ -395,22 +448,49 @@ def choose_option(
 
         fd = sys.stdin.fileno()
         old_settings = termios.tcgetattr(fd)
-        rendered_lines = 0
+        newline = "\n" if old_settings[1] & termios.OPOST and old_settings[1] & termios.ONLCR else "\r\n"
+        rendered: list[str] = []
+
+        def _terminal_size() -> tuple[int, int]:
+            try:
+                size = os.get_terminal_size(fd)
+                return size.columns or 80, size.lines or 24
+            except OSError:
+                return 80, 24
+
+        def _clear() -> None:
+            if not rendered:
+                return
+            cols, rows = _terminal_size()
+            physical_rows = sum(max(1, (sum(_cell_width(ch) for ch in _ANSI_RE.sub("", line))
+                                        + cols - 1) // cols) for line in rendered)
+            up = min(rows, physical_rows) - 1
+            out.write(("\033[%dA" % up if up else "") + "\r\033[J")
 
         def _render() -> None:
-            nonlocal rendered_lines
-            if rendered_lines > 0:
-                out.write("\033[%dA\r\033[J" % rendered_lines)
-            lines = _build_menu_lines(title, subtitle, options, selected, style, show_numbers=False)
+            nonlocal rendered
+            _clear()
+            cols, rows = _terminal_size()
+            header = [style.bold(title), style.dim(subtitle)] if subtitle else [style.bold(title)]
+            header = [line for line in header if line][:max(0, rows - 2)]
+            menu = _build_menu_lines("", "", options, selected, style, show_numbers=False)
+            active_row = next(i for i, line in enumerate(menu) if _ANSI_RE.sub("", line).startswith(" ❯ "))
+            height = max(1, rows - len(header) - 1)
+            start = min(max(0, active_row - height // 2), max(0, len(menu) - height))
+            end = min(len(menu), start + height)
             hint = "  ↑/↓ move · Enter select" + (" · Esc cancel" if allow_cancel else "")
-            lines.append("")
-            lines.append(style.dim(hint))
-            out.write("\n".join(lines) + "\n")
+            if start or end < len(menu):
+                hint = "  %d/%d ·" % (selected + 1, len(options)) + hint
+            lines = header + menu[start:end]
+            if len(lines) < rows:
+                lines.append(style.dim(hint))
+            rendered = [_clip_menu_line(line, max(0, cols - 1)) for line in lines]
+            # Stay on the last row instead of scrolling the viewport by one.
+            out.write("\r" + newline.join(rendered))
             out.flush()
-            rendered_lines = len(lines)
 
         try:
-            tty.setraw(fd)
+            tty.setcbreak(fd, termios.TCSANOW)
             _render()
             while True:
                 key = _read_key_raw(fd)
@@ -421,25 +501,22 @@ def choose_option(
                     selected = (selected + 1) % len(options)
                     _render()
                 elif key == "enter":
-                    chosen = options[selected]
-                    if rendered_lines > 0:
-                        out.write("\033[%dA\r\033[J" % rendered_lines)
-                        out.flush()
-                    return chosen
+                    return options[selected]
                 elif key in ("esc", "ctrl_c", "eof"):
                     if not allow_cancel and key == "esc":
                         continue
-                    if rendered_lines > 0:
-                        out.write("\033[%dA\r\033[J" % rendered_lines)
-                        out.flush()
                     return None
                 elif key.startswith("digit:"):
                     digit = int(key.split(":", 1)[1])
                     if 1 <= digit <= len(options):
                         selected = digit - 1
                         _render()
+        except KeyboardInterrupt:
+            return None
         finally:
             termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+            _clear()
+            out.flush()
 
     # Non-TTY / test fallback: clean numbered menu via prompt_fn.
     lines = _build_menu_lines(title, subtitle, options, selected, style, show_numbers=True)
@@ -618,7 +695,7 @@ def render_status_card(
 def _list_repo_files(repo: Path, *, limit: int = 500) -> list[str]:
     try:
         completed = subprocess.run(
-            ["git", "-C", str(repo), "ls-files", "--cached", "--others", "--exclude-standard"],
+            ["git", "-C", str(repo), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -627,8 +704,9 @@ def _list_repo_files(repo: Path, *, limit: int = 500) -> list[str]:
             check=False,
         )
         if completed.returncode == 0:
-            return [line.strip() for line in completed.stdout.splitlines() if line.strip()][:limit]
-    except (OSError, subprocess.TimeoutExpired):
+            return [name for name in completed.stdout.split("\0") if name and
+                    all(ch.isprintable() and ch != '"' for ch in name)][:limit]
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
         pass
     return []
 
@@ -641,28 +719,33 @@ def setup_readline_completion(commands: Sequence[str], repo: Optional[Path]) -> 
         return
 
     cmd_list = sorted(set(commands))
-    cached_files: list[str] = []
-
-    def _get_files() -> list[str]:
-        nonlocal cached_files
-        if not cached_files and repo is not None:
-            cached_files = _list_repo_files(repo)
-        return cached_files
+    matches: list[str] = []
 
     def _completer(text: str, state: int) -> Optional[str]:
-        matches: list[str] = []
-        if text.startswith("/"):
-            matches = [c for c in cmd_list if c.startswith(text)]
-        elif text.startswith("@"):
-            needle = text[1:]
-            matches = ["@" + f for f in _get_files() if f.startswith(needle) or needle in f][:40]
+        nonlocal matches
+        if state == 0:
+            matches = []
+            if text.startswith("/"):
+                matches = [c for c in cmd_list if c.startswith(text)]
+            elif text.startswith("@") and repo is not None:
+                quoted = text.startswith('@"')
+                needle = text[2:] if quoted else text[1:]
+                names = [name for name in _list_repo_files(repo) if name.startswith(needle)][:40]
+                if len(names) == 1:
+                    name = names[0]
+                    needs_quotes = any(ch.isspace() for ch in name) or name[-1] in ".,:;!?)'"
+                    matches = ['@"%s"' % name if quoted or needs_quotes else "@" + name]
+                else:
+                    # Keep the literal prefix while readline shows choices.
+                    prefix = '@"' if quoted else "@"
+                    matches = [prefix + name for name in names]
         if state < len(matches):
             return matches[state]
         return None
 
     try:
         delims = readline.get_completer_delims()
-        for ch in ("/", "@", "-", ".", "_"):
+        for ch in ("/", "@", "-", ".", "_", '"'):
             delims = delims.replace(ch, "")
         readline.set_completer_delims(delims)
         readline.set_completer(_completer)

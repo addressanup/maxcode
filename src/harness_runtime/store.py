@@ -110,7 +110,15 @@ def xcode_config(output_limit=65536):
 
 CLAUDE_KEYS = {"fixture", "task", "binary", "timeout_seconds",
                "output_limit", "contract"}
-EXTERNAL_OPTIONAL_KEYS = {"model", "stream"}
+EXTERNAL_OPTIONAL_KEYS = {"model", "task_description"}
+MAX_TASK_CHARS = 16384
+
+
+def _validate_task_description(config):
+    if "task_description" in config:
+        description = config["task_description"]
+        if type(description) is not str or not 1 <= len(description) <= MAX_TASK_CHARS:
+            raise InvalidSnapshot("Task descriptions are 1–16384 characters")
 
 
 def _contract(contract):
@@ -147,18 +155,21 @@ def _external_config(config, fixture):
     a workspace-bound run verifies against.
     """
     if (type(config) is not dict
-            or not CLAUDE_KEYS <= set(config) <= (CLAUDE_KEYS | EXTERNAL_OPTIONAL_KEYS)
+            or not CLAUDE_KEYS <= set(config) <= (
+                CLAUDE_KEYS | EXTERNAL_OPTIONAL_KEYS | ({"stream"} if fixture == "claude" else set()))
             or config["fixture"] != fixture):
         raise InvalidSnapshot("Expected a %s fixture configuration" % fixture)
-    if type(config["task"]) is not str or not 1 <= len(config["task"]) <= 16384:
-        raise InvalidSnapshot("External-agent tasks are 1–16384 characters")
-    if config["binary"] is not None and type(config["binary"]) is not str:
-        raise InvalidSnapshot("The external-agent binary path must be a string")
+    if (type(config["task"]) is not str or not 1 <= len(config["task"]) <= MAX_TASK_CHARS
+            or "\0" in config["task"]):
+        raise InvalidSnapshot("External-agent tasks are 1–16384 characters without NUL bytes")
+    _validate_task_description(config)
+    if config["binary"] is not None and (type(config["binary"]) is not str or "\0" in config["binary"]):
+        raise InvalidSnapshot("The external-agent binary path must be a string without NUL bytes")
     if "model" in config and config["model"] is not None:
         if (type(config["model"]) is not str
                 or not 1 <= len(config["model"]) <= 128
-                or any(ch.isspace() for ch in config["model"])):
-            raise InvalidSnapshot("External-agent model must be a non-empty string without whitespace")
+                or any(ch.isspace() or ch == "\0" for ch in config["model"])):
+            raise InvalidSnapshot("External-agent model must be a non-empty string without whitespace or NUL bytes")
     if "stream" in config and type(config["stream"]) is not bool:
         raise InvalidSnapshot("External-agent stream option must be a boolean")
     _integer(config["timeout_seconds"], 1, 3600, "Timeout seconds")
@@ -186,7 +197,9 @@ def agent_config(config, workspace=False):
     must be relative paths resolved inside it (an absolute root cannot
     name a path decided at preparation time), with no `..` escapes.
     """
-    if type(config) is not dict or set(config) != AGENT_KEYS or config["fixture"] != "agent":
+    if (type(config) is not dict
+            or not AGENT_KEYS <= set(config) <= (AGENT_KEYS | {"task_description", "conversation_context"})
+            or config["fixture"] != "agent"):
         raise InvalidSnapshot("Expected an agent fixture configuration")
     from .providers import profile as model_profile
     try:
@@ -196,8 +209,14 @@ def agent_config(config, workspace=False):
     if (type(config["credential"]) is not str
             or not config["credential"].startswith("cred-")):
         raise InvalidSnapshot("Agent runs need a cred-… credential profile")
-    if type(config["task"]) is not str or not 1 <= len(config["task"]) <= 16384:
+    if type(config["task"]) is not str or not 1 <= len(config["task"]) <= MAX_TASK_CHARS:
         raise InvalidSnapshot("Agent tasks are 1–16384 characters")
+    _validate_task_description(config)
+    if "conversation_context" in config and (
+        type(config["conversation_context"]) is not str
+        or not 1 <= len(config["conversation_context"]) <= 4096
+    ):
+        raise InvalidSnapshot("Conversation context is 1–4096 characters")
     instructions = config["instructions"]
     if type(instructions) is not list or not 1 <= len(instructions) <= 32:
         raise InvalidSnapshot("Agent sessions need 1–32 instruction records")
@@ -352,7 +371,8 @@ def agent_config(config, workspace=False):
             "instructions": instructions, "tools": tools, "policy": policy,
             "contract": contract,
             "max_steps": config["max_steps"], "output_limit": config["output_limit"],
-            "guidance": guidance, "context": context}
+            "guidance": guidance, "context": context,
+            **{key: config[key] for key in ("task_description", "conversation_context") if key in config}}
 
 
 def validate_max_active(value):
@@ -1599,10 +1619,20 @@ class TaskStore:
             config = json.loads(row["config"])
             fixture = config.get("fixture")
             if fixture in ("claude", "codex"):
-                original_task = config["task"].split(self.RETRY_FEEDBACK_MARKER, 1)[0]
-                budget = 16384 - len(self.RETRY_FEEDBACK_MARKER) - len(clean_feedback)
-                if budget < 64:
-                    raise InvalidSnapshot("Combined task and retry feedback exceeds 16384 characters")
+                description = config.get("task_description") or ""
+                if description and config["task"].startswith(description):
+                    original_task = description + config["task"][len(description):].split(
+                        self.RETRY_FEEDBACK_MARKER, 1
+                    )[0]
+                    room = MAX_TASK_CHARS - len(self.RETRY_FEEDBACK_MARKER) - len(description)
+                    if room < 1:
+                        raise InvalidSnapshot("The unchanged request leaves no room for retry feedback")
+                    clean_feedback = clean_feedback[:room]
+                    if len(original_task) + len(self.RETRY_FEEDBACK_MARKER) + len(clean_feedback) > MAX_TASK_CHARS:
+                        original_task = description
+                else:
+                    original_task = config["task"].split(self.RETRY_FEEDBACK_MARKER, 1)[0]
+                budget = MAX_TASK_CHARS - len(self.RETRY_FEEDBACK_MARKER) - len(clean_feedback)
                 updated_task = original_task[:budget] + self.RETRY_FEEDBACK_MARKER + clean_feedback
                 config = dict(config, task=updated_task)
             run_id = _id("run")
@@ -1764,6 +1794,22 @@ class TaskStore:
             self._event(db, task_id, "external_agent.settled",
                         extra={"adapter": record})
             return self._snapshot(self._row(db, task_id))
+
+    def external_result(self, task_id):
+        """Read the latest adapter verdict for the current attempt, if it exists."""
+        with self.database._transaction() as db:
+            row = self._row(db, task_id)
+            for record in db.execute(
+                    "SELECT body FROM runtime_events WHERE task_id = ? ORDER BY sequence DESC",
+                    (task_id,)):
+                event = json.loads(record[0])
+                if event["run_id"] != row["run_id"]:
+                    break
+                if event["type"] == "external_agent.settled":
+                    return event["payload"]["adapter"]
+                if event["type"] == "run.started":
+                    break
+        return {}
 
     def finish(self, task_id, owner, exit_code, *, failure=None,
                expected_generation=None, success_reason=None):

@@ -203,6 +203,22 @@ class OpenAIRequestTests(ProviderTestCase):
         self.assertEqual(count, 4321)
         self.assertNotIn("store", json.loads(StubProvider.calls[0][3]))
 
+    def test_custom_responses_model_does_not_inherit_pinned_reasoning(self):
+        self.route("/v1/responses", 200, sse(OPENAI_COMPLETED), "text/event-stream")
+        complete("openai/gpt-4.1-mini", self.invocation(), self.openai_key,
+                 base_url=self.base, root=self.root)
+        sent = json.loads(StubProvider.calls[0][3])
+        self.assertNotIn("reasoning", sent)
+        self.assertEqual(sent["max_output_tokens"], 4096)
+
+    def test_default_plan_preflight_refuses_before_loading_tokens(self):
+        with mock.patch.object(providers, "describe", return_value={"mode": "chatgpt_plan"}), \
+                mock.patch.object(providers, "_credential_secret") as secret:
+            with self.assertRaisesRegex(ProviderError, "Use the Codex CLI"):
+                count_tokens("gpt-6.1-sol", self.invocation(), "cred-plan")
+        secret.assert_not_called()
+        self.assertEqual(StubProvider.calls, [])
+
 
 class AnthropicRequestTests(ProviderTestCase):
     def test_request_and_response(self):
@@ -259,6 +275,45 @@ class AnthropicRequestTests(ProviderTestCase):
         count = count_tokens("claude-haiku-5-5", self.invocation("anthropic"), self.anthropic_key,
                              base_url=self.base, root=self.root)
         self.assertEqual(count, 77)
+        sent = json.loads(StubProvider.calls[0][3])
+        self.assertEqual(set(sent), {"model", "messages", "system", "tools"})
+
+
+class GeminiRequestTests(ProviderTestCase):
+    def test_signed_function_and_text_parts_round_trip_and_count(self):
+        key_id = add_key("gemini", "test-stub-key", store="file", root=self.root)["id"]
+        model = "gemini/gemini-3-pro-preview"
+        path = "/v1beta/models/gemini-3-pro-preview"
+        native_parts = [
+            {"text": "Checking", "thoughtSignature": "signed-text"},
+            {"functionCall": {"name": "run", "args": {"cmd": "ls"}},
+             "thoughtSignature": "signed-function"},
+        ]
+        self.route(path + ":generateContent", 200, json.dumps({
+            "candidates": [{"content": {"parts": native_parts}}],
+        }).encode())
+        invocation = {"instructions": "Do not edit", "items": [
+            {"role": "user", "content": [{"type": "text", "text": "Inspect"}]}
+        ], "tools": [{"name": "run", "description": "Read", "parameters": {"type": "object"}}]}
+        result = complete(model, invocation, key_id, base_url=self.base, root=self.root)
+        blocks = []
+        for block in result["blocks"]:
+            if block["type"] == "tool_call":
+                block = {"type": "tool_call", "id": block["id"], "name": block["name"],
+                         "input": json.loads(block["arguments"])}
+            blocks.append(block)
+        invocation["items"].extend([
+            {"role": "assistant", "content": blocks},
+            {"type": "tool_result", "call_id": "call_gemini_1",
+             "content": [{"type": "text", "text": "Read-only result"}]},
+        ])
+        self.route(path + ":countTokens", 200, b'{"totalTokens": 98}')
+        self.assertEqual(count_tokens(model, invocation, key_id, base_url=self.base, root=self.root), 98)
+        counted = json.loads(StubProvider.calls[-1][3])["generateContentRequest"]
+        self.assertEqual(counted["model"], "models/gemini-3-pro-preview")
+        self.assertEqual(counted["contents"][1]["parts"], native_parts)
+        self.assertIn("functionResponse", counted["contents"][2]["parts"][0])
+        self.assertNotIn("generationConfig", counted)
 
 
 class ProbeTests(ProviderTestCase):
@@ -310,6 +365,7 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(sol["provider"], "openai")
         self.assertIn("chatgpt_plan", sol["credential_modes"])
         self.assertEqual(profile("claude-haiku-5-5")["credential_modes"], ("api_key",))
+        self.assertEqual(profile("anthropic/claude-haiku-5-5")["usable_window_tokens"], 96_000)
         with self.assertRaises(NotFound):
             profile("gpt-5")
 
