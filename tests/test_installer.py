@@ -55,6 +55,7 @@ class InstallerScriptTests(unittest.TestCase):
             (state_dir / "sentinel.txt").write_text("keep-me", encoding="utf-8")
 
             env = dict(os.environ)
+            env.pop("XDG_STATE_HOME", None)
             # Supply only the test venv's third-party site-packages (not `src/`)
             # so this offline test proves maxcode itself loads from install_dir.
             env["PYTHONPATH"] = os.pathsep.join(site.getsitepackages())
@@ -86,6 +87,13 @@ class InstallerScriptTests(unittest.TestCase):
             )
             self.assertEqual(help_res.returncode, 0, help_res.stderr)
             self.assertIn("safe local coding assistant", help_res.stdout)
+
+            tasks_res = subprocess.run(
+                [str(bin_dir / "maxcode"), "tasks"],
+                env=env, capture_output=True, text=True, timeout=20, check=False,
+            )
+            self.assertEqual(tasks_res.returncode, 0, tasks_res.stdout + tasks_res.stderr)
+            self.assertTrue((home_dir / ".local" / "state" / "maxcode" / "state.sqlite3").is_file())
 
             harness_res = subprocess.run(
                 [str(bin_dir / "harness"), "--help"],

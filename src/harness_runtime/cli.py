@@ -15,7 +15,7 @@ from harness_state import (Conflict, IncompatibleStore, InvalidSnapshot,
 from harness_state.store import DATABASE_VERSION
 
 from . import VERSION
-from .control import Runtime, state_directory
+from .control import Runtime, default_state_directory, state_directory
 from .credentials import (PROVIDERS, CredentialUnavailable, add_key, add_local,
                           describe as credential_describe,
                           remove as remove_credential, status as credential_status)
@@ -58,7 +58,7 @@ def parser():
     root = Parser(description="Local coding harness with persistent tasks, supervised agents and verification.",
                   epilog="Example: harness run --fixture counter --idempotency-key demo-1")
     root.add_argument("--version", action="version", version="harness " + VERSION)
-    root.add_argument("--state-dir", default=str(Path(os.environ.get("XDG_STATE_HOME", "~/.local/state")) / "maxcode"),
+    root.add_argument("--state-dir", default=str(default_state_directory()),
                       help="Private runtime directory (default: XDG_STATE_HOME/maxcode)")
     sub = root.add_subparsers(dest="command", required=True, parser_class=Parser)
     init = sub.add_parser("init", help="Configure a project without replacing existing files",

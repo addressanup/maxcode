@@ -23,9 +23,14 @@ def private_file(path):
         raise StorageError("Runtime files must be regular, owned by this user, and mode 0600")
 
 
-def state_directory(path, *, create=True):
+def default_state_directory():
+    base = os.environ.get("XDG_STATE_HOME") or "~/.local/state"
+    return Path(base).expanduser().absolute() / "maxcode"
+
+
+def state_directory(path=None, *, create=True):
     require_platform()
-    directory = Path(path).expanduser().absolute()
+    directory = default_state_directory() if path is None else Path(path).expanduser().absolute()
     if create:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = directory.lstat()
@@ -121,7 +126,7 @@ def child_environment():
 
 
 class Runtime:
-    def __init__(self, directory, *, read_only=False):
+    def __init__(self, directory=None, *, read_only=False):
         self.directory = state_directory(directory, create=not read_only)
         self.store = TaskStore(self.directory / "state.sqlite3", read_only=read_only)
 

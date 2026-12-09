@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -218,6 +219,52 @@ class UxEndToEndTests(unittest.TestCase):
         self.assertIn("System Check", out)
         self.assertIn("Applied 1 file(s)", out)
         self.assertEqual((self.repo / "app.txt").read_text(encoding="utf-8"), "repl-fixed\n")
+
+    def test_default_state_dir_used_when_flag_omitted(self):
+        xdg_state = self.root / "xdg-state"
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(xdg_state)}, clear=False):
+            code = ux_cli.main(["tasks"], out=out, err=err, credential_root=self.cred_root)
+        self.assertEqual(code, 0, out.getvalue() + err.getvalue())
+        expected = xdg_state / "maxcode"
+        self.assertTrue((expected / "state.sqlite3").is_file())
+        self.assertEqual(expected.stat().st_mode & 0o777, 0o700)
+
+        # Unset or empty XDG_STATE_HOME falls back to ~/.local/state/maxcode.
+        for xdg_val in (None, ""):
+            fake_home = self.root / ("home-unset" if xdg_val is None else "home-empty")
+            fake_home.mkdir()
+            env_patch = {"HOME": str(fake_home)}
+            if xdg_val is not None:
+                env_patch["XDG_STATE_HOME"] = xdg_val
+            out, err = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, env_patch, clear=False):
+                if xdg_val is None:
+                    os.environ.pop("XDG_STATE_HOME", None)
+                code = ux_cli.main(["tasks"], out=out, err=err, credential_root=self.cred_root)
+            self.assertEqual(code, 0, out.getvalue() + err.getvalue())
+            fallback = fake_home / ".local" / "state" / "maxcode"
+            self.assertTrue((fallback / "state.sqlite3").is_file())
+            self.assertEqual(fallback.stat().st_mode & 0o777, 0o700)
+
+        # Bare interactive invocation (`maxcode`) works without --state-dir.
+        binary = self._stub_codex("")
+        discovered = {
+            "available": True, "compatible": True, "path": binary,
+            "version": codex_adapter.TESTED_VERSION, "error_code": None,
+        }
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"XDG_STATE_HOME": str(xdg_state)}, clear=False), \
+                mock.patch.object(codex_adapter, "discover", return_value=discovered):
+            code = ux_cli.main(
+                ["--repo", str(self.repo), "--engine", "codex"],
+                out=out,
+                err=err,
+                prompt_fn=lambda _p: "/quit",
+                credential_root=self.cred_root,
+            )
+        self.assertEqual(code, 0, out.getvalue() + err.getvalue())
+        self.assertIn("maxcode", out.getvalue())
 
 
 if __name__ == "__main__":
