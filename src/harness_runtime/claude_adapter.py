@@ -17,6 +17,7 @@ restored transcript is not resumed execution (R3).
 
 import json
 import os
+import pwd
 import re
 import shutil
 import subprocess
@@ -79,6 +80,7 @@ def discover(binary=None):
     try:
         probe = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL,
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               env=environment(path),
                                timeout=VERSION_TIMEOUT, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return {"available": False, "path": path, "version": None,
@@ -99,13 +101,37 @@ def build_argv(binary, task):
     return [binary, "-p", task] + list(PINNED_FLAGS)
 
 
-def environment():
-    """The child's environment: our credentials stay hidden, HOME passes
-    so claude reaches the user's own sign-in — which we never open."""
+_STANDARD_TOOL_DIRS = ("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin")
+
+
+def _current_user():
+    try:
+        return pwd.getpwuid(os.getuid()).pw_name
+    except (KeyError, OSError):
+        return None
+
+
+def environment(binary=None):
+    """The child's environment: our credentials stay hidden, while HOME and USER
+    are resolved from the OS account when missing so claude reaches the user's
+    own sign-in (including macOS Keychain) — which we never open."""
     env = child_environment()
-    for key in ("HOME", "TERM", "USER", "TMPDIR"):
+    for key in ("HOME", "TERM", "USER", "LOGNAME", "TMPDIR", "CLAUDE_CONFIG_DIR"):
         if os.environ.get(key):
             env[key] = os.environ[key]
+    env.setdefault("HOME", str(Path.home()))
+    user = _current_user()
+    if user:
+        env.setdefault("USER", user)
+        env.setdefault("LOGNAME", user)
+    path_parts = []
+    if binary:
+        path_parts.append(str(Path(binary).parent))
+    path_parts.extend(p for p in env["PATH"].split(os.pathsep) if p)
+    for extra_dir in _STANDARD_TOOL_DIRS:
+        if os.path.isdir(extra_dir):
+            path_parts.append(extra_dir)
+    env["PATH"] = os.pathsep.join(dict.fromkeys(path_parts))
     env.pop("PYTHONPATH", None)
     return env
 
@@ -179,7 +205,7 @@ class ClaudeBroker(_ProcessBroker):
         if not found["available"]:
             raise ProcessStopped(found["error_code"])
         argv = build_argv(found["path"], config["task"])
-        env = environment()
+        env = environment(found["path"])
         timeout = config["timeout_seconds"]
         self._cap = config["output_limit"]
         if self._sandbox:

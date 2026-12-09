@@ -71,10 +71,7 @@ def build_argv(binary, task):
 
 
 def environment(binary=None):
-    env = _external_environment()
-    env.setdefault("HOME", str(Path.home()))
-    if binary:
-        env["PATH"] = str(Path(binary).parent) + os.pathsep + env["PATH"]
+    env = _external_environment(binary)
     if os.environ.get("CODEX_HOME"):
         env["CODEX_HOME"] = os.environ["CODEX_HOME"]
     return env

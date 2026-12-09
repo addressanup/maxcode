@@ -35,7 +35,7 @@ from .xcode import capability as xcode_capability
 
 SUBCOMMANDS = frozenset({
     "tasks", "list", "status", "attach", "diff", "apply", "pr", "cancel",
-    "doctor", "models", "mcp", "ui", "tui", "update", "help",
+    "doctor", "models", "mcp", "ui", "tui", "update", "login", "help",
 })
 TERMINAL_STATES = frozenset({"finished", "failed", "cancelled", "interrupted"})
 IGNORED_DIFF_PARTS = frozenset({".git", ".build", ".swiftpm", "__pycache__", "node_modules"})
@@ -1221,6 +1221,36 @@ def cmd_update(
     return 0
 
 
+def cmd_login(
+    engine_info: dict[str, Any],
+    style: _Style,
+    out: TextIO,
+) -> int:
+    """Run the active engine's interactive sign-in flow."""
+    engine = engine_info.get("engine")
+    if engine == "claude":
+        out.write(style.dim("Launching Claude Code sign-in...\n"))
+        out.flush()
+        completed = subprocess.run([str(engine_info["binary"]), "auth", "login"], check=False)
+        if completed.returncode != 0:
+            raise UxError("Claude Code login exited with status %d." % completed.returncode)
+        return 0
+    if engine == "codex":
+        out.write(style.dim("Launching Codex CLI sign-in...\n"))
+        out.flush()
+        completed = subprocess.run([str(engine_info["binary"]), "login"], check=False)
+        if completed.returncode != 0:
+            raise UxError("Codex CLI login exited with status %d." % completed.returncode)
+        return 0
+    out.write(
+        "Built-in agent uses saved provider API keys or local models:\n"
+        "  • Add an API key: harness auth add-key --provider gemini|anthropic|openai|openrouter\n"
+        "  • Or switch to a local model: /model ollama/qwen2.5-coder:14b\n"
+    )
+    out.flush()
+    return 0
+
+
 def cmd_doctor(style: _Style, out: TextIO, *, credential_root: Optional[Path] = None) -> int:
     sb = sandbox_capability()
     codex = codex_adapter.discover()
@@ -1544,6 +1574,7 @@ def interactive_loop(
                 "  /model <id>        Switch to a specific model (e.g. gemini-2.5-pro, ollama/...)\n"
                 "  /mcp               Inspect configured MCP servers and tools\n"
                 "  /engine [name]     Switch engine (auto, codex, claude, agent)\n"
+                "  /login             Sign in to the active engine (Claude or Codex)\n"
                 "  /check [cmd|off]   Set check command, 'auto', or 'off'\n"
                 "  /doctor            Check local machine setup\n"
                 "  /quit              Exit\n"
@@ -1570,6 +1601,8 @@ def interactive_loop(
                     )
                 elif cmd == "/doctor":
                     cmd_doctor(style, out, credential_root=credential_root)
+                elif cmd == "/login":
+                    cmd_login(engine_info, style, out)
                 elif cmd == "/models":
                     cmd_models(style, out, credential_root=credential_root)
                 elif cmd == "/mcp":
@@ -1855,6 +1888,14 @@ def main(
                 ref=opts["update_ref"],
                 from_path=opts["update_from"],
             )
+        if pos and pos[0] == "login" and opts["force_prompt"] is None:
+            login_engine = resolve_engine(
+                opts["engine"],
+                credential_root=credential_root,
+                model=opts["model"],
+                base_url=opts["base_url"],
+            )
+            return cmd_login(login_engine, style, out_stream)
 
         runtime = Runtime(state_directory(opts["state_dir"], create=True))
 

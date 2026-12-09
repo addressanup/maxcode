@@ -266,6 +266,40 @@ class UxEndToEndTests(unittest.TestCase):
         self.assertEqual(code, 0, out.getvalue() + err.getvalue())
         self.assertIn("maxcode", out.getvalue())
 
+    def test_login_command_launches_active_engine_auth(self):
+        import subprocess as _subprocess
+
+        real_run = _subprocess.run
+        calls = []
+
+        def _fake_run(argv, *args, **kwargs):
+            if argv and argv[0] == "/bin/claude":
+                calls.append(list(argv))
+                return mock.Mock(returncode=0)
+            return real_run(argv, *args, **kwargs)
+
+        claude_found = {"available": True, "path": "/bin/claude", "version": "2.1.339"}
+        with mock.patch.object(ux_cli.claude_adapter, "discover", return_value=claude_found), \
+                mock.patch("subprocess.run", side_effect=_fake_run):
+            out, err = io.StringIO(), io.StringIO()
+            code = ux_cli.main(
+                ["--engine", "claude", "login"],
+                out=out, err=err, credential_root=self.cred_root,
+            )
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(calls, [["/bin/claude", "auth", "login"]])
+
+        calls.clear()
+        answers = iter(["/login", "/quit"])
+        with mock.patch.object(ux_cli.claude_adapter, "discover", return_value=claude_found), \
+                mock.patch("subprocess.run", side_effect=_fake_run):
+            code, out, err = self._run_ux(
+                ["--repo", str(self.repo), "--engine", "claude"],
+                prompt_fn=lambda _p: next(answers),
+            )
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual(calls, [["/bin/claude", "auth", "login"]])
+
 
 if __name__ == "__main__":
     unittest.main()

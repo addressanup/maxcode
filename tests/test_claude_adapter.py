@@ -90,6 +90,34 @@ class ClaudeAdapterTests(unittest.TestCase):
         self.assertNotIn("OPENAI_API_KEY", env)
         self.assertNotIn("PYTHONPATH", env)
 
+        # Detached supervisors start with child_environment() (no HOME/USER);
+        # claude still needs both to reach its saved sign-in (incl. macOS Keychain).
+        with patch.dict(os.environ, child_environment(), clear=True):
+            stripped = environment("/opt/tools/claude")
+        self.assertEqual(stripped["HOME"], str(Path.home()))
+        self.assertTrue(stripped.get("USER"))
+        self.assertEqual(stripped.get("LOGNAME"), stripped.get("USER"))
+        self.assertEqual(stripped["PATH"].split(os.pathsep)[0], "/opt/tools")
+        self.assertNotIn("PYTHONPATH", stripped)
+
+    def test_detached_supervisor_passes_home_and_user_to_claude(self):
+        binary = self.stub(
+            "import json,os,sys\n"
+            "if '--version' in sys.argv:\n"
+            "    print('2.1.291 (Claude Code)'); sys.exit(0)\n"
+            "ok = bool(os.environ.get('HOME')) and bool(os.environ.get('USER')) and 'PYTHONPATH' not in os.environ\n"
+            "print(json.dumps({'type':'result','is_error':not ok,"
+            "'result':'ok' if ok else 'missing-env'}))\n")
+        task_id = self.submit(binary)
+        process = self.runtime.launch(task_id)
+        self.assertIsNotNone(process)
+        try:
+            snapshot = self.wait_for(task_id)
+        finally:
+            process.wait(timeout=PROCESS_TIMEOUT)
+        self.assertEqual(snapshot["run_state"], "finished")
+        self.assertEqual(snapshot["reason_code"], "external_agent_completed")
+
     def test_parse_result_normalizes_the_final_document(self):
         ok = parse_result(json.dumps({
             "type": "result", "is_error": False, "result": "done",
