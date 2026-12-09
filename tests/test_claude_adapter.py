@@ -82,6 +82,10 @@ class ClaudeAdapterTests(unittest.TestCase):
                      "bypassPermissions", "--permission-prompts", "none",
                      "--no-session-persistence"):
             self.assertIn(flag, argv)
+        stream_argv = build_argv("/x/claude", "fix it", model="sonnet", stream=True)
+        self.assertEqual(stream_argv[stream_argv.index("--output-format") + 1], "stream-json")
+        self.assertIn("--verbose", stream_argv)
+        self.assertEqual(stream_argv[stream_argv.index("--model") + 1], "sonnet")
         with patch.dict(os.environ, {"HOME": "/home/self",
                                     "OPENAI_API_KEY": "sk-hidden",
                                     "TERM": "xterm"}, clear=False):

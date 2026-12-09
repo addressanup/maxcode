@@ -820,6 +820,17 @@
                       "$ref": "#/$defs/completionContract"
                     }
                   ]
+                },
+                "model": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "stream": {
+                  "type": "boolean"
                 }
               }
             },
@@ -1148,6 +1159,17 @@
                       "$ref": "#/$defs/completionContract"
                     }
                   ]
+                },
+                "model": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "stream": {
+                  "type": "boolean"
                 }
               }
             }

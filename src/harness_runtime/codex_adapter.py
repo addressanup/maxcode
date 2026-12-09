@@ -12,7 +12,7 @@ from .claude_adapter import environment as _external_environment
 from .processes import ProcessStopped
 
 ADAPTER_ID = "codex-cli"
-TESTED_VERSION = "0.173.0"
+TESTED_VERSION = "0.174.0"
 MODEL = "gpt-6.1-sol"
 PINNED_FLAGS = (
     "--ignore-user-config", "--ignore-rules", "--ephemeral",
@@ -66,8 +66,12 @@ def discover(binary=None):
             "error_code": None}
 
 
-def build_argv(binary, task):
-    return [binary, "-c", 'approval_policy="never"', "exec", *PINNED_FLAGS, "--", task]
+def build_argv(binary, task, *, model=None):
+    flags = list(PINNED_FLAGS)
+    if model:
+        idx = flags.index("--model")
+        flags[idx + 1] = str(model)
+    return [binary, "-c", 'approval_policy="never"', "exec", *flags, "--", task]
 
 
 def environment(binary=None):
@@ -125,7 +129,8 @@ class CodexBroker(_ProcessBroker):
             raise ProcessStopped(found["error_code"])
         if not found["compatible"]:
             raise ProcessStopped("codex_version_unsupported")
-        argv, env = build_argv(found["path"], config["task"]), environment(found["path"])
+        argv = build_argv(found["path"], config["task"], model=config.get("model"))
+        env = environment(found["path"])
         cap = config["output_limit"]
         captured = bytearray()
 

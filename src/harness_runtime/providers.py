@@ -144,9 +144,42 @@ _PROFILE_OVERRIDES: contextvars.ContextVar[Optional[dict[str, ModelProfile]]] = 
 
 
 def _dynamic_profile(model_id):
-    """Build a profile for open dynamic model prefixes (openrouter/, ollama/, mlx/)."""
+    """Build a profile for open dynamic model prefixes."""
     if type(model_id) is not str or any(ch.isspace() for ch in model_id):
         return None
+    if model_id.startswith("openai/"):
+        slug = model_id[len("openai/"):]
+        if not slug:
+            return None
+        return ModelProfile(
+            id=model_id, provider="openai", api="responses", model=slug,
+            usable_window_tokens=256_000, output_limit_tokens=32_768,
+            counting="input_tokens", credential_modes=("api_key", "chatgpt_plan"),
+            reasoning_efforts=("low", "medium", "high", "xhigh", "max"), default_effort="medium",
+            harness_configuration={"context": _context_policy(256_000),
+                                   "plan": {"enabled": True}})
+    if model_id.startswith("anthropic/"):
+        slug = model_id[len("anthropic/"):]
+        if not slug:
+            return None
+        return ModelProfile(
+            id=model_id, provider="anthropic", api="messages", model=slug,
+            usable_window_tokens=200_000, output_limit_tokens=32_768,
+            counting="count_tokens", credential_modes=("api_key",),
+            reasoning_efforts=("low", "medium", "high"), default_effort="medium",
+            harness_configuration={"context": _context_policy(200_000),
+                                   "plan": {"enabled": True}})
+    if model_id.startswith("gemini/"):
+        slug = model_id[len("gemini/"):]
+        if not slug:
+            return None
+        return ModelProfile(
+            id=model_id, provider="gemini", api="gemini", model=slug,
+            usable_window_tokens=1_000_000, output_limit_tokens=65_536,
+            counting="gemini_count_tokens", credential_modes=("api_key",),
+            reasoning_efforts=("low", "medium", "high"), default_effort="medium",
+            harness_configuration={"context": _context_policy(256_000),
+                                   "plan": {"enabled": True}})
     if model_id.startswith("openrouter/"):
         slug = model_id[len("openrouter/"):]
         if not slug:

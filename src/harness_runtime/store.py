@@ -110,6 +110,7 @@ def xcode_config(output_limit=65536):
 
 CLAUDE_KEYS = {"fixture", "task", "binary", "timeout_seconds",
                "output_limit", "contract"}
+EXTERNAL_OPTIONAL_KEYS = {"model", "stream"}
 
 
 def _contract(contract):
@@ -145,13 +146,21 @@ def _external_config(config, fixture):
     a lifetime cap, an output bound and an optional completion contract
     a workspace-bound run verifies against.
     """
-    if (type(config) is not dict or set(config) != CLAUDE_KEYS
+    if (type(config) is not dict
+            or not CLAUDE_KEYS <= set(config) <= (CLAUDE_KEYS | EXTERNAL_OPTIONAL_KEYS)
             or config["fixture"] != fixture):
         raise InvalidSnapshot("Expected a %s fixture configuration" % fixture)
     if type(config["task"]) is not str or not 1 <= len(config["task"]) <= 16384:
         raise InvalidSnapshot("External-agent tasks are 1–16384 characters")
     if config["binary"] is not None and type(config["binary"]) is not str:
         raise InvalidSnapshot("The external-agent binary path must be a string")
+    if "model" in config and config["model"] is not None:
+        if (type(config["model"]) is not str
+                or not 1 <= len(config["model"]) <= 128
+                or any(ch.isspace() for ch in config["model"])):
+            raise InvalidSnapshot("External-agent model must be a non-empty string without whitespace")
+    if "stream" in config and type(config["stream"]) is not bool:
+        raise InvalidSnapshot("External-agent stream option must be a boolean")
     _integer(config["timeout_seconds"], 1, 3600, "Timeout seconds")
     _integer(config["output_limit"], 1, 1048576, "Output limit bytes")
     return dict(config, contract=_contract(config["contract"]))

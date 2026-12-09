@@ -97,8 +97,15 @@ def discover(binary=None):
             "error_code": None}
 
 
-def build_argv(binary, task):
-    return [binary, "-p", task] + list(PINNED_FLAGS)
+def build_argv(binary, task, *, model=None, stream=False):
+    flags = list(PINNED_FLAGS)
+    if stream:
+        idx = flags.index("--output-format")
+        flags[idx + 1] = "stream-json"
+        flags.insert(idx + 2, "--verbose")
+    if model:
+        flags.extend(["--model", str(model)])
+    return [binary, "-p", task] + flags
 
 
 _STANDARD_TOOL_DIRS = ("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin")
@@ -197,6 +204,8 @@ class ClaudeBroker(_ProcessBroker):
         super().__init__(owner, lease)
         self._captured = bytearray()
         self._cap = 0
+        self._line_buf = bytearray()
+        self._last_result_line = None
 
     def run_claude(self, cwd):
         """Run the pinned launch mode; return (ProcessResult, verdict)."""
@@ -204,7 +213,12 @@ class ClaudeBroker(_ProcessBroker):
         found = discover(config.get("binary"))
         if not found["available"]:
             raise ProcessStopped(found["error_code"])
-        argv = build_argv(found["path"], config["task"])
+        argv = build_argv(
+            found["path"],
+            config["task"],
+            model=config.get("model"),
+            stream=bool(config.get("stream")),
+        )
         env = environment(found["path"])
         timeout = config["timeout_seconds"]
         self._cap = config["output_limit"]
@@ -220,7 +234,15 @@ class ClaudeBroker(_ProcessBroker):
         finally:
             if self._run_tmp:
                 shutil.rmtree(self._run_tmp, ignore_errors=True)
-        verdict = dict(parse_result(bytes(self._captured)),
+        if self._line_buf:
+            self._inspect_line(bytes(self._line_buf))
+            self._line_buf.clear()
+        parsed = (
+            parse_result(self._last_result_line)
+            if self._last_result_line is not None
+            else parse_result(bytes(self._captured))
+        )
+        verdict = dict(parsed,
                        adapter=ADAPTER_ID, version=found["version"],
                        compatible=found.get("compatible"),
                        launch_mode="print", exit_code=result.returncode)
@@ -229,6 +251,17 @@ class ClaudeBroker(_ProcessBroker):
             expected_generation=self._generation)
         return result, verdict
 
+    def _inspect_line(self, raw_line):
+        stripped = raw_line.strip()
+        if not stripped.startswith(b"{") or b'"result"' not in stripped:
+            return
+        try:
+            doc = json.loads(stripped.decode("utf-8", errors="replace"))
+        except ValueError:
+            return
+        if type(doc) is dict and doc.get("type") == "result":
+            self._last_result_line = stripped
+
     def _output(self, data):
         self._require_owner()
         self._owner.store.append_output(self._owner.task_id, self._token, data,
@@ -236,3 +269,9 @@ class ClaudeBroker(_ProcessBroker):
         remaining = self._cap - len(self._captured)
         if remaining > 0:
             self._captured += data[:remaining]
+        self._line_buf += data
+        while b"\n" in self._line_buf:
+            nl = self._line_buf.index(b"\n")
+            raw_line = bytes(self._line_buf[:nl])
+            del self._line_buf[:nl + 1]
+            self._inspect_line(raw_line)

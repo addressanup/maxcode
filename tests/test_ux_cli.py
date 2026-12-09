@@ -290,7 +290,7 @@ class UxEndToEndTests(unittest.TestCase):
         self.assertEqual(calls, [["/bin/claude", "auth", "login"]])
 
         calls.clear()
-        answers = iter(["/login", "/quit"])
+        answers = iter(["/login", "1", "/quit"])
         with mock.patch.object(ux_cli.claude_adapter, "discover", return_value=claude_found), \
                 mock.patch("subprocess.run", side_effect=_fake_run):
             code, out, err = self._run_ux(

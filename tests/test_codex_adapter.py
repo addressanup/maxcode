@@ -41,7 +41,7 @@ class CodexAdapterTests(unittest.TestCase):
         git.run(self.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
                 "-c", "commit.gpgSign=false", "commit", "-qm", "initial")
 
-    def stub(self, *, events=SUCCESS, before="", version="0.173.0", exit_code=0):
+    def stub(self, *, events=SUCCESS, before="", version="0.174.0", exit_code=0):
         path = self.root / "codex"
         path.write_text("#!" + sys.executable + "\nimport json,sys,time\n"
                         "if '--version' in sys.argv:\n"
@@ -76,7 +76,7 @@ class CodexAdapterTests(unittest.TestCase):
     def test_version_discovery_and_missing_binary(self):
         found = discover(self.stub())
         self.assertTrue(found["compatible"])
-        self.assertEqual(found["version"], "0.173.0")
+        self.assertEqual(found["version"], "0.174.0")
         self.assertEqual(discover(str(self.root / "missing"))["error_code"],
                          "codex_version_probe_failed")
 
@@ -92,6 +92,8 @@ class CodexAdapterTests(unittest.TestCase):
     def test_pinned_flags_and_credential_scrubbed_environment(self):
         argv = build_argv("/codex", "--evil prompt")
         self.assertEqual(argv[-2:], ["--", "--evil prompt"])
+        custom_argv = build_argv("/codex", "fix", model="o3")
+        self.assertEqual(custom_argv[custom_argv.index("--model") + 1], "o3")
         for flag in ("exec", "--json", "--ephemeral", "--ignore-user-config",
                      "--ignore-rules", "workspace-write", 'approval_policy="never"',
                      "features.multi_agent=false"):
@@ -142,7 +144,7 @@ class CodexAdapterTests(unittest.TestCase):
                 self.store = self.runtime.store
 
     def test_missing_or_untested_binary_never_launches_external_agent(self):
-        task = self.submit(self.stub(version="0.174.0"))
+        task = self.submit(self.stub(version="0.175.0"))
         supervise(self.runtime, task)
         snapshot = self.store.get(task)
         self.assertEqual(snapshot["reason_code"], "codex_version_unsupported")
